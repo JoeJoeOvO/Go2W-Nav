@@ -18,8 +18,6 @@ from isaaclab.sensors import RayCasterCfg
 from isaaclab.sensors import patterns
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
-from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
-from isaaclab.utils.assets import ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_rigid_body_material
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_rigid_body_mass
@@ -81,10 +79,10 @@ class LocomotionSceneCfg(InteractiveSceneCfg):
             static_friction=1.0,
             dynamic_friction=1.0,
         ),
-        visual_material=sim_utils.MdlFileCfg(
-            mdl_path=f"{ISAACLAB_NUCLEUS_DIR}/Materials/TilesMarbleSpiderWhiteBrickBondHoned/TilesMarbleSpiderWhiteBrickBondHoned.mdl",
-            project_uvw=True,
-            texture_scale=(0.25, 0.25),
+        visual_material=sim_utils.PreviewSurfaceCfg(
+            diffuse_color=(0.45, 0.45, 0.45),
+            roughness=0.8,
+            metallic=0.0,
         ),
         debug_vis=False,
     )
@@ -100,10 +98,7 @@ class LocomotionSceneCfg(InteractiveSceneCfg):
     contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True)
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
-        spawn=sim_utils.DomeLightCfg(
-            intensity=750.0,
-            texture_file=f"{ISAAC_NUCLEUS_DIR}/Materials/Textures/Skies/PolyHaven/kloofendal_43d_clear_puresky_4k.hdr",
-        ),
+        spawn=sim_utils.DomeLightCfg(intensity=1000.0, color=(0.8, 0.8, 0.8)),
     )
 
 

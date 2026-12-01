@@ -41,12 +41,14 @@ class Go2WParkourSceneCfg(Go2WSceneCfg):
 
     def __post_init__(self):
         super().__post_init__()
+        physics_material = self.terrain.physics_material
+        visual_material = self.terrain.visual_material
         self.terrain = ParkourBankTerrainCfg(
             prim_path="/World/ground",
             terrain_type="plane",
             collision_group=-1,
-            physics_material=self.terrain.physics_material,
-            visual_material=None,
+            physics_material=physics_material,
+            visual_material=visual_material,
         )
         self.sky_light.spawn = sim_utils.DomeLightCfg(intensity=900.0)
 

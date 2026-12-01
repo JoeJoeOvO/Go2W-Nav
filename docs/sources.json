@@ -21,7 +21,8 @@
     "Removed inactive binary-jump parent command replaced by GoalGrid; effective configuration audited equal",
     "Specialized PPO and storage to MLP training; verified update parity against source",
     "New single-server training runner, TensorBoard/JSONL logging, completed-update checkpoint numbering",
-    "No pretrained policy weights migrated"
+    "No pretrained policy weights migrated",
+    "2026-12-02: replace remote terrain material/sky textures with local preview material and lighting; Jump inherits the local visual material. Physics and reward parameters unchanged."
   ],
   "references": {
     "go2w_parkour_bank.json.gz": {
@@ -65,7 +66,7 @@
     "src/go2w_nav/terrain_free_loco/skills/jump/mdp/parkour_jump.py": "9adf17fe49ae6a913e78d2899bd4dc8c404662d1bc404475610a84835048f426",
     "src/go2w_nav/terrain_free_loco/skills/jump/mdp/parkour_reference.py": "46f3643abbc80c0bdb9919755e72755dada8a5a5c4b59e2164be6bd7d6185161",
     "src/go2w_nav/terrain_free_loco/skills/jump/envs/flat_env_cfg.py": "6b46e8d7c57b7ef86f95eb26c7d33d58c6ca2536ba4b11a3a970a9a12a89e863",
-    "src/go2w_nav/terrain_free_loco/skills/jump/envs/parkour_env_cfg.py": "6702d632ce8da75d1b5d4bd376adfac136b6b894234eeff8741bdb2cc1044685",
+    "src/go2w_nav/terrain_free_loco/skills/jump/envs/parkour_env_cfg.py": "f0a35cd9daa5fdeb68bf9b604c81abaa73e95536662afce9d8ae73afe736fa94",
     "src/go2w_nav/terrain_free_loco/skills/jump/envs/parkour_goal_grid_env_cfg.py": "71f17a2566ee1b198d22dcb0f84418a8e9cf142b0fa30766d748226255c80927",
     "src/go2w_nav/terrain_free_loco/skills/jump/envs/jump_env_cfg.py": "fd042ca4ea163cbbf4062048fb7e8e40aff724e4a5377799c52b4e562ca1a3bc",
     "src/go2w_nav/terrain_free_loco/skills/jump/envs/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -79,7 +80,7 @@
     "src/go2w_nav/terrain_free_loco/skills/climb/mdp/curriculums.py": "1e32751a2e4a953b4c1ea00f888b39c064fcf3226bbf8b87d9eeacb445b6e8a8",
     "src/go2w_nav/terrain_free_loco/skills/climb/envs/flat_env_cfg.py": "128772191d26f4c7ba6c4f5592826a6f5df1fd99cfe62c99f6ed0ba5f9fb4cd7",
     "src/go2w_nav/terrain_free_loco/skills/climb/envs/high_platform_env_cfg.py": "f942a9a9f5e15f0b73651848fb83ae75627923e8ceab6d82d2e28e67da51daf1",
-    "src/go2w_nav/terrain_free_loco/skills/climb/envs/base_velocity.py": "c49d8979dad2dc7444358e42753b6f119363a48d24b02978c8fdc9dd7bdeed97",
+    "src/go2w_nav/terrain_free_loco/skills/climb/envs/base_velocity.py": "404dca9d139423b9b2be2a044bc5714622e761e0caf65e5fc184a8007bb766b5",
     "src/go2w_nav/terrain_free_loco/skills/climb/envs/rough_env_cfg.py": "73c12a999be6c8e94b612482d347382e8fe8e8074d7c910f5b58bb90d46a5178",
     "src/go2w_nav/terrain_free_loco/skills/climb/envs/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "src/go2w_nav/terrain_free_loco/skills/climb/terrains/high_platform.py": "f34f620dfc9f5a3e26966c02a006dba475c45fd84a88121b5d45f253180a4741",
@@ -118,7 +119,7 @@
     "src/go2w_nav/common/skill_components/mdp/rewards.py": "087d2f53021de8b203a7dfb3a3a7e0a432e44a53d590acf0c32b504f6428e610",
     "src/go2w_nav/common/skill_components/mdp/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "src/go2w_nav/common/skill_components/mdp/curriculums.py": "bc0a2b6623779ffd68e2a7b8fd26209a5a2b79d2a48463270299f86bcade5fe2",
-    "src/go2w_nav/common/skill_components/envs/base_velocity.py": "967a9288853305ae19f7bd5f407d415fe9889739af153063803ebb2f85a4752f",
+    "src/go2w_nav/common/skill_components/envs/base_velocity.py": "878196a076bb948eb30b560d23f9d2d5b0d430b6524bd72a123da7d22f1ee15a",
     "src/go2w_nav/common/skill_components/envs/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "src/go2w_nav/common/skill_components/mdp/command/velocity_command.py": "b428f8927549ee19188424827fdcbeb3da061cbb9ab88a43c505b7b0da7ddff5",
     "src/go2w_nav/common/skill_components/mdp/command/velocity_command_cfg.py": "67c767a136d6831491c1ed4faeb486d2ea980b74d91d25a8a19098a2fcb52922",
