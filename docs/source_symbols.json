@@ -1,0 +1,657 @@
+{
+  "src/go2w_nav/terrain_free_loco/skills/gait/envs/gait_pose_env_cfg.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/tasks/Go2W/gait_pose_env_cfg.py",
+      "source_sha256": "0c2ed82d075862d59da3278f0a70c6aaf28226f90fc18b7049aa03e4ad3a6e09",
+      "symbols": [
+        "Go2WGaitPoseCommandsCfg",
+        "Go2WGaitPoseEnvCfg",
+        "Go2WGaitPoseObservationsCfg",
+        "Go2WGaitPosePlayEnvCfg",
+        "Go2WGaitPoseRewardsCfg",
+        "commanded_orientation",
+        "level_pose_stand_still",
+        "pose_commands",
+        "roll_aligned_hip_deviation"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/envs/gait_env_cfg.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/tasks/Go2W/gait_env_cfg.py",
+      "source_sha256": "ab603a7385ad5413720bbd9c24e2cb6a9cc1fdb30e1485954357378083443b5f",
+      "symbols": [
+        "Go2WGaitCommandsCfg",
+        "Go2WGaitEnvCfg",
+        "Go2WGaitObservationsCfg",
+        "Go2WGaitRewardsCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/envs/flat_env_cfg.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/tasks/Go2W/flat_env_cfg.py",
+      "source_sha256": "110fcd5659b9743b1ed67ab255b0c0da981851658ef4e745d4509cfa7c85b57e",
+      "symbols": [
+        "Go2WActionsCfg",
+        "Go2WCurriculumCfg",
+        "Go2WFlatCommandsCfg",
+        "Go2WFlatEnvCfg",
+        "Go2WObservationsCfg",
+        "Go2WRewardsCfg",
+        "Go2WSceneCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/common/skill_components/envs/base_velocity.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/tasks/velocity_env_cfg.py",
+      "source_sha256": "272cbdbb41c53987a523bb3d1e93fddd65015aa0c22cc4abbcbb147ca3fb5c2e",
+      "symbols": [
+        "LocomotionCommandsCfg",
+        "LocomotionCurriculumCfg",
+        "LocomotionEnvCfg",
+        "LocomotionEventCfg",
+        "LocomotionObservationsCfg",
+        "LocomotionRewardsCfg",
+        "LocomotionSceneCfg",
+        "LocomotionTerminationsCfg"
+      ]
+    },
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/tasks/velocity_env_cfg.py",
+      "source_sha256": "272cbdbb41c53987a523bb3d1e93fddd65015aa0c22cc4abbcbb147ca3fb5c2e",
+      "symbols": [
+        "LocomotionCommandsCfg",
+        "LocomotionCurriculumCfg",
+        "LocomotionEnvCfg",
+        "LocomotionEventCfg",
+        "LocomotionObservationsCfg",
+        "LocomotionRewardsCfg",
+        "LocomotionSceneCfg",
+        "LocomotionTerminationsCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/common/skill_components/mdp/observations.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/observations.py",
+      "source_sha256": "16a76c913d3841bbca08128baceff3f9348dee37dab5a3cf103d84ccc146ff6f",
+      "symbols": [
+        "body_contact_force",
+        "body_lin_vel_b",
+        "joint_acc",
+        "terrain_height_stats",
+        "wheel_contact_state"
+      ]
+    },
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/mdp/observations.py",
+      "source_sha256": "16a76c913d3841bbca08128baceff3f9348dee37dab5a3cf103d84ccc146ff6f",
+      "symbols": [
+        "body_contact_force",
+        "body_lin_vel_b",
+        "joint_acc",
+        "terrain_height_stats",
+        "wheel_contact_state"
+      ]
+    },
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/observations.py",
+      "source_sha256": "ce1b027f84571bb84705726a41d3ac59de9638b95a129c206e3554daecbd57ad",
+      "symbols": [
+        "body_contact_force",
+        "body_lin_vel_b",
+        "joint_acc",
+        "terrain_height_stats",
+        "wheel_contact_state"
+      ]
+    }
+  ],
+  "src/go2w_nav/common/skill_components/mdp/command/velocity_command.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/command/velocity_command.py",
+      "source_sha256": "c538ef374ed5a0b25a4fec58097f5966982fb2f64639e59a93667243ab8230b3",
+      "symbols": [
+        "UniformVelocityCommandYawFrame"
+      ]
+    },
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/mdp/command/velocity_command.py",
+      "source_sha256": "c538ef374ed5a0b25a4fec58097f5966982fb2f64639e59a93667243ab8230b3",
+      "symbols": [
+        "UniformVelocityCommandYawFrame"
+      ]
+    },
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/command/velocity_command.py",
+      "source_sha256": "c538ef374ed5a0b25a4fec58097f5966982fb2f64639e59a93667243ab8230b3",
+      "symbols": [
+        "UniformVelocityCommandYawFrame"
+      ]
+    }
+  ],
+  "src/go2w_nav/common/skill_components/mdp/rewards.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/rewards.py",
+      "source_sha256": "fffcfbc51fc3644dbe229c4c14601e8417c4df0ca3bbbf17787cf094ff02b9f7",
+      "symbols": [
+        "ActionSmoothnessPenalty",
+        "base_height_tolerance",
+        "dof_power_l1",
+        "joint_deviation_l1",
+        "no_leg_ground_contact",
+        "penalize_lin_vel_xy",
+        "stand_still",
+        "stay_alive_startup",
+        "track_ang_vel_z_exp",
+        "track_lin_vel_xy_exp"
+      ]
+    },
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/rewards.py",
+      "source_sha256": "7fd1491b3d41eafa3642bf0f0707b8e982d451c1f6ebf13f98a9e270e6e43c4a",
+      "symbols": [
+        "ActionSmoothnessPenalty",
+        "base_height_tolerance",
+        "dof_power_l1",
+        "joint_deviation_l1",
+        "no_leg_ground_contact",
+        "penalize_lin_vel_xy",
+        "stand_still",
+        "stay_alive_startup",
+        "track_ang_vel_z_exp",
+        "track_lin_vel_xy_exp"
+      ]
+    }
+  ],
+  "src/go2w_nav/common/skill_components/robot.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/assets/robot.py",
+      "source_sha256": "5889fc5c6355a21012f64fe98c3740bcf6a5f16c89b7e88f69ecd0e9d7cb0e2e",
+      "symbols": [
+        "GO2W_CFG",
+        "GO2W_SDK_JOINT_NAMES"
+      ]
+    },
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/assets/robot.py",
+      "source_sha256": "5889fc5c6355a21012f64fe98c3740bcf6a5f16c89b7e88f69ecd0e9d7cb0e2e",
+      "symbols": [
+        "GO2W_CFG",
+        "GO2W_SDK_JOINT_NAMES"
+      ]
+    }
+  ],
+  "src/go2w_nav/common/skill_components/mdp/command/velocity_command_cfg.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/command/velocity_command_cfg.py",
+      "source_sha256": "adddc3a950dcec5f8f8aa5e963e08ce464111e23056987a0db24484c3289364b",
+      "symbols": [
+        "UniformVelocityCommandYawFrameCfg"
+      ]
+    },
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/mdp/command/velocity_command_cfg.py",
+      "source_sha256": "adddc3a950dcec5f8f8aa5e963e08ce464111e23056987a0db24484c3289364b",
+      "symbols": [
+        "UniformVelocityCommandYawFrameCfg"
+      ]
+    },
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/command/velocity_command_cfg.py",
+      "source_sha256": "adddc3a950dcec5f8f8aa5e963e08ce464111e23056987a0db24484c3289364b",
+      "symbols": [
+        "UniformVelocityCommandYawFrameCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/common/skill_components/mdp/curriculums.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/curriculums.py",
+      "source_sha256": "8f986ce6b038c62d73578820367bd0ed1f47772d50ad1b95e64aa493b6f0caea",
+      "symbols": [
+        "VelocityCurriculumWrapper",
+        "ang_vel_cmd_curriculum",
+        "lin_vel_cmd_curriculum"
+      ]
+    },
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/curriculums.py",
+      "source_sha256": "8f986ce6b038c62d73578820367bd0ed1f47772d50ad1b95e64aa493b6f0caea",
+      "symbols": [
+        "VelocityCurriculumWrapper",
+        "ang_vel_cmd_curriculum",
+        "lin_vel_cmd_curriculum"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/mdp/command/wtw_command_cfg.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/command/wtw_command_cfg.py",
+      "source_sha256": "c2f412952910c8947a91dc5c5ca23503cd389d1abfef22e80c478bd6c0cc5082",
+      "symbols": [
+        "WTWCommandCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/mdp/command/wtw_command.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/command/wtw_command.py",
+      "source_sha256": "7e46a12d34be2f29983711d88e0e18b9895c74b1909ab34539fd43b6847a9e5f",
+      "symbols": [
+        "WTWCommand"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/mdp/wtw_math.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/wtw_math.py",
+      "source_sha256": "3202bea6deca0372fb4c55ca2c1328d6e7d9ed5f48ff1eed18e64d19ac9ca389",
+      "symbols": [
+        "FOOT_NAMES",
+        "PHASE_PRESETS",
+        "contact_force_cost",
+        "contact_schedule",
+        "contact_velocity_cost",
+        "foot_phase_offsets",
+        "sample_phase_neighborhood",
+        "swing_height_target",
+        "validate_commands",
+        "validate_phase_neighborhood",
+        "wheel_contact_geometry"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/mdp/wtw_kinematics.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/wtw_kinematics.py",
+      "source_sha256": "1dc63752808681a869ef6fb739dfbfe0291dfac52f6c392c57f0c2e299d48855",
+      "symbols": [
+        "CALF_LENGTH",
+        "LEG_JOINT_NAMES",
+        "LEG_NAMES",
+        "THIGH_LENGTH",
+        "height_reference_pose"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/mdp/wtw_rewards.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/wtw_rewards.py",
+      "source_sha256": "6f4968cfc7b283e693ec13c70ed86ae7b67eca95796acf62d8f8984d2cab42c0",
+      "symbols": [
+        "_wheel_state",
+        "wtw_clearance",
+        "wtw_clocks",
+        "wtw_commands",
+        "wtw_height",
+        "wtw_joint_deviation_l1",
+        "wtw_raibert",
+        "wtw_stance_velocity",
+        "wtw_stand_still",
+        "wtw_swing_force",
+        "wtw_swing_wheel_velocity"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/mdp/command/wtw_pose_command.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/command/wtw_pose_command.py",
+      "source_sha256": "a3a2ed638959589b88c947e251a4765d4ee28cb5b53d9e7018593862cdcd908b",
+      "symbols": [
+        "WTWPoseCommand",
+        "WTWPoseCommandCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/mdp/wtw_pose_math.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/mdp/wtw_pose_math.py",
+      "source_sha256": "af69432504d81a1c1123c21eea62e510fb8af7f9029e8fa0a6faf5fa4d3d43c8",
+      "symbols": [
+        "pose_tracking_cost",
+        "target_gravity"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/gait/rsl_rl_ppo_cfg.py": [
+    {
+      "ref": "origin/codex/multi-skill",
+      "source": "locolab/source/locomotion/tasks/agents/rsl_rl_ppo_cfg.py",
+      "source_sha256": "e1daba1d97c10b0177001cfe6c7c7399d4d08a3718a1a96c0916b95e64a3c4fa",
+      "symbols": [
+        "Go2WFlatMLPPPORunnerCfg",
+        "Go2WGaitMLPPPORunnerCfg",
+        "Go2WGaitPoseMLPPPORunnerCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/envs/high_platform_env_cfg.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/tasks/Go2W/high_platform_env_cfg.py",
+      "source_sha256": "12bf12b6ee328e7f0501966f35e220135d6470f490b24eb5cbc93f2499c5499d",
+      "symbols": [
+        "GO2W_HIGH_PLATFORM_PLAY_TERRAIN_CFG",
+        "GO2W_HIGH_PLATFORM_TERRAIN_CFG",
+        "Go2WHighPlatformCommandsCfg",
+        "Go2WHighPlatformEnvCfg",
+        "Go2WHighPlatformPlayEnvCfg",
+        "Go2WHighPlatformRewardsCfg",
+        "Go2WHighPlatformSceneCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/envs/rough_env_cfg.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/tasks/Go2W/rough_env_cfg.py",
+      "source_sha256": "98e0c1a4482f4a917770d573dbdacc70db84153bc936a8fe490981a97102f645",
+      "symbols": [
+        "GO2W_HIMLOCO_ROUGH_TERRAIN_CFG",
+        "Go2WRoughCommandsCfg",
+        "Go2WRoughCurriculumCfg",
+        "Go2WRoughEnvCfg",
+        "Go2WRoughPlayEnvCfg",
+        "Go2WRoughRewardsCfg",
+        "Go2WRoughSceneCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/envs/flat_env_cfg.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/tasks/Go2W/flat_env_cfg.py",
+      "source_sha256": "110fcd5659b9743b1ed67ab255b0c0da981851658ef4e745d4509cfa7c85b57e",
+      "symbols": [
+        "Go2WActionsCfg",
+        "Go2WCurriculumCfg",
+        "Go2WFlatCommandsCfg",
+        "Go2WFlatEnvCfg",
+        "Go2WObservationsCfg",
+        "Go2WRewardsCfg",
+        "Go2WSceneCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/envs/base_velocity.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/tasks/velocity_env_cfg.py",
+      "source_sha256": "272cbdbb41c53987a523bb3d1e93fddd65015aa0c22cc4abbcbb147ca3fb5c2e",
+      "symbols": [
+        "LocomotionCommandsCfg",
+        "LocomotionCurriculumCfg",
+        "LocomotionEnvCfg",
+        "LocomotionEventCfg",
+        "LocomotionObservationsCfg",
+        "LocomotionRewardsCfg",
+        "LocomotionSceneCfg",
+        "LocomotionTerminationsCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/mdp/rewards.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/mdp/rewards.py",
+      "source_sha256": "7fd1491b3d41eafa3642bf0f0707b8e982d451c1f6ebf13f98a9e270e6e43c4a",
+      "symbols": [
+        "ActionSmoothnessPenalty",
+        "base_height_tolerance",
+        "dof_power_l1",
+        "feet_stumble",
+        "joint_deviation_l1",
+        "no_leg_ground_contact",
+        "penalize_ang_vel_z",
+        "penalize_lin_vel_xy",
+        "stand_still",
+        "stand_still_joint_deviation_se2",
+        "stay_alive_startup",
+        "track_ang_vel_z_exp",
+        "track_lin_vel_xy_exp",
+        "velocity_slack",
+        "wheel_air_time_excess"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/mdp/curriculums.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/mdp/curriculums.py",
+      "source_sha256": "8f986ce6b038c62d73578820367bd0ed1f47772d50ad1b95e64aa493b6f0caea",
+      "symbols": [
+        "VelocityCurriculumWrapper",
+        "ang_vel_cmd_curriculum",
+        "lin_vel_cmd_curriculum",
+        "terrain_levels_reward"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/mdp/m20/rewards.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/mdp/m20/rewards.py",
+      "source_sha256": "e5c43fee1df341125f3a7804ccdb3de597e7b2105216a4d497c61d2c2c945f00",
+      "symbols": [
+        "RotationGaitPerWheelDuty",
+        "RotationGaitSymmetryUnscaled",
+        "feet_slide_ang_z_cmd_unscaled",
+        "joint_mirror_except_side_cmd",
+        "joint_mirror_unscaled",
+        "joint_pos_penalty",
+        "joint_pos_penalty_local_terrain",
+        "joint_pos_penalty_relax_side_cmd",
+        "rotation_gait_status_per_wheel"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/terrains/high_platform_cfg.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/terrains/high_platform_cfg.py",
+      "source_sha256": "33ff5ba175e61828976f1d86677bdc2239a5c6f3ba0bd7af7d343394328cdcc3",
+      "symbols": [
+        "MeshHighPlatformSequenceTerrainCfg",
+        "MeshHighPlatformTerrainCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/terrains/high_platform.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/terrains/high_platform.py",
+      "source_sha256": "87e3518d9df398ee5a7f65e28f6bb24bf2dbed2588e60fbcfc3c880ae7a8c42d",
+      "symbols": [
+        "high_platform_sequence_terrain",
+        "high_platform_terrain"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/climb/rsl_rl_ppo_cfg.py": [
+    {
+      "ref": "origin/feature/go2w-highplatform-rough-mlp",
+      "source": "locolab/source/locomotion/tasks/agents/rsl_rl_ppo_cfg.py",
+      "source_sha256": "772c325f2bba15f15099223c5b66d31f3201d9f2a82bd0b0d59ed4db7637695b",
+      "symbols": [
+        "Go2WHighPlatformMLPPPORunnerCfg",
+        "Go2WRoughMLPPPORunnerCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/envs/parkour_goal_grid_env_cfg.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/tasks/Go2W/parkour_goal_grid_env_cfg.py",
+      "source_sha256": "a38c809f02c3576f141a5f315ffa536d15ddc213b3dd26230f8c66c58972552f",
+      "symbols": [
+        "Go2WParkourGoalGridEnvCfg",
+        "Go2WParkourGoalGridPlayEnvCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/envs/parkour_env_cfg.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/tasks/Go2W/parkour_env_cfg.py",
+      "source_sha256": "fc0115ba11cc275a6b84faaedebf9193713536aec8508a04cd88c8f7a89d1237",
+      "symbols": [
+        "Go2WParkourCommandsCfg",
+        "Go2WParkourEventsCfg",
+        "Go2WParkourFixedTargetTunedEnvCfg",
+        "Go2WParkourObservationsCfg",
+        "Go2WParkourRewardsCfg",
+        "Go2WParkourSceneCfg",
+        "Go2WParkourTerminationsCfg",
+        "reward"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/envs/flat_env_cfg.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/tasks/Go2W/flat_env_cfg.py",
+      "source_sha256": "110fcd5659b9743b1ed67ab255b0c0da981851658ef4e745d4509cfa7c85b57e",
+      "symbols": [
+        "Go2WActionsCfg",
+        "Go2WCurriculumCfg",
+        "Go2WFlatCommandsCfg",
+        "Go2WFlatEnvCfg",
+        "Go2WObservationsCfg",
+        "Go2WRewardsCfg",
+        "Go2WSceneCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/robot.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/assets/robot.py",
+      "source_sha256": "a211aaf170ae233b12a44f3a4df835067aecba40937ca7b9bcc17868b7a49c01",
+      "symbols": [
+        "GO2W_CFG",
+        "GO2W_SDK_JOINT_NAMES"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/terrains/parkour_bank.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/terrains/parkour_bank.py",
+      "source_sha256": "4a12f4ddf9aedc93c5f1529dfdb6872239acb1bfda5ec627aac6c63012971763",
+      "symbols": [
+        "ParkourBankTerrainCfg",
+        "ParkourBankTerrainImporter"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/mdp/parkour_reference.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/parkour_reference.py",
+      "source_sha256": "3e9f7efa8b505bd9c171b370f7b30888fcb4e4eaee0bef02ffb00b88bde9a331",
+      "symbols": [
+        "BANK_PATH",
+        "FIELDS",
+        "GOAL_GRID_BANK_PATH",
+        "ParkourReferenceBank",
+        "environment_layout",
+        "sample_reset_phases",
+        "terrain_mesh"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/envs/jump_env_cfg.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/tasks/Go2W/jump_env_cfg.py",
+      "source_sha256": "e48c988947646501ebfa4b3cac5c6546f5bd5ba999d0c8af44fca3f355b869a6",
+      "symbols": [
+        "Go2WJumpCurriculumCfg",
+        "Go2WJumpTerminationsCfg"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/mdp/parkour_jump.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/parkour_jump.py",
+      "source_sha256": "a1fc1b9c64ac317bc6a162c8de208d6364e1577f3dcca3b69d5698b0f6f5eaad",
+      "symbols": [
+        "ParkourJumpCommand",
+        "ParkourJumpCommandCfg",
+        "bank_for",
+        "parkour_critic_commands",
+        "parkour_deadline_failed",
+        "parkour_failed",
+        "parkour_failure_cost",
+        "parkour_phase",
+        "parkour_reward",
+        "parkour_succeeded",
+        "reset_parkour_state",
+        "term_for"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/mdp/jump_rewards.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/jump_rewards.py",
+      "source_sha256": "7d6890b390a3cfbc8def9659ed83dc97a8c192e6e0c06962a37cc018bb1e3f93",
+      "symbols": [
+        "jump_wheel_velocity_l2"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/mdp/terminations.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/mdp/terminations.py",
+      "source_sha256": "c2be76b8e10f052fcd292537f7e22bfe7dcb32a09728fe55fd6455b70d952975",
+      "symbols": [
+        "DelayedBadOrientation",
+        "_DelayedTerminationTerm"
+      ]
+    }
+  ],
+  "src/go2w_nav/terrain_free_loco/skills/jump/rsl_rl_ppo_cfg.py": [
+    {
+      "ref": "origin/codex/go2w-parkour-goal-grid",
+      "source": "locolab/source/locomotion/tasks/agents/rsl_rl_ppo_cfg.py",
+      "source_sha256": "62f28d09449bd5dec084826716d9521d79ae9a415f7226ca6a4c602627129f70",
+      "symbols": [
+        "Go2WFlatMLPPPORunnerCfg",
+        "Go2WParkourFixedTargetTunedMLPPPORunnerCfg",
+        "Go2WParkourGoalGridMLPPPORunnerCfg"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "go2w-nav"
+version = "0.1.0"
+description = "Independent Go2W gait, climb and jump skill training"
+requires-python = ">=3.10"
+dependencies = ["torch", "gymnasium", "tensordict", "tensorboard", "numpy", "trimesh"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"go2w_nav.common.robots" = ["assets/Go2W/usd/*.usd", "assets/Go2W/usd/configuration/*.usd"]
+"go2w_nav.terrain_free_loco.skills.jump.mdp" = ["reference_motions/*.json", "reference_motions/*.json.gz"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.black]
+line-length = 120
+target-version = ["py310"]
