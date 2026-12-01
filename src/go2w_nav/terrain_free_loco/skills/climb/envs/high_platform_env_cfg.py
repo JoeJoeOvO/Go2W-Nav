@@ -155,7 +155,8 @@ class Go2WHighPlatformPlayEnvCfg(Go2WHighPlatformEnvCfg):
         self.viewer.env_index = 0
         self.observations.policy.enable_corruption = False
         self.observations.critic.enable_corruption = False
-        self.events.physics_material = None
+        # Apply fixed contact friction in playback too; do not randomize restitution.
+        self.events.physics_material.params["restitution_range"] = (0.0, 0.0)
         self.events.add_base_mass = None
         self.events.randomize_joint_friction = None
         self.events.randomize_actuator_gains = None

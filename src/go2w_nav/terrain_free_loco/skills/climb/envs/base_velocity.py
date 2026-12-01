@@ -111,8 +111,8 @@ class LocomotionEventCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-            "static_friction_range": (0.5, 1.25),
-            "dynamic_friction_range": (0.5, 1.25),
+            "static_friction_range": (1.0, 1.0),
+            "dynamic_friction_range": (1.0, 1.0),
             "restitution_range": (0.0, 0.15),
             "num_buckets": 64,
         },

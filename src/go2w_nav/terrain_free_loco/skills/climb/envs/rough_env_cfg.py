@@ -104,8 +104,8 @@ class Go2WRoughSceneCfg(Go2WSceneCfg):
         self.terrain.terrain_type = "generator"
         self.terrain.terrain_generator = GO2W_HIMLOCO_ROUGH_TERRAIN_CFG
         self.terrain.max_init_terrain_level = 5
-        self.terrain.physics_material.static_friction = 0.8
-        self.terrain.physics_material.dynamic_friction = 0.8
+        self.terrain.physics_material.static_friction = 1.0
+        self.terrain.physics_material.dynamic_friction = 1.0
         self.contact_forces.history_length = 6
         self.height_scanner.mesh_prim_paths = ["/World/ground/terrain"]
 

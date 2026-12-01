@@ -20,7 +20,7 @@ GO2W_CFG = ArticulationCfg(
             max_depenetration_velocity=1.0,
         ),
         articulation_props=sim_utils.ArticulationRootPropertiesCfg(
-            enabled_self_collisions=False,
+            enabled_self_collisions=True,
             solver_position_iteration_count=4,
             solver_velocity_iteration_count=1,
             fix_root_link=False,
@@ -35,7 +35,7 @@ GO2W_CFG = ArticulationCfg(
     actuators={
         "legs": ImplicitActuatorCfg(
             joint_names_expr=["^(?!.*_foot_joint).*"],
-            effort_limit_sim={".*_hip_joint": 23.5, ".*_thigh_joint": 23.5, ".*_calf_joint": 35.0},
+            effort_limit_sim={".*_hip_joint": 23.5, ".*_thigh_joint": 23.5, ".*_calf_joint": 23.5},
             velocity_limit_sim={".*_hip_joint": 30.0, ".*_thigh_joint": 30.0, ".*_calf_joint": 20.0},
             stiffness=40.0,
             damping=1.0,
