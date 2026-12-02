@@ -1,0 +1,92 @@
+"""Train shared 16-D action AE with equal skill sampling and local metric loss."""
+import argparse, hashlib, json, math, sys, time
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
+import numpy as np
+import torch
+from go2w_nav.terrain_free_loco.autoencoder.model import ActionAutoencoder, local_pairs, metric_loss
+
+p=argparse.ArgumentParser(description=__doc__)
+p.add_argument('--data',type=Path,required=True)
+p.add_argument('--output',type=Path,required=True)
+p.add_argument('--device',default='cuda:0')
+p.add_argument('--seed',type=int,default=42)
+p.add_argument('--epochs',type=int,default=100)
+p.add_argument('--batch-size',type=int,default=3072)
+p.add_argument('--metric-weight',type=float,default=.05)
+a=p.parse_args()
+if a.batch_size%3 or a.batch_size<6 or a.epochs<1 or a.metric_weight<0:p.error('Invalid hyperparameters')
+a.output.mkdir(parents=True,exist_ok=False)
+torch.set_num_threads(4);torch.manual_seed(a.seed);np.random.seed(a.seed)
+start=time.monotonic();skills=['gait','climb','jump'];data={};manifests={}
+for skill in skills:
+    root=a.data/skill;m=json.loads((root/'manifest.json').read_text());assert m['complete']
+    chunks=[]
+    for shard in m['shards']:
+        path=root/shard['file']
+        assert hashlib.sha256(path.read_bytes()).hexdigest()==shard['sha256']
+        with np.load(path) as d:chunks.append({k:d[k] for k in ['actions','split','phase']})
+    x={k:np.concatenate([c[k] for c in chunks]) for k in chunks[0]}
+    data[skill]={name:torch.tensor(x['actions'][x['split']==code],device=a.device) for name,code in [('train',0),('val',1),('test',2)]}
+    data[skill]['phase_test']=x['phase'][x['split']==2]
+    manifests[skill]=m
+assert all(m['action_interface']==manifests['gait']['action_interface'] for m in manifests.values())
+train=[data[s]['train'] for s in skills]
+mean=torch.stack([x.double().mean(0) for x in train]).mean(0)
+second=torch.stack([x.double().square().mean(0) for x in train]).mean(0)
+scale=(second-mean.square()).clamp_min(0).sqrt().clamp_min(1e-3)
+model=ActionAutoencoder(mean,scale).to(a.device)
+optimizer=torch.optim.Adam(model.parameters(),lr=1e-3)
+scheduler=torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer,mode='min',factor=.5,patience=8,min_lr=1e-5)
+def sample():
+    return torch.cat([x[torch.randint(len(x),(a.batch_size//3,),device=a.device)] for x in train])
+# Fixed scale from local pairs at initialization; no validation or test data used.
+with torch.no_grad():
+    raw=sample();x=(raw-model.mean)/model.scale;z=model.encode(raw);i,j=local_pairs(x)
+    da=(x[i]-x[j]).norm(dim=-1)/4;dz=(z[i]-z[j]).norm(dim=-1)/4
+    kappa=float((dz/(da+1e-8)).median().clamp(.02,.5))
+config={**vars(a),'latent_dim':16,'kappa':kappa,'architecture':[16,128,64,16,64,128,16],
+        'neighbors':4,'anchors':192,'sampling':'equal skill; empirical within-skill frequencies',
+        'checkpoint_hashes':{s:m['checkpoint_sha256'] for s,m in manifests.items()},
+        'action_interface':manifests['gait']['action_interface']}
+(a.output/'config.json').write_text(json.dumps(config,default=str,indent=2))
+@torch.no_grad()
+def evaluate(split):
+    model.eval();result={}
+    for s in skills:
+        raw=data[s][split];errors=[];latents=[]
+        for batch in raw.split(8192):
+            out,z=model(batch);errors.append(((out-batch)/model.scale).cpu());latents.append(z.cpu())
+        e=torch.cat(errors);z=torch.cat(latents);physical=e*model.scale.cpu()
+        per=e.square().mean(-1).sqrt()
+        result[s]={'mse':float(e.square().mean()),'nrmse_p50_p95_p99':torch.quantile(per,torch.tensor([.5,.95,.99])).tolist(),
+            'leg_target_rmse_rad':float((physical[:,:12]*.25).square().mean().sqrt()),
+            'wheel_target_rmse_rad_s':float((physical[:,12:]*10).square().mean().sqrt()),
+            'latent_saturation':float((z.abs()>.98).float().mean()),'latent_std':z.std(0).tolist()}
+        if split=='test':
+            result[s]['phase_mse']={str(int(p)):float(e[data[s]['phase_test']==p].square().mean()) for p in np.unique(data[s]['phase_test'])}
+    return result
+best=math.inf;steps=math.ceil(sum(len(x) for x in train)/a.batch_size)
+for epoch in range(1,a.epochs+1):
+    tick=time.monotonic();model.train();totals=torch.zeros(3,device=a.device)
+    for _ in range(steps):
+        raw=sample();x=(raw-model.mean)/model.scale
+        out,z=model(raw);rec=((out-raw)/model.scale).square().mean()
+        with torch.no_grad():i,j=local_pairs(x)
+        metric=metric_loss(x,z,i,j,kappa);loss=rec+a.metric_weight*metric
+        if not torch.isfinite(loss):raise ValueError('Nonfinite loss')
+        optimizer.zero_grad();loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),10);optimizer.step()
+        totals+=torch.stack([loss.detach(),rec.detach(),metric.detach()])
+    val=evaluate('val');score=sum(v['mse'] for v in val.values())/3
+    scheduler.step(score)
+    record={'epoch':epoch,'train_loss_rec_metric':(totals/steps).tolist(),'validation':val,'val_mean_mse':score,
+            'seconds':time.monotonic()-tick,'elapsed_seconds':time.monotonic()-start,'lr':optimizer.param_groups[0]['lr']}
+    with (a.output/'metrics.jsonl').open('a') as f:f.write(json.dumps(record)+'\n')
+    if score<best:
+        best=score
+        torch.save({'model':model.state_dict(),'latent_dim':16,'epoch':epoch,'validation_mse':score,'config':config},a.output/'best.pt')
+    print(json.dumps({k:record[k] for k in ['epoch','val_mean_mse','seconds','elapsed_seconds']}),flush=True)
+state=torch.load(a.output/'best.pt',map_location=a.device,weights_only=False);model.load_state_dict(state['model'])
+report={'best_epoch':state['epoch'],'validation_mse':best,'test':evaluate('test'),'elapsed_seconds':time.monotonic()-start}
+(a.output/'test_report.json').write_text(json.dumps(report,indent=2))
+print('AE_TRAIN_OK '+json.dumps(report),flush=True)

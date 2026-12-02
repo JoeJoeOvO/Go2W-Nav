@@ -1,31 +1,34 @@
 # Go2W-Nav
 
 独立训练 Go2W 的三个技能：**gait（含姿态控制）、climb、jump（GoalGrid）**。
-当前只包含三技能训练必需部分；没有 Planner、AE、BPO、其他机器人或预训练策略。
+当前包含三技能训练，以及从选定 SOTA 模型采集动作、进行 PCA 分析的流程；已加入共享 16 维动作 AE 训练与闭环对照；尚未实现 Planner 和 BPO。模型产物保存在 Git 忽略的 `outputs/` 中。
 
 ## 目录
 
 ```text
-src/go2w_nav/
-├── terrain_free_loco/
-│   ├── tasks.py                 # 仅注册三个技能及 climb 前置阶段
-│   └── skills/
-│       ├── gait/                # 步态、高度、roll/pitch
-│       ├── climb/               # Rough 前置阶段与高台阶段
-│       └── jump/                # GoalGrid 与参考轨迹库
-└── common/
-    ├── robots/                  # 共用 USD 资产
-    ├── skill_components/        # 经核对相同的任务组件
-    └── rl/                      # MLP PPO、训练器及单机多卡同步
-scripts/                         # train.py、play.py
-tests/                          # CPU 回归与数据完整性测试
-docs/                           # 来源、运行说明与验证范围
-third_party/                    # 来源与许可
-outputs/                        # 本地运行结果，Git 忽略
+Go2W-Nav/
+├── src/go2w_nav/
+│   ├── terrain_free_loco/
+│   │   ├── tasks.py                 # 三技能及 climb 预训练任务注册
+│   │   ├── skills/{gait,climb,jump}/ # 独立技能、环境配置及参考轨迹
+│   │   ├── datasets/collection.py   # 冻结技能动作采集与来源记录
+│   │   ├── autoencoder/model.py     # 共享动作 AE、局部 metric loss
+│   │   ├── evaluation/pca.py        # PCA 与留出集重建分析
+│   │   ├── evaluation/latent_recording.py # latent 记录工具
+│   │   ├── shared_decoder/          # 预留：其他共享 Decoder 实现
+│   │   └── configs/                 # 预留：Loco 实验配置
+│   ├── multi_terrain_nav/           # 预留：Planner、地形、感知、PPO/BPO
+│   └── common/                      # 机器人资产、公共任务组件、PPO
+├── scripts/                         # 训练、采集、分析与评估入口
+├── tests/                           # PPO、轨迹、PCA 和 AE 回归测试
+├── docs/                            # 使用说明、来源与验证记录
+├── experiments/{loco,nav,ablations}/ # 预留：实验配置
+├── third_party/                     # 来源与许可证
+└── outputs/                         # 本地数据、模型和报告，Git 忽略
 ```
 
-环境任务、奖励、观测顺序、动作缩放和各技能的物理参数按源版本保留。
-所有模型均由新项目训练产生；Jump 的参考轨迹是训练数据，不是模型权重。
+三个技能保留各自的奖励、观测顺序和动作接口。当前统一开启自碰撞，小腿力矩上限为 23.5 Nm、速度上限为 20 rad/s，接触静/动摩擦系数为 1.0；求解器迭代次数仍按技能分别配置。gait 的 roll/pitch 指令范围为 ±20°。
+Jump 参考轨迹属于必需训练数据，不是策略权重；原参考轨迹与当前执行器限制的差异仍需单独验证。模型权重和正式运行数据不随源码发布。
 
 ## 环境
 
@@ -38,7 +41,7 @@ python scripts/train.py --help
 ```
 
 也可在专用环境中执行 `python -m pip install -e . --no-deps`。项目安装不代替 Isaac Sim/Isaac Lab 的安装。
-详见 [训练说明](docs/training.md)、[验证记录](docs/validation.md) 和 [来源记录](docs/sources.json)。
+详见 [训练说明](docs/training.md)、[动作采集与 PCA](docs/action_dataset_pca.md)、[共享 AE](docs/action_autoencoder.md)、[验证记录](docs/validation.md) 和 [来源记录](docs/sources.json)。
 
 ## 任务
 
@@ -50,6 +53,21 @@ python scripts/train.py --help
 | `Go2W-Nav-Jump-v0` | 30 条参考轨迹的 GoalGrid 跳跃 |
 
 原 OmniBot 任务名不作为别名注册。三个技能分别使用自己的网络、优化器、配置和输出目录。
+
+## 动作空间研究流程
+
+1. `scripts/collect_skill_actions.py`：冻结三技能策略，采集动作、状态、指令和数据来源信息。
+2. `scripts/analyze_action_pca.py`：按训练/验证/测试划分进行单技能与技能均衡混合 PCA。
+3. `scripts/train_action_ae.py`：训练共享 16 维动作 AE，使用技能均衡采样、重建损失和局部 metric loss。
+4. `scripts/evaluate_action_ae.py`：在仿真中对照原策略动作和 AE 重建动作的闭环表现。
+5. `scripts/analyze_ae_latent.py`、`scripts/plot_skill_latents.py`：分析 latent 距离关系和分布。
+6. `scripts/summarize_ae_results.py`：汇总训练及闭环评估结果。
+
+AE 的 Decoder 仅接收 latent，不接收本体状态、指令或技能 ID。16 维 latent 与当前动作维数相同，不能称为降维压缩；重建和闭环保持结果不代表 Planner 性能提升。Planner 和 BPO 尚未实现。
+
+分析绘图依赖可通过 `python -m pip install -e '.[analysis]' --no-deps` 注册；`--no-deps` 不安装依赖，缺失时需在现有环境中安装 `matplotlib` 和 `scikit-learn`。
+
+本地产物按用途归档：`outputs/action_datasets/`、`action_pca/`、`autoencoder/`、`ae_evaluation/`、`latent_visualization/`；技能模型位于 `gait/`、`server/` 和 `sota_model/`，轨迹生成结果位于 `trajectory_generation/`。具体实验结果与适用范围见上述专题文档。
 
 ## 测试文件保留约定
 

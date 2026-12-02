@@ -1,6 +1,6 @@
 # Go2W-Nav 工作约定
 
-当前实现范围是三个独立技能：含姿态控制的 gait、带 Rough 预训练阶段的 climb、GoalGrid jump。Planner、AE、BPO 和外部比较框架尚不在实现范围内。
+当前实现范围是三个独立技能：含姿态控制的 gait、带 Rough 预训练阶段的 climb、GoalGrid jump。新增范围：从选定 SOTA 模型采集动作并进行 PCA 分析，并训练共享 16 维动作 AE（技能均衡采样、局部 metric loss），开展离线与闭环对照。Planner、BPO 和外部比较框架尚未实现。
 
 - 不从原仓库迁移已训练权重；参考轨迹是必需训练数据。
 - 只注册 Go2W-Nav-* 任务。使用 go2w_nav 命名空间，不导入其他本地 OmniBot 工作区。
