@@ -94,3 +94,7 @@ class Go2WGaitPosePlayEnvCfg(Go2WGaitPoseEnvCfg):
         self.events.randomize_joint_friction = None
         self.events.randomize_actuator_gains = None
         self.events.base_external_force_torque = None
+        self.events.align_actuators_delay = None
+        for actuator in self.scene.robot.actuators.values():
+            actuator.min_delay = 0
+            actuator.max_delay = 0

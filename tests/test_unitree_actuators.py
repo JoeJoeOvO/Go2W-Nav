@@ -1,0 +1,139 @@
+"""Regression tests for UnitreeActuator migration across all Go2W-Nav tasks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+
+def _import_isaaclab_actuators():
+    pytest.importorskip("omni.log")
+    from go2w_nav.common.skill_components.unitree_actuators import UnitreeActuator, UnitreeActuatorCfg
+
+    return UnitreeActuator, UnitreeActuatorCfg
+
+
+def test_no_implicit_actuator_remains_in_source():
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    hits = [
+        str(p.relative_to(src_root))
+        for p in src_root.rglob("*.py")
+        if "ImplicitActuator" in p.read_text(encoding="utf-8")
+    ]
+    assert hits == [], f"Unexpected ImplicitActuator references remain in: {hits}"
+
+
+def test_unitree_actuator_torque_speed_curve_and_friction():
+    UnitreeActuator, UnitreeActuatorCfg = _import_isaaclab_actuators()
+    from isaaclab.utils.types import ArticulationActions
+
+    cfg = UnitreeActuatorCfg(
+        joint_names_expr=[".*_calf_joint"],
+        effort_limit_sim=23.5,
+        velocity_limit_sim=20.0,
+        X1=11.0,
+        X2=20.0,
+        Y1=21.0,
+        Y2=23.5,
+        stiffness=40.0,
+        damping=1.0,
+        armature=0.01,
+        Fs=0.3,
+        Fd=0.03,
+        Va=0.01,
+        min_delay=0,
+        max_delay=0,
+    )
+    actuator = UnitreeActuator(
+        cfg=cfg,
+        joint_names=["FR_calf_joint"],
+        joint_ids=[0],
+        num_envs=4,
+        device="cpu",
+        stiffness=40.0,
+        damping=1.0,
+        effort_limit=23.5,
+        velocity_limit=20.0,
+    )
+    # Four regimes:
+    # 0: motoring below X1 (vel=+5, cmd pos=+10 -> large +effort) -> clipped to Y1=21.0, minus friction
+    # 1: braking below X1 (vel=-5, cmd pos=+10 -> large +effort) -> clipped to Y2=23.5, minus friction
+    # 2: motoring midway between X1=11 and X2=20 (vel=+15.5) -> clipped to 0.5*Y1=10.5, minus friction
+    # 3: motoring at/beyond X2=20 (vel=+20.0) -> clipped to 0.0, minus friction
+    joint_pos = torch.zeros((4, 1))
+    joint_vel = torch.tensor([[5.0], [-5.0], [15.5], [20.0]])
+    action = ArticulationActions(
+        joint_positions=torch.full((4, 1), 10.0),
+        joint_velocities=torch.zeros((4, 1)),
+        joint_efforts=torch.zeros((4, 1)),
+    )
+    out = actuator.compute(action, joint_pos, joint_vel)
+    assert out.joint_positions is None
+    assert out.joint_velocities is None
+    assert out.joint_efforts is not None
+
+    friction = 0.3 * torch.tanh(joint_vel / 0.01) + 0.03 * joint_vel
+    expected = torch.tensor([[21.0], [23.5], [10.5], [0.0]]) - friction
+    torch.testing.assert_close(out.joint_efforts, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_align_actuators_delay_synchronizes_all_groups():
+    from go2w_nav.common.skill_components.mdp.events import align_actuators_delay
+
+    def _buf(lags):
+        return SimpleNamespace(time_lags=torch.tensor(lags, dtype=torch.long))
+
+    act_a = SimpleNamespace(
+        positions_delay_buffer=_buf([1, 2, 3, 4]),
+        velocities_delay_buffer=_buf([1, 2, 3, 4]),
+        efforts_delay_buffer=_buf([1, 2, 3, 4]),
+    )
+    act_b = SimpleNamespace(
+        positions_delay_buffer=_buf([4, 4, 1, 1]),
+        velocities_delay_buffer=_buf([4, 4, 1, 1]),
+        efforts_delay_buffer=_buf([4, 4, 1, 1]),
+    )
+    act_c = SimpleNamespace(
+        positions_delay_buffer=_buf([2, 1, 4, 2]),
+        velocities_delay_buffer=_buf([2, 1, 4, 2]),
+        efforts_delay_buffer=_buf([2, 1, 4, 2]),
+    )
+    env = SimpleNamespace(scene={"robot": SimpleNamespace(actuators={"a": act_a, "b": act_b, "c": act_c})})
+    env_ids = torch.tensor([0, 2], dtype=torch.long)
+
+    align_actuators_delay(env, env_ids)
+
+    for act in (act_b, act_c):
+        for buf in (act.positions_delay_buffer, act.velocities_delay_buffer, act.efforts_delay_buffer):
+            assert torch.equal(buf.time_lags[env_ids], torch.tensor([1, 3]))
+    # Non-reset environments remain untouched.
+    assert act_b.positions_delay_buffer.time_lags[1].item() == 4
+    assert act_c.positions_delay_buffer.time_lags[3].item() == 2
+
+
+def test_robot_cfg_uses_unified_23p5_unitree_actuators():
+    _, UnitreeActuatorCfg = _import_isaaclab_actuators()
+    from go2w_nav.common.skill_components.robot import GO2W_CFG as COMMON_CFG
+    from go2w_nav.terrain_free_loco.skills.jump.robot import GO2W_CFG as JUMP_CFG
+
+    assert JUMP_CFG is COMMON_CFG
+    expected_groups = {
+        "legs_hip_thigh": (23.5, 30.0, 15.0, 30.0, 21.0, 23.5, 40.0, 1.0, 0.2, 0.02),
+        "legs_calf": (23.5, 20.0, 11.0, 20.0, 21.0, 23.5, 40.0, 1.0, 0.3, 0.03),
+        "wheels": (23.5, 30.0, 15.0, 30.0, 18.0, 23.5, 0.0, 0.5, 0.1, 0.01),
+    }
+    assert set(COMMON_CFG.actuators.keys()) == set(expected_groups.keys())
+    for name, (eff, vel, x1, x2, y1, y2, kp, kd, fs, fd) in expected_groups.items():
+        act = COMMON_CFG.actuators[name]
+        assert isinstance(act, UnitreeActuatorCfg)
+        assert act.effort_limit_sim == eff
+        assert act.velocity_limit_sim == vel
+        assert act.X1 == x1 and act.X2 == x2
+        assert act.Y1 == y1 and act.Y2 == y2
+        assert act.stiffness == kp and act.damping == kd
+        assert act.armature == 0.01
+        assert act.Fs == fs and act.Fd == fd and act.Va == 0.01
+        assert act.min_delay == 1 and act.max_delay == 4

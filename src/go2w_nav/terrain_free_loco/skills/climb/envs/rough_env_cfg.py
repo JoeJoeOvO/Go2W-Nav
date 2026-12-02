@@ -356,3 +356,7 @@ class Go2WRoughPlayEnvCfg(Go2WRoughEnvCfg):
         self.scene.num_envs = 32
         self.scene.terrain.terrain_generator.num_rows = 5
         self.scene.terrain.terrain_generator.num_cols = 5
+        self.events.align_actuators_delay = None
+        for actuator in self.scene.robot.actuators.values():
+            actuator.min_delay = 0
+            actuator.max_delay = 0

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import pathlib
 import isaaclab.sim as sim_utils
-from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
 from go2w_nav.common.robots import ASSETS_DIR as _ASSETS_DIR
+from go2w_nav.common.skill_components.unitree_actuators import UnitreeActuatorCfg
 
 GO2W_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
@@ -33,21 +32,56 @@ GO2W_CFG = ArticulationCfg(
     ),
     soft_joint_pos_limit_factor=0.9,
     actuators={
-        "legs": ImplicitActuatorCfg(
-            joint_names_expr=["^(?!.*_foot_joint).*"],
+        "legs_hip_thigh": UnitreeActuatorCfg(
+            joint_names_expr=[".*_hip_joint", ".*_thigh_joint"],
             effort_limit_sim=23.5,
-            velocity_limit_sim={".*_hip_joint": 30.0, ".*_thigh_joint": 30.0, ".*_calf_joint": 20.0},
+            velocity_limit_sim=30.0,
+            X1=15.0,
+            X2=30.0,
+            Y1=21.0,
+            Y2=23.5,
             stiffness=40.0,
             damping=1.0,
-            friction=0.0,
+            armature=0.01,
+            Fs=0.2,
+            Fd=0.02,
+            Va=0.01,
+            min_delay=1,
+            max_delay=4,
         ),
-        "wheels": ImplicitActuatorCfg(
+        "legs_calf": UnitreeActuatorCfg(
+            joint_names_expr=[".*_calf_joint"],
+            effort_limit_sim=23.5,
+            velocity_limit_sim=20.0,
+            X1=11.0,
+            X2=20.0,
+            Y1=21.0,
+            Y2=23.5,
+            stiffness=40.0,
+            damping=1.0,
+            armature=0.01,
+            Fs=0.3,
+            Fd=0.03,
+            Va=0.01,
+            min_delay=1,
+            max_delay=4,
+        ),
+        "wheels": UnitreeActuatorCfg(
             joint_names_expr=[".*_foot_joint"],
             effort_limit_sim=23.5,
             velocity_limit_sim=30.0,
+            X1=15.0,
+            X2=30.0,
+            Y1=18.0,
+            Y2=23.5,
             stiffness=0.0,
             damping=0.5,
-            friction=0.0,
+            armature=0.01,
+            Fs=0.1,
+            Fd=0.01,
+            Va=0.01,
+            min_delay=1,
+            max_delay=4,
         ),
     },
 )

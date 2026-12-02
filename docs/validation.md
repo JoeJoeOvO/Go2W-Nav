@@ -39,3 +39,13 @@
 三技能及 Climb 预训练全部开启自碰撞，小腿力矩上限统一 23.5 Nm、小腿关节速度上限统一 20 rad/s。地面与机器人接触材质的静/动摩擦系数固定为 1.0，回放同样应用；关节内部摩擦不作更改。训练中恢复系数随机化保持原值，回放固定为 0。求解器迭代次数保持各技能原值。
 
 本次仅执行语法和差异检查，未启动训练。此前模型与配置一致性验证对应旧物理参数，不能作为新参数下的性能证明。Jump 轨迹库仍保留生成时 35 Nm 小腿力矩的真实元数据，未伪造或重新生成参考轨迹；在 23.5 Nm 下的跟踪能力待验证。
+
+## 2026-12-02 统一更换为 UnitreeActuator（用户指定）
+
+三技能及 Climb 预训练的全部执行器已由 `ImplicitActuatorCfg` 统一替换为 `UnitreeActuatorCfg`（`src/go2w_nav/common/skill_components/unitree_actuators.py`，并由 `jump/robot.py` 复用同一 `GO2W_CFG`）：
+- `legs_hip_thigh`：`effort_limit_sim=23.5`, `velocity_limit_sim=30.0`, `X1=15.0`, `X2=30.0`, `Y1=21.0`, `Y2=23.5`, `stiffness=40.0`, `damping=1.0`, `armature=0.01`, `Fs=0.2`, `Fd=0.02`, `Va=0.01`；
+- `legs_calf`：`effort_limit_sim=23.5`, `velocity_limit_sim=20.0`, `X1=11.0`, `X2=20.0`, `Y1=21.0`, `Y2=23.5`, `stiffness=40.0`, `damping=1.0`, `armature=0.01`, `Fs=0.3`, `Fd=0.03`, `Va=0.01`；
+- `wheels`：`effort_limit_sim=23.5`, `velocity_limit_sim=30.0`, `X1=15.0`, `X2=30.0`, `Y1=18.0`, `Y2=23.5`, `stiffness=0.0`, `damping=0.5`, `armature=0.01`, `Fs=0.1`, `Fd=0.01`, `Va=0.01`。
+- 延迟与回放：全部训练任务开启 `min_delay=1, max_delay=4`（5–20 ms）并在 `LocomotionEventCfg` 中注册 `align_actuators_delay`（`mode="reset"`）；四个 Play 回放配置均关闭 `align_actuators_delay` 并将所有执行器 `min_delay=0, max_delay=0`。
+- 本机验证（RTX 3090）：CPU `pytest` 通过 `8 passed, 2 skipped`（跳过项依赖 `omni.log`）；在 Isaac Lab 无头 GPU 环境下，`tests/test_unitree_actuators.py` 全部 4 项测试与 4 个任务的训练/回放配置隔离校验均通过，且 `Gait`、`Climb-Pretrain`、`Climb`、`Jump` 训练环境及 `Jump` 回放环境均完成 `num_envs=8` 的创建、`reset()` 与 5 步 `step()` 冒烟测试（确认三组执行器均为 `UnitreeActuator`、关节数 `8/4/4`、PhysX `armature=0.01`、训练期 `time_lags` 跨组对齐且落在 `[1, 4]`、回放期 `time_lags=0`、观测/奖励/力矩全有限）。
+- 说明：仓库中已有的 `outputs/sota_model/` 权重训练于先前 `ImplicitActuatorCfg` 配置，不能直接作为 `UnitreeActuatorCfg` 下的重训性能证明。

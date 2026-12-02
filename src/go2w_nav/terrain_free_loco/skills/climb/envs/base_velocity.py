@@ -23,6 +23,7 @@ from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_rigid
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_rigid_body_mass
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_joint_parameters
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_actuator_gains
+from go2w_nav.common.skill_components.mdp.events import align_actuators_delay
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import apply_external_force_torque
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import reset_root_state_uniform
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import reset_joints_by_scale
@@ -173,6 +174,9 @@ class LocomotionEventCfg:
     )
     reset_robot_joints = EventTerm(
         func=reset_joints_by_scale, mode="reset", params={"position_range": (0.8, 1.2), "velocity_range": (-1.0, 1.0)}
+    )
+    align_actuators_delay = EventTerm(
+        func=align_actuators_delay, mode="reset", params={"asset_cfg": SceneEntityCfg("robot")}
     )
 
 
