@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import math
 import torch
+import isaaclab.sim as sim_utils
 from isaaclab.managers import CommandTerm
 from isaaclab.managers import CommandTermCfg
+from isaaclab.markers import VisualizationMarkers
+from isaaclab.markers import VisualizationMarkersCfg
 from isaaclab.utils import configclass
 from go2w_nav.terrain_free_loco.skills.jump.mdp.parkour_reference import ParkourReferenceBank
 from go2w_nav.terrain_free_loco.skills.jump.mdp.parkour_reference import sample_reset_phases
@@ -27,6 +30,8 @@ def reset_parkour_state(
     locomotion_slots=0,
     ground_reference_pose=False,
     resample_flat_motion=False,
+    approach_start_x_range=(-0.9, -0.7),
+    approach_start_y_range=(-0.02, 0.02),
 ):
     """Reference phases stay on their own collision scene; normal starts stay grounded."""
     bank, robot = (bank_for(env), env.scene["robot"])
@@ -58,8 +63,8 @@ def reset_parkour_state(
     sample = bank.sample(motion, times)
     pose = robot.data.default_root_state[ids, :7].clone()
     pose[:, :3] += env.scene.env_origins[ids]
-    pose[:, 0] -= torch.empty(len(ids), device=env.device).uniform_(0.7, 0.9)
-    pose[:, 1] += torch.empty(len(ids), device=env.device).uniform_(-0.02, 0.02)
+    pose[:, 0] += torch.empty(len(ids), device=env.device).uniform_(*approach_start_x_range)
+    pose[:, 1] += torch.empty(len(ids), device=env.device).uniform_(*approach_start_y_range)
     velocity = torch.zeros(len(ids), 6, device=env.device)
     q = robot.data.default_joint_pos[ids].clone()
     q *= torch.empty_like(q).uniform_(0.95, 1.05)
@@ -128,6 +133,41 @@ class ParkourJumpCommand(CommandTerm):
         self.motion_ids, self.locomotion_only = self.bank.layout(
             torch.arange(self.num_envs, device=self.device), getattr(cfg, "locomotion_slots", 0)
         )
+        continuous_ranges = (
+            getattr(cfg, "continuous_target_height_range", None),
+            getattr(cfg, "continuous_target_x_range", None),
+            getattr(cfg, "continuous_target_y_range", None),
+        )
+        command_schedule = getattr(cfg, "command_schedule", None)
+        self.command_schedule = None
+        if command_schedule is not None:
+            self.command_schedule = torch.as_tensor(command_schedule, device=self.device, dtype=torch.float32)
+            if (
+                self.command_schedule.ndim != 2
+                or self.command_schedule.shape[1] != 4
+                or len(self.command_schedule) == 0
+                or not torch.isfinite(self.command_schedule).all()
+            ):
+                raise ValueError("Command schedule must contain finite (height, x, y, speed) rows")
+            if ((self.command_schedule[:, 3] < 0.1) | (self.command_schedule[:, 3] > 2.0)).any():
+                raise ValueError("Scheduled speeds must be within [0.1, 2.0] m/s")
+        self.continuous_target_enabled = self.command_schedule is not None or all(
+            value is not None for value in continuous_ranges
+        )
+        if (
+            self.command_schedule is None
+            and any(value is not None for value in continuous_ranges)
+            and not self.continuous_target_enabled
+        ):
+            raise ValueError("Continuous target evaluation requires height, x, and y ranges")
+        if self.continuous_target_enabled and self.command_schedule is None:
+            for name, bounds in zip(("height", "x", "y"), continuous_ranges):
+                if len(bounds) != 2 or not all(math.isfinite(value) for value in bounds) or bounds[0] > bounds[1]:
+                    raise ValueError(f"Invalid continuous target {name} range")
+        self.continuous_target = torch.zeros(self.num_envs, 3, device=self.device)
+        self.command_schedule_index = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self.completed_evaluations = []
+        self._evaluation_initialized = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.forward_speed = torch.ones(self.num_envs, device=self.device)
         self.reference_time = torch.zeros(self.num_envs, device=self.device)
         self.exit_time = self.reference_time.clone()
@@ -149,6 +189,9 @@ class ParkourJumpCommand(CommandTerm):
         self.touchdown_seen = self.active.clone()
         self.touchdown_event = self.active.clone()
         self.touchdown_error = torch.full_like(self.reference_time, float("inf"))
+        self.touchdown_position = torch.full((self.num_envs, 2), float("nan"), device=self.device)
+        self.trigger_speed = torch.full_like(self.reference_time, float("nan"))
+        self.trigger_front_leg_x = torch.full_like(self.reference_time, float("nan"))
         self.launch_height = self.bank.states["position"][self.motion_ids, 0, 2].clone()
         self.peak_height = self.reference_time.clone()
         self.flight_peak_height = self.reference_time.clone()
@@ -179,14 +222,20 @@ class ParkourJumpCommand(CommandTerm):
         """Legacy dynamic goal feedback, privileged when the actor uses fixed targets."""
         return self._command_with_landing("remaining")
 
+    @property
+    def target_descriptor(self):
+        if self.continuous_target_enabled:
+            return self.continuous_target
+        return self.bank.descriptors[self.motion_ids]
+
     def _command_with_landing(self, mode):
         w, x, y, z = self.robot.data.root_quat_w.unbind(-1)
         yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y.square() + z.square()))
         if mode == "fixed":
-            landing = self.bank.descriptors[self.motion_ids, 1:]
+            landing = self.target_descriptor[:, 1:]
         else:
             local_xy = self.robot.data.root_pos_w[:, :2] - self._env.scene.env_origins[:, :2]
-            remaining = self.bank.descriptors[self.motion_ids, 1:] - local_xy
+            remaining = self.target_descriptor[:, 1:] - local_xy
             c, s = (yaw.cos(), yaw.sin())
             landing = torch.stack(
                 (c * remaining[:, 0] + s * remaining[:, 1], -s * remaining[:, 0] + c * remaining[:, 1]), -1
@@ -198,7 +247,7 @@ class ParkourJumpCommand(CommandTerm):
                 (-self.forward_speed * yaw.sin())[:, None],
                 torch.zeros_like(yaw[:, None]),
                 self.active.float()[:, None],
-                self.bank.descriptors[self.motion_ids, :1] * has_goal[:, None],
+                self.target_descriptor[:, :1] * has_goal[:, None],
                 landing * has_goal[:, None],
             ),
             -1,
@@ -234,6 +283,37 @@ class ParkourJumpCommand(CommandTerm):
 
     def reset(self, env_ids=None):
         ids = self._ids(env_ids)
+        if self.continuous_target_enabled and getattr(self.cfg, "collect_evaluation_records", False):
+            completed = self._evaluation_initialized[ids]
+            if completed.any():
+                completed_ids = ids[completed]
+                target = self.continuous_target[completed_ids]
+                peak = self.flight_peak_height[completed_ids]
+                landing_error = self.touchdown_error[completed_ids]
+                height_ok = (peak >= (target[:, 0] - 0.05).clamp_min(0.04)) & (peak <= target[:, 0] + 0.08)
+                success = (
+                    self.ground_attempt[completed_ids]
+                    & self.air_seen[completed_ids]
+                    & self.touchdown_seen[completed_ids]
+                    & (landing_error <= 0.2)
+                    & height_ok
+                )
+                self.completed_evaluations.append(
+                    {
+                        "target": target.detach().cpu(),
+                        "speed": self.forward_speed[completed_ids].detach().cpu(),
+                        "approach": self.ground_attempt[completed_ids].detach().cpu(),
+                        "takeoff": self.air_seen[completed_ids].detach().cpu(),
+                        "touchdown": self.touchdown_seen[completed_ids].detach().cpu(),
+                        "landing_error": landing_error.detach().cpu(),
+                        "touchdown_position": self.touchdown_position[completed_ids].detach().cpu(),
+                        "peak_height": peak.detach().cpu(),
+                        "trigger_speed": self.trigger_speed[completed_ids].detach().cpu(),
+                        "trigger_front_leg_x": self.trigger_front_leg_x[completed_ids].detach().cpu(),
+                        "success": success.detach().cpu(),
+                    }
+                )
+            self._evaluation_initialized[ids] = True
         attempts = self.ground_attempt[ids].sum().item()
         successes = self.ground_success[ids].sum().item()
         ground_peak = self.flight_peak_height[ids][self.ground_attempt[ids]]
@@ -261,6 +341,9 @@ class ParkourJumpCommand(CommandTerm):
         self.touchdown_seen[ids] = False
         self.touchdown_event[ids] = False
         self.touchdown_error[ids] = float("inf")
+        self.touchdown_position[ids] = float("nan")
+        self.trigger_speed[ids] = float("nan")
+        self.trigger_front_leg_x[ids] = float("nan")
         self.reset_mode[ids] = self._env._parkour_reset_mode[ids]
         self.launch_height[ids] = self.bank.states["position"][self.motion_ids[ids], 0, 2]
         local_z = self.robot.data.root_pos_w[ids, 2] - self._env.scene.env_origins[ids, 2]
@@ -298,22 +381,34 @@ class ParkourJumpCommand(CommandTerm):
         advance = self.active.clone()
         self.reference_time[advance] += self._env.step_dt
         self.reference_time.clamp_(max=self.bank.sequence_duration)
-        ready = (
-            ~self.started
-            & ~self.locomotion_only
-            & (local[:, 0] >= 0)
-            & (local[:, 0] <= 0.12)
-            & (local[:, 1].abs() <= 0.12)
-            & self.contact_state.all(-1)
-            & ((self.robot.data.root_lin_vel_b[:, 0] - self.forward_speed).abs() <= 0.25)
-            & (self.robot.data.root_lin_vel_b[:, 0] > 0.1)
-            & ((local[:, 2] - self.bank.states["position"][self.motion_ids, 0, 2]).abs() <= 0.05)
-            & (self.robot.data.root_lin_vel_w[:, 2].abs() < 0.2)
-            & (self.robot.data.projected_gravity_b[:, 2] < -math.cos(0.5))
-        )
+        _, _, quat_y, quat_z = self.robot.data.root_quat_w.unbind(-1)
+        cos_yaw = 1 - 2 * (quat_y.square() + quat_z.square())
+        front_leg_x = local[:, 0] + self.cfg.front_leg_reference_offset_x * cos_yaw
+        if getattr(self.cfg, "fixed_jump_trigger", False):
+            ready = (
+                ~self.started
+                & ~self.locomotion_only
+                & (front_leg_x >= self.cfg.front_leg_takeoff_line_x)
+            )
+        else:
+            ready = (
+                ~self.started
+                & ~self.locomotion_only
+                & (local[:, 0] >= 0)
+                & (local[:, 0] <= 0.12)
+                & (local[:, 1].abs() <= 0.12)
+                & self.contact_state.all(-1)
+                & ((self.robot.data.root_lin_vel_b[:, 0] - self.forward_speed).abs() <= 0.25)
+                & (self.robot.data.root_lin_vel_b[:, 0] > 0.1)
+                & ((local[:, 2] - self.bank.states["position"][self.motion_ids, 0, 2]).abs() <= 0.05)
+                & (self.robot.data.root_lin_vel_w[:, 2].abs() < 0.2)
+                & (self.robot.data.projected_gravity_b[:, 2] < -math.cos(0.5))
+            )
         self.active[ready] = True
         self.started[ready] = True
         self.ground_attempt[ready] = True
+        self.trigger_speed[ready] = self.robot.data.root_lin_vel_b[ready, 0]
+        self.trigger_front_leg_x[ready] = front_leg_x[ready]
         self.launch_height[ready] = local[ready, 2]
         self.peak_height[ready] = 0
         self.flight_peak_height[ready] = 0
@@ -348,8 +443,9 @@ class ParkourJumpCommand(CommandTerm):
         self.touchdown_event[:] = touchdown
         self.touchdown_seen |= touchdown
         self.touchdown_error[touchdown] = (
-            local[touchdown, :2] - self.bank.descriptors[self.motion_ids[touchdown], 1:]
+            local[touchdown, :2] - self.target_descriptor[touchdown, 1:]
         ).norm(dim=-1)
+        self.touchdown_position[touchdown] = local[touchdown, :2]
         reference = self.sample()
         error = (local - reference["position"]).norm(dim=-1)
         velocity_error = (self.robot.data.root_lin_vel_w - reference["velocity"]).norm(dim=-1)
@@ -379,11 +475,11 @@ class ParkourJumpCommand(CommandTerm):
         complete = advance & (self.reference_time >= self.bank.sequence_duration - self._env.step_dt * 0.001)
         self.reference_time[complete] = self.bank.sequence_duration
         self.finished |= complete
-        required_height = (self.bank.descriptors[self.motion_ids, 0] - 0.05).clamp_min(0.08)
+        required_height = (self.target_descriptor[:, 0] - 0.05).clamp_min(0.04)
         full_jump = (
             self.air_seen
             & (self.flight_peak_height >= required_height)
-            & (self.flight_peak_height <= self.bank.descriptors[self.motion_ids, 0] + 0.08)
+            & (self.flight_peak_height <= self.target_descriptor[:, 0] + 0.08)
             & self.touchdown_seen
             & (self.touchdown_error <= 0.2)
         )
@@ -418,9 +514,25 @@ class ParkourJumpCommand(CommandTerm):
 
     def _resample_command(self, env_ids):
         low, high = getattr(self.cfg, "forward_speed_range", (1.0, 1.0))
-        if not 0.1 <= low <= high <= 1.5:
-            raise ValueError("Expected forward speed range within [0.1, 1.5] m/s")
+        if not all(math.isfinite(value) for value in (low, high)) or not 0.1 <= low <= high <= 2.0:
+            raise ValueError("Expected forward speed range within [0.1, 2.0] m/s")
         ids = self._ids(env_ids)
+        if self.command_schedule is not None:
+            schedule_ids = self.command_schedule_index[ids] % len(self.command_schedule)
+            scheduled = self.command_schedule[schedule_ids]
+            self.continuous_target[ids] = scheduled[:, :3]
+            self.forward_speed[ids] = scheduled[:, 3]
+            self.command_schedule_index[ids] += 1
+            return
+        if self.continuous_target_enabled:
+            for column, bounds in enumerate(
+                (
+                    self.cfg.continuous_target_height_range,
+                    self.cfg.continuous_target_x_range,
+                    self.cfg.continuous_target_y_range,
+                )
+            ):
+                self.continuous_target[ids, column] = torch.empty(len(ids), device=self.device).uniform_(*bounds)
         if low == high:
             self.forward_speed[ids] = low
             return
@@ -431,6 +543,72 @@ class ParkourJumpCommand(CommandTerm):
             endpoints = torch.where(torch.rand(len(ids), device=self.device) < 0.5, low, high)
             speeds = torch.where(choose_endpoint, endpoints, speeds)
         self.forward_speed[ids] = speeds
+
+    def _set_debug_vis_impl(self, debug_vis: bool):
+        if debug_vis:
+            if not hasattr(self, "target_visualizer"):
+                self.target_visualizer = VisualizationMarkers(self.cfg.target_visualizer_cfg)
+                self.target_height_visualizer = VisualizationMarkers(self.cfg.target_height_visualizer_cfg)
+                self.target_distance_visualizer = VisualizationMarkers(self.cfg.target_distance_visualizer_cfg)
+                self.takeoff_line_visualizer = VisualizationMarkers(self.cfg.takeoff_line_visualizer_cfg)
+                self.initial_position_visualizer = VisualizationMarkers(self.cfg.initial_position_visualizer_cfg)
+                self.robot_position_visualizer = VisualizationMarkers(self.cfg.robot_position_visualizer_cfg)
+            self.target_visualizer.set_visibility(True)
+            self.target_height_visualizer.set_visibility(True)
+            self.target_distance_visualizer.set_visibility(True)
+            self.takeoff_line_visualizer.set_visibility(True)
+            self.initial_position_visualizer.set_visibility(True)
+            self.robot_position_visualizer.set_visibility(True)
+        elif hasattr(self, "target_visualizer"):
+            self.target_visualizer.set_visibility(False)
+            self.target_height_visualizer.set_visibility(False)
+            self.target_distance_visualizer.set_visibility(False)
+            self.takeoff_line_visualizer.set_visibility(False)
+            self.initial_position_visualizer.set_visibility(False)
+            self.robot_position_visualizer.set_visibility(False)
+
+    def _debug_vis_callback(self, event):
+        target_position = torch.zeros(self.num_envs, 3, device=self.device)
+        target_position[:, :2] = self._env.scene.env_origins[:, :2] + self.target_descriptor[:, 1:]
+        target_position[:, 2] = self._env.scene.env_origins[:, 2] + 0.08
+        self.target_visualizer.visualize(translations=target_position)
+        target_height_position = target_position.clone()
+        target_height_position[:, 2] = self._env.scene.env_origins[:, 2] + self.target_descriptor[:, 0] / 2
+        target_height_scale = torch.ones_like(target_height_position)
+        target_height_scale[:, 2] = self.target_descriptor[:, 0]
+        self.target_height_visualizer.visualize(
+            translations=target_height_position,
+            scales=target_height_scale,
+        )
+        line_start = self._env.scene.env_origins.clone()
+        line_start[:, 0] += self.cfg.front_leg_takeoff_line_x
+        target_delta = target_position[:, :2] - line_start[:, :2]
+        target_distance = target_delta.norm(dim=-1)
+        target_distance_position = (line_start + target_position) / 2
+        target_distance_position[:, 2] = self._env.scene.env_origins[:, 2] + 0.025
+        target_distance_yaw = torch.atan2(target_delta[:, 1], target_delta[:, 0])
+        target_distance_orientation = torch.zeros(self.num_envs, 4, device=self.device)
+        target_distance_orientation[:, 0] = torch.cos(target_distance_yaw / 2)
+        target_distance_orientation[:, 3] = torch.sin(target_distance_yaw / 2)
+        target_distance_scale = torch.ones_like(target_distance_position)
+        target_distance_scale[:, 0] = target_distance
+        self.target_distance_visualizer.visualize(
+            translations=target_distance_position,
+            orientations=target_distance_orientation,
+            scales=target_distance_scale,
+        )
+        takeoff_line_position = self._env.scene.env_origins.clone()
+        takeoff_line_position[:, 0] += self.cfg.front_leg_takeoff_line_x
+        takeoff_line_position[:, 2] += 0.01
+        self.takeoff_line_visualizer.visualize(translations=takeoff_line_position)
+        initial_position = self._env.scene.env_origins.clone()
+        initial_position[:, 0] += self.cfg.initial_position_x
+        initial_position[:, 2] += 0.08
+        self.initial_position_visualizer.visualize(translations=initial_position)
+        robot_position = self._env.scene.env_origins.clone()
+        robot_position[:, :2] = self.robot.data.root_pos_w[:, :2]
+        robot_position[:, 2] += 0.08
+        self.robot_position_visualizer.visualize(translations=robot_position)
 
 
 @configclass
@@ -448,6 +626,88 @@ class ParkourJumpCommandCfg(CommandTermCfg):
     approach_speed_error_floor: float = 0.0
     reference_xy_feedback_gain: float = 0.0
     reference_xy_feedback_limit: float = 0.75
+    continuous_target_height_range: tuple[float, float] | None = None
+    continuous_target_x_range: tuple[float, float] | None = None
+    continuous_target_y_range: tuple[float, float] | None = None
+    command_schedule: tuple[tuple[float, float, float, float], ...] | None = None
+    collect_evaluation_records: bool = False
+    fixed_jump_trigger: bool = False
+    front_leg_reference_offset_x: float = 0.1934
+    front_leg_takeoff_line_x: float = 0.1934
+    initial_position_x: float = -0.8
+    target_visualizer_cfg: VisualizationMarkersCfg = VisualizationMarkersCfg(
+        prim_path="/Visuals/Command/parkour_landing_target",
+        markers={
+            "target": sim_utils.SphereCfg(
+                radius=0.08,
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(1.0, 0.05, 0.05),
+                    emissive_color=(0.4, 0.0, 0.0),
+                ),
+            ),
+        },
+    )
+    target_height_visualizer_cfg: VisualizationMarkersCfg = VisualizationMarkersCfg(
+        prim_path="/Visuals/Command/parkour_target_height",
+        markers={
+            "height": sim_utils.CuboidCfg(
+                size=(0.035, 0.035, 1.0),
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(0.0, 0.9, 1.0),
+                    emissive_color=(0.0, 0.3, 0.4),
+                ),
+            ),
+        },
+    )
+    target_distance_visualizer_cfg: VisualizationMarkersCfg = VisualizationMarkersCfg(
+        prim_path="/Visuals/Command/parkour_target_distance",
+        markers={
+            "distance": sim_utils.CuboidCfg(
+                size=(1.0, 0.018, 0.018),
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(1.0, 1.0, 1.0),
+                    emissive_color=(0.25, 0.25, 0.25),
+                ),
+            ),
+        },
+    )
+    takeoff_line_visualizer_cfg: VisualizationMarkersCfg = VisualizationMarkersCfg(
+        prim_path="/Visuals/Command/parkour_takeoff_line",
+        markers={
+            "line": sim_utils.CuboidCfg(
+                size=(0.025, 1.2, 0.02),
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(1.0, 0.8, 0.0),
+                    emissive_color=(0.4, 0.25, 0.0),
+                ),
+            ),
+        },
+    )
+    initial_position_visualizer_cfg: VisualizationMarkersCfg = VisualizationMarkersCfg(
+        prim_path="/Visuals/Command/parkour_initial_position",
+        markers={
+            "initial_position": sim_utils.SphereCfg(
+                radius=0.07,
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(0.05, 1.0, 0.05),
+                    emissive_color=(0.0, 0.4, 0.0),
+                ),
+            ),
+        },
+    )
+    robot_position_visualizer_cfg: VisualizationMarkersCfg = VisualizationMarkersCfg(
+        prim_path="/Visuals/Command/parkour_robot_position",
+        markers={
+            "robot_position": sim_utils.SphereCfg(
+                radius=0.08,
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(0.05, 0.35, 1.0),
+                    emissive_color=(0.0, 0.1, 0.5),
+                    opacity=0.65,
+                ),
+            ),
+        },
+    )
 
 
 def term_for(env):

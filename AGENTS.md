@@ -9,3 +9,5 @@
 - 短测与临时文件集中在 outputs/。向用户说明结果、位置与清理范围，得到明确确认后才能删除；不要覆盖旧测试目录。
 - 使用合适的 Isaac Lab 环境执行测试。真实多卡验收需要服务器，不把 CPU 通信测试宣称为 GPU 验收。
 - 原仓库作为参考不修改；不得自动提交、推送或发布。
+
+- 发布范围：scripts/ 仅跟踪 train.py、train_action_ae.py、play.py、play_gait.py、play_climb.py、play_jump.py；outputs/ 仅跟踪 sota_model/。其余脚本和产物保留本地，不上传。

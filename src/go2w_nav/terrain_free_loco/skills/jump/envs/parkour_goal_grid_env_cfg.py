@@ -22,8 +22,20 @@ class Go2WParkourGoalGridPlayEnvCfg(Go2WParkourGoalGridEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.scene.num_envs = 40
+        self.episode_length_s = 20.0
         self.events.reset_base.params["reference_probability"] = 0.0
-        self.events.reset_base.params["resample_flat_motion"] = False
+        self.events.reset_base.params["resample_flat_motion"] = True
+        self.events.reset_base.params["approach_start_x_range"] = (-1.2, -1.2)
+        self.events.reset_base.params["approach_start_y_range"] = (0.0, 0.0)
+        self.commands.parkour.debug_vis = True
+        self.commands.parkour.fixed_jump_trigger = True
+        self.commands.parkour.approach_timeout = 15.0
+        self.commands.parkour.initial_position_x = -1.2
+        self.viewer.eye = (0.0, -2.5, 0.8)
+        self.viewer.lookat = (0.0, 0.0, 0.35)
+        self.viewer.origin_type = "asset_root"
+        self.viewer.asset_name = "robot"
+        self.viewer.env_index = 0
         self.observations.policy.enable_corruption = False
         self.observations.critic.enable_corruption = False
         # Apply fixed contact friction in playback too; do not randomize restitution.

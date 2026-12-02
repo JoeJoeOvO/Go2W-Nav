@@ -5,7 +5,19 @@ __pycache__/
 .venv/
 build/
 dist/
-outputs/
+/outputs/*
+!/outputs/sota_model/
 logs/
 *.pt
 *.onnx
+
+# Publish only the selected model bundle and six train/play entry points.
+!/outputs/sota_model/**/*.pt
+!/outputs/sota_model/**/*.onnx
+/scripts/*
+!/scripts/train.py
+!/scripts/train_action_ae.py
+!/scripts/play.py
+!/scripts/play_gait.py
+!/scripts/play_climb.py
+!/scripts/play_jump.py

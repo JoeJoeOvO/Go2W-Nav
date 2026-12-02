@@ -1,7 +1,7 @@
 # Go2W-Nav
 
 独立训练 Go2W 的三个技能：**gait（含姿态控制）、climb、jump（GoalGrid）**。
-当前包含三技能训练，以及从选定 SOTA 模型采集动作、进行 PCA 分析的流程；已加入共享 16 维动作 AE 训练与闭环对照；尚未实现 Planner 和 BPO。模型产物保存在 Git 忽略的 `outputs/` 中。
+当前包含三技能训练，以及从选定 SOTA 模型采集动作、进行 PCA 分析的流程；已加入共享 16 维动作 AE 训练与闭环对照；尚未实现 Planner 和 BPO。选定模型发布在 `outputs/sota_model/`；其余运行产物仅保存在本地。
 
 ## 目录
 
@@ -24,11 +24,11 @@ Go2W-Nav/
 ├── docs/                            # 使用说明、来源与验证记录
 ├── experiments/{loco,nav,ablations}/ # 预留：实验配置
 ├── third_party/                     # 来源与许可证
-└── outputs/                         # 本地数据、模型和报告，Git 忽略
+└── outputs/                         # 仅 sota_model/ 发布，其余 Git 忽略
 ```
 
 三个技能保留各自的奖励、观测顺序和动作接口。当前统一开启自碰撞，小腿力矩上限为 23.5 Nm、速度上限为 20 rad/s，接触静/动摩擦系数为 1.0；求解器迭代次数仍按技能分别配置。gait 的 roll/pitch 指令范围为 ±20°。
-Jump 参考轨迹属于必需训练数据，不是策略权重；原参考轨迹与当前执行器限制的差异仍需单独验证。模型权重和正式运行数据不随源码发布。
+Jump 参考轨迹属于必需训练数据，不是策略权重；原参考轨迹与当前执行器限制的差异仍需单独验证。仅 `outputs/sota_model/` 中的选定模型随源码发布，其余模型和正式运行数据不上传。
 
 ## 环境
 
@@ -54,6 +54,14 @@ python scripts/train.py --help
 
 原 OmniBot 任务名不作为别名注册。三个技能分别使用自己的网络、优化器、配置和输出目录。
 
+## 技能可视化
+
+- `scripts/play_gait.py`：gait 指令遍历可视化。
+- `scripts/play_climb.py`：climb 前进速度指令遍历。
+- `scripts/play_jump.py`：jump 的 27 组目标指令遍历。
+
+三个脚本独立实现各自的遍历循环，自动选择技能；用法见 [训练与回放说明](docs/training.md)。`scripts/play.py` 另行保留为通用回放工具。
+
 ## 动作空间研究流程
 
 1. `scripts/collect_skill_actions.py`：冻结三技能策略，采集动作、状态、指令和数据来源信息。
@@ -74,3 +82,9 @@ AE 的 Decoder 仅接收 latent，不接收本体状态、指令或技能 ID。1
 短测数据统一放在 `outputs/`，包含日志、临时 checkpoint、TensorBoard 事件、依赖核对快照与测试工具。
 Python 也会产生忽略的 `__pycache__`；Isaac Sim 仍有自己的外部日志/缓存目录。
 短测结束后列明产物，用户确认后才清理。不要把短测 checkpoint 当成训练完成模型。
+
+## 仓库发布范围
+
+`scripts/` 仅发布 `train.py`、`train_action_ae.py`、`play.py`、`play_gait.py`、`play_climb.py`、`play_jump.py` 六个入口。其他采集、分析及评估脚本仅保留本地；上文和专题文档提到这些脚本时，是完整本地研究流程说明，并非当前公开仓库提供的入口。
+
+`outputs/` 仅发布 `sota_model/`，包含 gait、climb、jump 的 `model_005000.pt` 和 `autoencoder/best.pt`。训练过程、其他 checkpoint、数据集和评估产物不上传。AE 训练仍需自行准备符合格式的数据集。
