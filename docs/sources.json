@@ -58,7 +58,7 @@
     "src/go2w_nav/terrain_free_loco/skills/gait/envs/gait_env_cfg.py": "a303aa880f358e9d9ce8ec354e631d259561fb5051f29928a7dc542a46afb7e5",
     "src/go2w_nav/terrain_free_loco/skills/gait/envs/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "src/go2w_nav/terrain_free_loco/skills/gait/mdp/command/wtw_command_cfg.py": "ae750d0f43dc246685cbcb4b93055c7008921c9069607383b244f6dd26bcaec6",
-    "src/go2w_nav/terrain_free_loco/skills/gait/mdp/command/wtw_pose_command.py": "1c39bee603692d4e774d1d07f55da17c81f8098576258d9f898f50e2df0c2f35",
+    "src/go2w_nav/terrain_free_loco/skills/gait/mdp/command/wtw_pose_command.py": "960950bd7c3245308df62fd9edb21cf12239540fc70d4afd52ebf878fa05afa1",
     "src/go2w_nav/terrain_free_loco/skills/gait/mdp/command/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "src/go2w_nav/terrain_free_loco/skills/gait/mdp/command/wtw_command.py": "fefe686e55b0283d7fc0c80ee4b23ba169780a65a1ea5d51718b90ec85777e30",
     "src/go2w_nav/terrain_free_loco/skills/jump/mdp/jump_rewards.py": "310656b77e4b24435abf9e4d30d15662834e08abce6a14d682383e9a674a45ef",

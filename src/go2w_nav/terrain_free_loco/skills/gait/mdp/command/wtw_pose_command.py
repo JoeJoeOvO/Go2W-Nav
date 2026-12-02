@@ -48,6 +48,6 @@ class WTWPoseCommand(WTWCommand):
 @configclass
 class WTWPoseCommandCfg(WTWCommandCfg):
     class_type: type = WTWPoseCommand
-    body_roll: tuple[float, float] = (-math.pi / 18, math.pi / 18)
-    body_pitch: tuple[float, float] = (-math.pi / 18, math.pi / 18)
+    body_roll: tuple[float, float] = (-math.pi / 9, math.pi / 9)
+    body_pitch: tuple[float, float] = (-math.pi / 9, math.pi / 9)
     level_probability: float = 0.2
