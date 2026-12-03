@@ -18,6 +18,14 @@ def summed(tensor):
     return tensor
 
 
+def min_int(value, device):
+    if not active():
+        return int(value)
+    t = torch.tensor(int(value), dtype=torch.long, device=device)
+    dist.all_reduce(t, op=dist.ReduceOp.MIN)
+    return int(t.item())
+
+
 def sync_gradients(parameters):
     params = list(parameters)
     flat = torch.cat([p.grad.reshape(-1) for p in params])

@@ -81,6 +81,9 @@ def main():
         torch.manual_seed(config.seed)
         np.random.seed(config.seed)
         torch.set_num_threads(4)
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
         if saved:
             ae_checkpoint = saved['autoencoder']
             state = ae_checkpoint['model']

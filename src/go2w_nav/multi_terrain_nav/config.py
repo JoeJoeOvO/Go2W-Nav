@@ -11,7 +11,7 @@ class PlannerConfig:
     env_offset: int = 0
     minibatches: int = 32
     target_kl: float = 0.03
-    sensor_batch_size: int = 128
+    sensor_batch_size: int = 512
     initial_level: int = 0
     curriculum: bool = True
     episode_seconds: float = 30.0

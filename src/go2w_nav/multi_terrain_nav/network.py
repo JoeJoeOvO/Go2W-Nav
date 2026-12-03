@@ -23,7 +23,7 @@ class _ResBlock2d(nn.Module):
 class Mid360BevEncoder(nn.Module):
     """Z-stacked 10 cm local grid + CoordConv [38, 32, 48] -> lightweight 2D ResNet (128-dim)."""
 
-    def __init__(self, in_channels: int = 38, out_dim: int = 128):
+    def __init__(self, in_channels: int = 38, out_dim: int = 128, grid_hw: tuple[int, int] = (32, 48)):
         super().__init__()
         self.net = nn.Sequential(
             nn.Conv2d(in_channels, 48, 3, stride=1, padding=1, bias=False),
@@ -47,8 +47,18 @@ class Mid360BevEncoder(nn.Module):
             nn.LayerNorm(out_dim),
             nn.ELU(inplace=True),
         )
+        ny, nx = grid_hw
+        xs = torch.linspace(-1.0, 1.0, nx, dtype=torch.float32)
+        ys = torch.linspace(-1.0, 1.0, ny, dtype=torch.float32)
+        yy, xx = torch.meshgrid(ys, xs, indexing="ij")
+        self.register_buffer("_coords", torch.stack((xx, yy), dim=0).unsqueeze(0), persistent=False)
 
     def forward(self, occ: torch.Tensor) -> torch.Tensor:
+        n, c, nz, ny, nx = occ.shape
+        if self._coords.shape[-2:] == (ny, nx):
+            bev = occ.float().reshape(n, c * nz, ny, nx)
+            coords = self._coords.expand(n, -1, -1, -1)
+            return self.net(torch.cat((bev, coords), dim=1))
         return self.net(stack_bev_with_coords(occ, include_coords=True))
 
 
@@ -64,12 +74,16 @@ class LatentActorCritic(nn.Module):
         nn.init.orthogonal_(self.actor.weight, gain=0.01)
         nn.init.zeros_(self.actor.bias)
 
+    def forward_tensors(self, proprio: torch.Tensor, goal: torch.Tensor, visual: torch.Tensor):
+        state = self.state(torch.cat((proprio, goal), -1))
+        x = self.fusion(torch.cat((visual, state), -1))
+        return self.actor(x), self.critic(x).squeeze(-1)
+
     def forward(self, obs, visual=None):
         if visual is None:
             visual = self.visual(obs['occ'])
-        state = self.state(torch.cat((obs['proprio'], obs['goal']), -1))
-        x = self.fusion(torch.cat((visual, state), -1))
-        return Normal(self.actor(x), self.log_std.clamp(-5, 1).exp()), self.critic(x).squeeze(-1)
+        mean, value = self.forward_tensors(obs['proprio'], obs['goal'], visual)
+        return Normal(mean.float(), self.log_std.clamp(-5, 1).exp().float()), value.float()
 
     def sample(self, obs, visual=None, deterministic=False):
         distribution, value = self(obs, visual)

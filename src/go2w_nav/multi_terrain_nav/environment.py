@@ -25,7 +25,7 @@ class NavigationEnv:
         scene.terrain.terrain_type = 'generator'
         scene.terrain.terrain_generator = nine_terrain_cfg(seed=config.seed, shuffle=True)
         scene.terrain.max_init_terrain_level = 0
-        scene.contact_forces.update_period = 0.005
+        scene.contact_forces.update_period = 0.02
         for motor in scene.robot.actuators.values():
             if not isinstance(motor, UnitreeActuatorCfg) or (motor.min_delay, motor.max_delay) != (1, 4):
                 raise ValueError('All motors must use UnitreeActuatorCfg with delays 1..4')
@@ -49,6 +49,7 @@ class NavigationEnv:
         self.episodes = torch.zeros_like(self.ids)
         self.wins = torch.zeros_like(self.ids)
         self.steps = torch.zeros_like(self.ids)
+        self.global_step = 0
         self.hold = torch.zeros_like(self.ids)
         self.scan_version = torch.zeros_like(self.ids)
         self.last_action = torch.zeros(n, 16, device=self.device)
@@ -131,7 +132,9 @@ class NavigationEnv:
         pos, quat = data.root_pos_w[ids], data.root_quat_w[ids]
         starts, dirs = self.grid.world_rays(pos, quat, ids)
         dist = raycast_mesh(starts, dirs, self.mesh, max_dist=8., return_distance=True)[1]
-        self.occ[ids] = self.grid.update(pos, quat, dist, dt=elapsed, env_ids=ids)
+        self.occ[ids] = self.grid.update(
+            pos, quat, dist, dt=elapsed, env_ids=ids, origin_w=starts[:, 0, :], dirs_w=dirs
+        )
         self.scan_version[ids] += 1
 
     def reset(self, ids):
@@ -178,7 +181,9 @@ class NavigationEnv:
         self.env.step(action)
         self.last_action.copy_(action)
         self.steps += 1
-        self._scan(self.ids[self.steps % 5 == 0])
+        self.global_step += 1
+        if self.global_step % 5 == 0:
+            self._scan(self.ids)
         d = self.robot.data
         distance = (self.goal[:, :2] - d.root_pos_w[:, :2]).norm(dim=-1)
         forces = self.contact.data.net_forces_w.norm(dim=-1)
@@ -205,19 +210,22 @@ class NavigationEnv:
         self.episode_return += reward
         self.episode_energy += (d.applied_torque * d.joint_vel).abs().sum(-1) * self.dt
         episodes = []
-        selected = self.ids[done]
-        records = torch.stack((selected.float(), self.family[selected].float(), self.level[selected].float(),
-            success[selected].float(), failure[selected].float(), timeout[selected].float(),
-            self.episode_return[selected], self.steps[selected].float() * self.dt,
-            self.episode_energy[selected], distance[selected]), -1).cpu().tolist()
-        for i, family, level, won, failed, timed_out, ret, seconds, energy, dist in records:
-            episodes.append(dict(env=int(i), terrain=NINE_FAMILIES[int(family)], level=int(level),
-                success=bool(won), failure=bool(failed), timeout=bool(timed_out),
-                reward=ret, seconds=seconds, energy_j=energy, final_distance=dist))
+        if done.any():
+            selected = self.ids[done]
+            records = torch.stack((selected.float(), self.family[selected].float(), self.level[selected].float(),
+                success[selected].float(), failure[selected].float(), timeout[selected].float(),
+                self.episode_return[selected], self.steps[selected].float() * self.dt,
+                self.episode_energy[selected], distance[selected]), -1).cpu().tolist()
+            for i, family, level, won, failed, timed_out, ret, seconds, energy, dist in records:
+                episodes.append(dict(env=int(i), terrain=NINE_FAMILIES[int(family)], level=int(level),
+                    success=bool(won), failure=bool(failed), timeout=bool(timed_out),
+                    reward=ret, seconds=seconds, energy_j=energy, final_distance=dist))
         # Caller evaluates terminal observation before resetting, including timeout bootstrap.
         return self.observe(), reward, terminated, done, episodes, success
 
     def finish_episodes(self, done, success):
+        if not done.any():
+            return
         ids = self.ids[done]
         self.episodes[ids] += 1
         self.wins[ids] += success[ids].long()

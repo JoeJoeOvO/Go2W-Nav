@@ -179,19 +179,86 @@ def points_to_occupied_grid(
     return occupied.reshape(n, nz, ny, nx)
 
 
-def carve_known_from_rays(
+_WARP_CARVE_KERNEL = None
+_WARP_CARVE_CHECKED = False
+
+
+def _get_warp_carve_kernel():
+    global _WARP_CARVE_KERNEL, _WARP_CARVE_CHECKED
+    if _WARP_CARVE_CHECKED:
+        return _WARP_CARVE_KERNEL
+    _WARP_CARVE_CHECKED = True
+    try:
+        import warp as wp
+
+        @wp.kernel
+        def _carve_known_kernel(
+            origins: wp.array(dtype=wp.vec3f),
+            directions: wp.array2d(dtype=wp.vec3f),
+            distances: wp.array2d(dtype=wp.float32),
+            known: wp.array2d(dtype=wp.uint8),
+            min_x: float,
+            min_y: float,
+            min_z: float,
+            exit_max_x: float,
+            exit_max_y: float,
+            exit_max_z: float,
+            nx: int,
+            ny: int,
+            nz: int,
+            resolution: float,
+            step_size: float,
+            num_steps: int,
+            max_range: float,
+        ):
+            env_i, ray_i = wp.tid()
+            d = distances[env_i, ray_i]
+            if wp.isnan(d) or d <= 0.0:
+                return
+            if wp.isinf(d) or d > max_range:
+                d = max_range
+
+            orig = origins[env_i]
+            dir_v = directions[env_i, ray_i]
+            ox = orig[0]
+            oy = orig[1]
+            oz = orig[2]
+            dx = dir_v[0]
+            dy = dir_v[1]
+            dz = dir_v[2]
+
+            for s in range(num_steps):
+                t = float(s) * step_size
+                if t >= d:
+                    break
+                px = ox + dx * t
+                py = oy + dy * t
+                pz = oz + dz * t
+                if (dx > 0.0 and px >= exit_max_x) or (dx < 0.0 and px < min_x):
+                    break
+                if (dy > 0.0 and py >= exit_max_y) or (dy < 0.0 and py < min_y):
+                    break
+                if (dz > 0.0 and pz >= exit_max_z) or (dz < 0.0 and pz < min_z):
+                    break
+                ix = int(wp.floor((px - min_x) / resolution))
+                iy = int(wp.floor((py - min_y) / resolution))
+                iz = int(wp.floor((pz - min_z) / resolution))
+                if ix >= 0 and ix < nx and iy >= 0 and iy < ny and iz >= 0 and iz < nz:
+                    known[env_i, ix + nx * (iy + ny * iz)] = wp.uint8(1)
+
+        _WARP_CARVE_KERNEL = (wp, _carve_known_kernel)
+    except Exception:
+        _WARP_CARVE_KERNEL = None
+    return _WARP_CARVE_KERNEL
+
+
+def _carve_known_from_rays_torch(
     origins_local: torch.Tensor,
     directions_local: torch.Tensor,
     distances: torch.Tensor,
     spec: LocalGridSpec = LocalGridSpec(),
     max_range: float = 8.0,
 ) -> torch.Tensor:
-    """Compute current-frame known mask (N, nz, ny, nx) via half-voxel ray marching in local frame.
-
-    origins_local: (N, 3) sensor origin in yaw-aligned base frame.
-    directions_local: (N, R, 3) unit ray directions in yaw-aligned base frame.
-    distances: (N, R) hit distances (finite hit, +inf no return, NaN invalid/occluded).
-    """
     n, num_rays, _ = directions_local.shape
     device = distances.device
     nx, ny, nz = spec.shape_xyz
@@ -219,6 +286,65 @@ def carve_known_from_rays(
         flat = (idx[..., 0] + nx * (idx[..., 1] + ny * idx[..., 2])).reshape(n, -1)
         known.scatter_reduce_(1, flat.clamp(0, count - 1), free.reshape(n, -1).byte(), reduce="amax")
     return known.reshape(n, nz, ny, nx)
+
+
+def carve_known_from_rays(
+    origins_local: torch.Tensor,
+    directions_local: torch.Tensor,
+    distances: torch.Tensor,
+    spec: LocalGridSpec = LocalGridSpec(),
+    max_range: float = 8.0,
+) -> torch.Tensor:
+    """Compute current-frame known mask (N, nz, ny, nx) via half-voxel ray marching in local frame.
+
+    origins_local: (N, 3) sensor origin in yaw-aligned base frame.
+    directions_local: (N, R, 3) unit ray directions in yaw-aligned base frame.
+    distances: (N, R) hit distances (finite hit, +inf no return, NaN invalid/occluded).
+    """
+    if distances.is_cuda:
+        pair = _get_warp_carve_kernel()
+        if pair is not None:
+            wp, kernel = pair
+            n, num_rays, _ = directions_local.shape
+            nx, ny, nz = spec.shape_xyz
+            known = torch.zeros(n, nx * ny * nz, dtype=torch.uint8, device=distances.device)
+            if n == 0 or num_rays == 0:
+                return known.reshape(n, nz, ny, nx)
+            box_diag = math.sqrt(sum((s * spec.resolution) ** 2 for s in spec.shape_xyz))
+            march_max = min(max_range, box_diag + 0.5)
+            step_size = spec.resolution * 0.5
+            num_steps = int(math.ceil(march_max / step_size))
+            min_x, min_y, min_z = spec.minimum
+            max_x, max_y, max_z = spec.maximum
+            stream = wp.stream_from_torch(torch.cuda.current_stream(distances.device))
+            wp_dev = wp.device_from_torch(distances.device)
+            wp.launch(
+                kernel,
+                dim=(n, num_rays),
+                inputs=[
+                    wp.from_torch(origins_local.contiguous().float(), dtype=wp.vec3f),
+                    wp.from_torch(directions_local.contiguous().float(), dtype=wp.vec3f),
+                    wp.from_torch(distances.contiguous().float(), dtype=wp.float32),
+                    wp.from_torch(known, dtype=wp.uint8),
+                    float(min_x),
+                    float(min_y),
+                    float(min_z),
+                    float(max_x + spec.resolution),
+                    float(max_y + spec.resolution),
+                    float(max_z + spec.resolution),
+                    int(nx),
+                    int(ny),
+                    int(nz),
+                    float(spec.resolution),
+                    float(step_size),
+                    int(num_steps),
+                    float(max_range),
+                ],
+                device=wp_dev,
+                stream=stream,
+            )
+            return known.reshape(n, nz, ny, nx)
+    return _carve_known_from_rays_torch(origins_local, directions_local, distances, spec=spec, max_range=max_range)
 
 
 def stack_bev_with_coords(grid: torch.Tensor, include_coords: bool = True) -> torch.Tensor:
@@ -269,12 +395,15 @@ class SlidingWindowPointCloudGrid:
         self.max_age_s = max_age_s
 
         # Per-env extrinsics (randomized on reset if DR enabled)
-        self.pos_b = (
-            torch.tensor(sensor.position_b, dtype=torch.float32, device=self.device).expand(num_envs, 3).clone()
+        self._base_pos_b = torch.tensor(sensor.position_b, dtype=torch.float32, device=self.device)
+        self._base_rpy_b = torch.tensor(sensor.rpy_b, dtype=torch.float32, device=self.device)
+        _, self._static_dirs_b, self._static_self_occluded = mid360_rays_in_base(
+            sensor, pos_b=self._base_pos_b, rpy_b=self._base_rpy_b, device=self.device
         )
-        self.rpy_b = torch.tensor(sensor.rpy_b, dtype=torch.float32, device=self.device).expand(num_envs, 3).clone()
-        self.dirs_b = torch.zeros(num_envs, sensor.num_rays, 3, device=self.device)
-        self.self_occluded = torch.zeros(num_envs, sensor.num_rays, dtype=torch.bool, device=self.device)
+        self.pos_b = self._base_pos_b.expand(num_envs, 3).clone()
+        self.rpy_b = self._base_rpy_b.expand(num_envs, 3).clone()
+        self.dirs_b = self._static_dirs_b.expand(num_envs, -1, -1).clone()
+        self.self_occluded = self._static_self_occluded.expand(num_envs, -1).clone()
         self.dropout_prob = torch.zeros(num_envs, device=self.device)
 
         # Ring buffer of world-frame (or noisy-odom-frame) keyframe hit points
@@ -295,26 +424,26 @@ class SlidingWindowPointCloudGrid:
         self.reset(torch.arange(num_envs, device=self.device))
 
     def _refresh_extrinsics(self, env_ids: torch.Tensor):
-        base_pos = torch.tensor(self.sensor.position_b, dtype=torch.float32, device=self.device)
-        base_rpy = torch.tensor(self.sensor.rpy_b, dtype=torch.float32, device=self.device)
         if self.dr.enabled:
             self.pos_b[env_ids] = (
-                base_pos + torch.randn(len(env_ids), 3, device=self.device) * self.dr.extrinsic_pos_std_m
+                self._base_pos_b + torch.randn(len(env_ids), 3, device=self.device) * self.dr.extrinsic_pos_std_m
             )
             self.rpy_b[env_ids] = (
-                base_rpy + torch.randn(len(env_ids), 3, device=self.device) * self.dr.extrinsic_rot_std_rad
+                self._base_rpy_b + torch.randn(len(env_ids), 3, device=self.device) * self.dr.extrinsic_rot_std_rad
             )
             lo, hi = self.dr.dropout_prob_range
             self.dropout_prob[env_ids] = torch.empty(len(env_ids), device=self.device).uniform_(lo, hi)
+            _, dirs_b, occ = mid360_rays_in_base(
+                self.sensor, pos_b=self.pos_b[env_ids], rpy_b=self.rpy_b[env_ids], device=self.device
+            )
+            self.dirs_b[env_ids] = dirs_b
+            self.self_occluded[env_ids] = occ
         else:
-            self.pos_b[env_ids] = base_pos
-            self.rpy_b[env_ids] = base_rpy
+            self.pos_b[env_ids] = self._base_pos_b
+            self.rpy_b[env_ids] = self._base_rpy_b
             self.dropout_prob[env_ids] = 0.0
-        _, dirs_b, occ = mid360_rays_in_base(
-            self.sensor, pos_b=self.pos_b[env_ids], rpy_b=self.rpy_b[env_ids], device=self.device
-        )
-        self.dirs_b[env_ids] = dirs_b
-        self.self_occluded[env_ids] = occ
+            self.dirs_b[env_ids] = self._static_dirs_b
+            self.self_occluded[env_ids] = self._static_self_occluded
 
     def reset(self, env_ids: torch.Tensor | None = None):
         if env_ids is None:
@@ -351,6 +480,8 @@ class SlidingWindowPointCloudGrid:
         *,
         env_ids: torch.Tensor | None = None,
         store_debug_clouds: bool = False,
+        origin_w: torch.Tensor | None = None,
+        dirs_w: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Ingest one Mid-360 scan (M, R) for all envs or subset env_ids, returning uint8 (M, 2, nz, ny, nx)."""
         n, r = distances.shape
@@ -393,9 +524,10 @@ class SlidingWindowPointCloudGrid:
                 dist = torch.where(spurious, fake_d, dist)
 
         # 2. Compute current-frame hits in world frame and yaw-aligned base frame
-        rot_wb = quat_to_matrix(root_quat_w)
-        origin_w = root_pos_w + torch.einsum("nij,nj->ni", rot_wb, pos_b)
-        dirs_w = torch.einsum("nij,nrj->nri", rot_wb, dirs_b)
+        if origin_w is None or dirs_w is None:
+            rot_wb = quat_to_matrix(root_quat_w)
+            origin_w = root_pos_w + torch.einsum("nij,nj->ni", rot_wb, pos_b)
+            dirs_w = torch.einsum("nij,nrj->nri", rot_wb, dirs_b)
         hit_valid = torch.isfinite(dist) & (dist >= self.sensor.min_range) & (dist < self.sensor.max_range)
         safe_d = torch.where(hit_valid, dist, torch.zeros_like(dist))
         hits_w = origin_w[:, None, :] + dirs_w * safe_d[:, :, None]

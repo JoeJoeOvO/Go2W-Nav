@@ -1,8 +1,9 @@
-"""PPO with uint8 CPU occupancy storage and explicit terminal-state bootstraps."""
+"""PPO with 10 Hz deduplicated uint8 occupancy storage, BF16 autocast, and explicit terminal bootstraps."""
 import json
 import time
 from dataclasses import asdict
 import torch
+from torch.distributions import Normal
 from .network import LatentActorCritic
 from . import distributed as multi
 from .config import PlannerConfig
@@ -47,43 +48,128 @@ class PlannerPPO:
         self.iteration, self.samples = 0, 0
         self.visual = torch.zeros(self.cfg.num_envs, 128, device=env.device)
         self.versions = torch.full_like(env.scan_version, -1)
+        self.use_bf16 = str(env.device).startswith('cuda') and torch.cuda.is_bf16_supported()
+
+    def _encode_visual(self, occ_batch):
+        with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=self.use_bf16):
+            return self.policy.visual(occ_batch).float()
 
     @torch.no_grad()
     def prediction(self, obs):
         changed = self.versions != self.env.scan_version
         if changed.any():
-            for ids in changed.nonzero().flatten().split(self.cfg.sensor_batch_size):
-                self.visual[ids] = self.policy.visual(obs['occ'][ids])
+            for ids in changed.nonzero(as_tuple=False).flatten().split(self.cfg.sensor_batch_size):
+                self.visual[ids] = self._encode_visual(obs['occ'][ids])
             self.versions[changed] = self.env.scan_version[changed]
         return self.policy(obs, self.visual)
 
     @torch.no_grad()
+    def _value_subset(self, obs, ids):
+        changed = self.versions[ids] != self.env.scan_version[ids]
+        if changed.any():
+            stale = ids[changed]
+            for chunk in stale.split(self.cfg.sensor_batch_size):
+                self.visual[chunk] = self._encode_visual(obs['occ'][chunk])
+            self.versions[stale] = self.env.scan_version[stale]
+        _, value = self.policy.forward_tensors(obs['proprio'][ids], obs['goal'][ids], self.visual[ids])
+        return value.float()
+
+    def _choose_occ_storage(self, env):
+        n = self.cfg.num_envs
+        h = self.cfg.horizon
+        est_frames = max(n, int(n * (h / 5.0 + 3.0)))
+        occ_shape = env.occ.shape[1:]
+        frame_bytes = int(env.occ[0].numel())
+        if str(env.device).startswith('cuda'):
+            free_bytes, _ = torch.cuda.mem_get_info(env.device)
+            if free_bytes > est_frames * frame_bytes + 3 * (2**30):
+                return env.device, False, est_frames, occ_shape
+            return torch.device('cpu'), True, est_frames, occ_shape
+        return torch.device('cpu'), False, est_frames, occ_shape
+
+    @torch.no_grad()
     def collect(self):
         cfg, env = self.cfg, self.env
-        # Copies before simulation: occ/last_action buffers are mutated in place.
-        rows = {k: [] for k in ('occ', 'proprio', 'goal', 'raw', 'logprob', 'value', 'next_value', 'reward', 'terminated', 'done')}
+        dev = env.device
+        n = cfg.num_envs
+        h = cfg.horizon
+        occ_device, use_pinned, cap, occ_shape = self._choose_occ_storage(env)
+        occ_buf = torch.empty((cap, *occ_shape), dtype=torch.uint8, device=occ_device, pin_memory=use_pinned)
+        total_unique = 0
+        last_ver = torch.full((n,), -1, dtype=env.scan_version.dtype, device=dev)
+        cur_uid = torch.zeros(n, dtype=torch.long, device=dev)
+
+        def record_occ():
+            nonlocal occ_buf, total_unique
+            changed = last_ver != env.scan_version
+            if not changed.any():
+                return
+            ids = changed.nonzero(as_tuple=False).flatten()
+            m = len(ids)
+            if total_unique + m > len(occ_buf):
+                new_cap = max(len(occ_buf) * 2, total_unique + m + n)
+                grown = torch.empty((new_cap, *occ_shape), dtype=torch.uint8, device=occ_device, pin_memory=use_pinned)
+                grown[:total_unique].copy_(occ_buf[:total_unique])
+                occ_buf = grown
+            frames = env.occ[ids]
+            if occ_device == dev:
+                occ_buf[total_unique:total_unique + m].copy_(frames)
+            else:
+                occ_buf[total_unique:total_unique + m].copy_(frames, non_blocking=False)
+            cur_uid[ids] = torch.arange(total_unique, total_unique + m, device=dev)
+            last_ver[ids] = env.scan_version[ids]
+            total_unique += m
+
+        obs = env.observe()
+        distribution, value = self.prediction(obs)
+        occ_uid = torch.empty((h, n), dtype=torch.long, device=dev)
+        proprio_buf = torch.empty((h, *obs['proprio'].shape), dtype=obs['proprio'].dtype, device=dev)
+        goal_buf = torch.empty((h, *obs['goal'].shape), dtype=obs['goal'].dtype, device=dev)
+        rows = {k: [] for k in ('raw', 'logprob', 'value', 'next_value', 'reward', 'terminated', 'done')}
         episodes = []
-        obs_storage = {k: torch.empty((cfg.horizon, *v.shape), dtype=v.dtype, device='cpu')
-                       for k, v in env.observe().items()}
-        for t in range(cfg.horizon):
-            obs = env.observe()
-            distribution, value = self.prediction(obs)
+
+        for t in range(h):
+            record_occ()
+            occ_uid[t].copy_(cur_uid)
+            proprio_buf[t].copy_(obs['proprio'])
+            goal_buf[t].copy_(obs['goal'])
             raw = distribution.sample()
-            for key in ('occ', 'proprio', 'goal'):
-                obs_storage[key][t].copy_(obs[key])
             rows['raw'].append(raw)
             rows['logprob'].append(distribution.log_prob(raw).sum(-1))
             rows['value'].append(value)
             next_obs, reward, terminated, done, info, success = env.step(raw.tanh())
-            _, next_value = self.prediction(next_obs)
-            rows['next_value'].append(next_value)
             rows['reward'].append(reward)
             rows['terminated'].append(terminated)
             rows['done'].append(done)
             episodes.extend(info)
-            env.finish_episodes(done, success)
+
+            if t == h - 1:
+                _, next_value = self.prediction(next_obs)
+                rows['next_value'].append(next_value)
+                env.finish_episodes(done, success)
+            else:
+                timeout = done & ~terminated
+                boot_ids = timeout.nonzero(as_tuple=False).flatten() if timeout.any() else None
+                boot_val = self._value_subset(next_obs, boot_ids) if boot_ids is not None else None
+                any_done = bool(done.any().item())
+                if any_done:
+                    env.finish_episodes(done, success)
+                    obs = env.observe()
+                else:
+                    obs = next_obs
+                distribution, next_step_value = self.prediction(obs)
+                if boot_ids is not None:
+                    next_value = next_step_value.clone()
+                    next_value[boot_ids] = boot_val
+                else:
+                    next_value = next_step_value
+                rows['next_value'].append(next_value)
+                value = next_step_value
+
         data = {k: torch.stack(v) for k, v in rows.items() if v}
-        data.update(obs_storage)
+        data['occ_uid'] = occ_uid
+        data['proprio'] = proprio_buf
+        data['goal'] = goal_buf
         advantage, returns = generalized_advantage(data['reward'], data['value'], data['next_value'],
             data['terminated'], data['done'], cfg.gamma, cfg.gae_lambda)
         moments = multi.summed(torch.stack((advantage.double().sum(), advantage.double().square().sum(),
@@ -92,34 +178,73 @@ class PlannerPPO:
         std = (moments[1] / moments[2] - mean.square()).clamp_min(1e-16).sqrt()
         data['advantage'] = ((advantage - mean) / std).float()
         data['returns'] = returns
-        return {k: v.flatten(0, 1) for k, v in data.items()}, episodes
+        flat = {k: v.flatten(0, 1) for k, v in data.items()}
+        flat['unique_occ'] = occ_buf[:total_unique]
+        return flat, episodes
 
     def update(self, data):
         cfg = self.cfg
-        n = len(data['raw'])
+        dev = self.env.device
+        unique_occ = data['unique_occ']
+        occ_uid = data['occ_uid']
+        num_unique = len(unique_occ)
+        order = torch.argsort(occ_uid)
+        counts = torch.bincount(occ_uid, minlength=num_unique)
+        offsets = torch.zeros(num_unique + 1, dtype=torch.long, device=dev)
+        offsets[1:] = counts.cumsum(0)
+
+        proprio = data['proprio']
+        goal = data['goal']
+        raw_all = data['raw']
+        logprob_all = data['logprob']
+        advantage_all = data['advantage']
+        returns_all = data['returns']
+
         metrics, stop = [], False
-        # Equal number of logical minibatches per rank; microbatches bound CNN memory.
-        groups = min(cfg.minibatches, cfg.horizon * (cfg.total_envs // cfg.world_size if cfg.total_envs else cfg.num_envs))
+        # Equal number of logical minibatches per rank; unique-frame grouping avoids 5x duplicate CNN compute.
+        global_min_u = multi.min_int(num_unique, dev)
+        groups = max(1, min(cfg.minibatches, global_min_u))
+        summary = torch.zeros(4, device=dev)
         for _ in range(cfg.epochs):
-            for indices in torch.randperm(n).tensor_split(groups):
-                count = multi.summed(torch.tensor(float(len(indices)), device=self.env.device))
+            for u_group in torch.randperm(num_unique, device=dev).tensor_split(groups):
+                mb_transitions = int(counts[u_group].sum().item())
+                count = multi.summed(torch.tensor(float(mb_transitions), device=dev))
                 self.optimizer.zero_grad(set_to_none=True)
-                sums = torch.zeros(4, device=self.env.device)
-                for idx in indices.split(cfg.batch_size):
-                    batch = {k: v[idx.to(v.device)].to(self.env.device) for k, v in data.items()}
-                    distribution, value = self.policy(batch)
-                    logprob = distribution.log_prob(batch['raw']).sum(-1)
-                    logratio = logprob - batch['logprob']
+                sums = torch.zeros(4, device=dev)
+                for u_ids in u_group.split(cfg.batch_size):
+                    u_counts = counts[u_ids]
+                    total_m = int(u_counts.sum().item())
+                    if total_m == 0:
+                        continue
+                    local_map = torch.repeat_interleave(
+                        torch.arange(len(u_ids), device=dev), u_counts
+                    )
+                    frame_starts = offsets[u_ids]
+                    cum = u_counts.cumsum(0) - u_counts
+                    intra = torch.arange(total_m, device=dev) - torch.repeat_interleave(cum, u_counts)
+                    t_idx = order[torch.repeat_interleave(frame_starts, u_counts) + intra]
+
+                    occ_mb = unique_occ[u_ids.to(unique_occ.device)].to(dev, non_blocking=True)
+                    with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=self.use_bf16):
+                        vis = self.policy.visual(occ_mb)
+                        vis_rep = vis[local_map]
+                        mean, value = self.policy.forward_tensors(proprio[t_idx], goal[t_idx], vis_rep)
+                    mean = mean.float()
+                    value = value.float()
+                    distribution = Normal(mean, self.policy.log_std.clamp(-5, 1).exp().float())
+                    logprob = distribution.log_prob(raw_all[t_idx]).sum(-1)
+                    logratio = logprob - logprob_all[t_idx]
                     ratio = logratio.exp()
-                    surrogate = torch.minimum(ratio * batch['advantage'], ratio.clamp(1-cfg.clip, 1+cfg.clip) * batch['advantage'])
-                    value_loss = (value - batch['returns']).square().mean()
+                    adv = advantage_all[t_idx]
+                    surrogate = torch.minimum(ratio * adv, ratio.clamp(1-cfg.clip, 1+cfg.clip) * adv)
+                    value_loss = (value - returns_all[t_idx]).square().mean()
                     entropy = distribution.entropy().sum(-1).mean()
                     loss = -surrogate.mean() + .5 * value_loss - cfg.entropy_weight * entropy
                     if not torch.isfinite(loss):
                         raise FloatingPointError('Nonfinite PPO loss')
-                    (loss * (len(idx) / count)).backward()
+                    (loss * (total_m / count)).backward()
                     sums += torch.stack((loss.detach(), value_loss.detach(), entropy.detach(),
-                        ((ratio - 1) - logratio).mean().detach())) * len(idx)
+                        ((ratio - 1) - logratio).mean().detach())) * total_m
                 summary = multi.summed(sums) / count
                 # Global decision: every rank stops at exactly the same minibatch.
                 if cfg.target_kl > 0 and summary[3] > 1.5 * cfg.target_kl:
@@ -137,7 +262,8 @@ class PlannerPPO:
         self.versions.fill_(-1)
         values = torch.tensor(metrics).mean(0).tolist() if metrics else [0.] * 5
         result = dict(zip(('loss', 'value_loss', 'base_normal_entropy', 'approx_kl', 'grad_norm'), values))
-        result.update(optimizer_steps=len(metrics), kl_early_stop=stop, final_kl=float(summary[3]))
+        result.update(optimizer_steps=len(metrics), kl_early_stop=stop, final_kl=float(summary[3]),
+                      unique_occ_frames=int(num_unique))
         return result
 
     def save(self, path):
