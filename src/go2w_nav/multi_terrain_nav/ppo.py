@@ -19,10 +19,12 @@ def generalized_advantage(rewards, values, next_values, terminated, done, gamma,
     return advantage, advantage + values
 
 
-def terrain_statistics(episodes):
+def terrain_statistics(episodes, group_by=('terrain',)):
+    """Aggregate completed navigation segments (legacy: complete episodes)."""
     result = {}
     for episode in episodes:
-        row = result.setdefault(episode['terrain'], dict(episodes=0, successes=0, failures=0, timeouts=0,
+        key = '|'.join(str(episode.get(field, 'legacy')) for field in group_by)
+        row = result.setdefault(key, dict(episodes=0, successes=0, failures=0, timeouts=0,
             energy_j=0., seconds=0., final_distance=0.))
         row['episodes'] += 1
         for key, source in [('successes', 'success'), ('failures', 'failure'), ('timeouts', 'timeout'),
@@ -127,6 +129,7 @@ class PlannerPPO:
         goal_buf = torch.empty((h, *obs['goal'].shape), dtype=obs['goal'].dtype, device=dev)
         rows = {k: [] for k in ('raw', 'logprob', 'value', 'next_value', 'reward', 'terminated', 'done')}
         episodes = []
+        regularization = {}
 
         for t in range(h):
             record_occ()
@@ -142,6 +145,8 @@ class PlannerPPO:
             rows['terminated'].append(terminated)
             rows['done'].append(done)
             episodes.extend(info)
+            for name, cost in getattr(env, 'reward_terms', {}).items():
+                regularization[name] = regularization.get(name, 0.) + cost
 
             if t == h - 1:
                 _, next_value = self.prediction(next_obs)
@@ -166,6 +171,7 @@ class PlannerPPO:
                 rows['next_value'].append(next_value)
                 value = next_step_value
 
+        self.collection_regularization = {k: float(v / h) for k, v in regularization.items()}
         data = {k: torch.stack(v) for k, v in rows.items() if v}
         data['occ_uid'] = occ_uid
         data['proprio'] = proprio_buf
@@ -281,7 +287,9 @@ class PlannerPPO:
     def restore(self, checkpoint):
         if checkpoint['ae_sha256'] != self.ae_sha256:
             raise ValueError('Resume decoder hash mismatch')
-        if asdict(PlannerConfig(**checkpoint['config'])) != asdict(self.cfg):
+        saved_config = dict(checkpoint['config'])
+        saved_config.setdefault('navigation_version', 1)
+        if asdict(PlannerConfig(**saved_config)) != asdict(self.cfg):
             raise ValueError('Resume config mismatch; use the saved config unchanged')
         self.policy.load_state_dict(checkpoint['policy'])
         self.optimizer.load_state_dict(checkpoint['optimizer'])
@@ -323,7 +331,10 @@ class PlannerPPO:
             metrics.update(iteration=self.iteration, samples=self.samples, seconds=time.monotonic()-start,
                 rank=self.cfg.rank, local_samples=self.cfg.horizon*self.cfg.num_envs,
                 mean_step_reward=float(data['reward'].mean()), episodes=len(episodes), per_terrain=terrain_statistics(episodes),
-                terrain_level_counts=torch.bincount(self.env.level, minlength=6).tolist())
+                terrain_level_counts=torch.bincount(self.env.level, minlength=6).tolist(),
+                per_terrain_level=terrain_statistics(episodes, ('terrain', 'level')),
+                per_goal_type=terrain_statistics(episodes, ('terrain', 'goal_type', 'cross_terrain')),
+                regularization_costs=self.collection_regularization)
             with (self.output / 'metrics.jsonl').open('a') as f:
                 f.write(json.dumps(metrics) + '\n')
             with (self.output / 'episodes.jsonl').open('a') as f:

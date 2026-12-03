@@ -2,7 +2,7 @@
 
 本项目使用 Isaac Lab 训练 Go2W 的三个独立技能：**gait**（含姿态控制）、**climb**（Rough 预训练后学习高台）和 **jump**（GoalGrid 跳跃），并将三技能动作用于共享动作 Autoencoder（AE）训练。
 
-复现顺序：**环境准备 → 独立技能训练 → 冻结技能并采集动作 → AE 训练 → 原策略/AE 回放对照**。已新增 **occ + 50 维本体 + 3 维目标 → 16 维 latent → 冻结 Decoder** 的九地形 Planner PPO，全部采用当前 Unitree 执行器。入口、奖励、参数和验收限制见 [Planner 说明](docs/planner.md)。BPO 尚未实现。
+复现顺序：**环境准备 → 独立技能训练 → 冻结技能并采集动作 → AE 训练 → 原策略/AE 回放对照**。已新增 **occ + 50 维本体 + 3 维目标 → 16 维 latent → 冻结 Decoder** 的九地形 Planner PPO，全部采用当前 Unitree 执行器。入口、奖励、参数和验收限制见 [Planner 说明](docs/planner.md)。本地新训练默认启用连续三维目标与运动正则（任务版本 2），旧 checkpoint 保持原任务模式。BPO 尚未实现。
 
 ## 1. 准备环境
 

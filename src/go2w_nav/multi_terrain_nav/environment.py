@@ -12,6 +12,8 @@ from go2w_nav.terrain_free_loco.skills.gait.envs.flat_env_cfg import Go2WSceneCf
 from .terrains.nine_terrain import nine_terrain_cfg, NINE_FAMILIES
 from .pointcloud_occupancy import SlidingWindowPointCloudGrid
 from .geometry import yaw_rotate
+from .goals import SurfaceGoalSampler, GOAL_TYPES, navigation_distance
+from .regularization import motion_costs
 
 
 class NavigationEnv:
@@ -49,6 +51,12 @@ class NavigationEnv:
         self.episodes = torch.zeros_like(self.ids)
         self.wins = torch.zeros_like(self.ids)
         self.steps = torch.zeros_like(self.ids)
+        self.segment_steps = torch.zeros_like(self.ids)
+        self.goal_tile = torch.zeros_like(self.ids)
+        self.goal_kind = torch.zeros_like(self.ids)
+        self.source_tile = torch.zeros_like(self.ids)
+        self.goal_support = torch.zeros(n, device=self.device)
+        self.goals_completed = torch.zeros_like(self.ids)
         self.global_step = 0
         self.hold = torch.zeros_like(self.ids)
         self.scan_version = torch.zeros_like(self.ids)
@@ -65,6 +73,9 @@ class NavigationEnv:
         self.velocity_ids, _ = self.robot.find_joints(['.*_hip_.*', '.*_thigh_.*', '.*_calf_.*', '.*_foot_.*'])
         self.base_ids, _ = self.contact.find_bodies('base')
         self.foot_ids, _ = self.contact.find_bodies('.*_foot')
+        self.hip_ids, _ = self.robot.find_joints('.*_hip_joint')
+        self.undesired_ids, _ = self.contact.find_bodies('.*_(hip|thigh|calf)')
+        self.reward_terms = {}
         prim = self.env.sim.stage.GetPrimAtPath('/World/ground/terrain')
         mesh_prim = next(p for p in Usd.PrimRange(prim) if p.IsA(UsdGeom.Mesh))
         mesh = UsdGeom.Mesh(mesh_prim)
@@ -73,6 +84,11 @@ class NavigationEnv:
         vertices = (np.c_[vertices, np.ones(len(vertices))] @ transform)[:, :3]
         faces = np.asarray(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, 3)
         self.mesh = convert_to_warp_mesh(vertices, faces, str(self.device))
+        self.goal_sampler = None
+        if config.navigation_version == 2:
+            def cast(starts, directions):
+                return raycast_mesh(starts, directions, self.mesh, max_dist=50)[0]
+            self.goal_sampler = SurfaceGoalSampler(self.terrain.terrain_origins, cast, config)
         self.reset(self.ids)
 
     def _validate_interface(self, expected):
@@ -98,6 +114,14 @@ class NavigationEnv:
         return raycast_mesh(starts, dirs, self.mesh, max_dist=50)[0][..., 2]
 
     def _sample_goals(self, ids):
+        if self.goal_sampler is not None:
+            values = self.goal_sampler.sample(self.robot.data.root_pos_w[ids], self.level[ids])
+            for field, value in zip(('goal', 'goal_tile', 'goal_kind', 'goal_support', 'source_tile'), values):
+                getattr(self, field)[ids] = value
+            return
+        self._sample_legacy_goals(ids)
+
+    def _sample_legacy_goals(self, ids):
         # Far side of the obstacle; for center-spawn rough tiles, positive-X edge.
         offsets = torch.tensor([[0, 0], [.2, 0], [-.2, 0], [0, .2], [0, -.2]], device=self.device)
         remaining = ids
@@ -152,6 +176,8 @@ class NavigationEnv:
         self.center[ids, 0] += (self.family[ids] >= 6).float() * 6.5
         self._sample_goals(ids)
         self.steps[ids] = 0
+        self.segment_steps[ids] = 0
+        self.goals_completed[ids] = 0
         self.hold[ids] = 0
         self.last_action[ids] = 0
         self.episode_return[ids] = 0
@@ -165,7 +191,8 @@ class NavigationEnv:
             (d.joint_pos - d.default_joint_pos)[:, self.leg_ids],
             (d.joint_vel - d.default_joint_vel)[:, self.velocity_ids] * .05, self.last_action), -1)
         goal = yaw_rotate(self.goal - d.root_pos_w, d.root_quat_w, inverse=True)
-        goal = (goal / goal.new_tensor([8., 8., 2.])).clamp(-2., 2.)
+        scale = [16., 16., 4.] if self.config.navigation_version == 2 else [8., 8., 2.]
+        goal = (goal / goal.new_tensor(scale)).clamp(-2., 2.)
         if proprio.shape[-1] != 50:
             raise ValueError(f'Expected 50 proprio dimensions, got {proprio.shape}')
         return {'occ': self.occ, 'proprio': proprio, 'goal': goal}
@@ -173,7 +200,9 @@ class NavigationEnv:
     @torch.no_grad()
     def step(self, latent):
         cfg = self.config
-        old_distance = (self.goal[:, :2] - self.robot.data.root_pos_w[:, :2]).norm(dim=-1)
+        continuous = cfg.navigation_version == 2
+        old_distance = (navigation_distance(self.goal, self.robot.data.root_pos_w) if continuous else
+                        (self.goal[:, :2] - self.robot.data.root_pos_w[:, :2]).norm(dim=-1))
         action = self.decoder.decode(latent)
         if not torch.isfinite(action).all():
             raise FloatingPointError('Nonfinite decoder action')
@@ -181,6 +210,7 @@ class NavigationEnv:
         self.env.step(action)
         self.last_action.copy_(action)
         self.steps += 1
+        self.segment_steps += 1
         self.global_step += 1
         if self.global_step % 5 == 0:
             self._scan(self.ids)
@@ -189,49 +219,97 @@ class NavigationEnv:
         forces = self.contact.data.net_forces_w.norm(dim=-1)
         grounded = (forces[:, self.foot_ids] > 1.).any(-1)
         stable = (distance < cfg.success_radius) & grounded & (d.projected_gravity_b[:, 2] < -.8)
-        stable &= (d.root_pos_w[:, 2] - self.goal[:, 2]).abs() < .3
+        height_tolerance = cfg.goal_height_tolerance if continuous else .3
+        stable &= (d.root_pos_w[:, 2] - self.goal[:, 2]).abs() < height_tolerance
         self.hold = torch.where(stable, self.hold + 1, 0)
         success = self.hold >= round(cfg.success_hold_seconds / self.dt)
         out_of_bounds = (d.root_pos_w[:, :2] - self.center[:, :2]).abs().amax(-1) > 7.8
+        if continuous:
+            out_of_bounds = ((d.root_pos_w[:, :2] < self.goal_sampler.bounds_lo) |
+                             (d.root_pos_w[:, :2] > self.goal_sampler.bounds_hi)).any(-1)
         minimum_floor = torch.minimum(self.terrain.env_origins[:, 2], self.goal[:, 2] - .45)
+        if continuous:
+            # Local terrain surface, never the old spawn/target elevation on another tile.
+            starts = d.root_pos_w.clone()
+            directions = torch.zeros_like(starts); directions[:, 2] = -1
+            floor = raycast_mesh(starts, directions, self.mesh, max_dist=20)[0][:, 2]
+            minimum_floor = torch.where(torch.isfinite(floor), floor, torch.full_like(floor, -5.))
+            current_tile = self.goal_sampler.locate(d.root_pos_w)
+            in_gap_pit = (current_tile % 9 == 6) & (floor < -.5)
+            minimum_floor = torch.where(in_gap_pit, torch.zeros_like(floor), minimum_floor)
         failure = (d.projected_gravity_b[:, 2] > -.3) | out_of_bounds | (d.root_pos_w[:, 2] < minimum_floor - .6)
         failure |= ~torch.isfinite(d.root_state_w).all(-1)
         success &= ~failure
-        terminated = success | failure
-        timeout = (self.steps >= round(cfg.episode_seconds / self.dt)) & ~terminated
+        terminated = failure if continuous else success | failure
+        duration = cfg.continuous_episode_seconds if continuous else cfg.episode_seconds
+        timeout = (self.steps >= round(duration / self.dt)) & ~terminated
         done = terminated | timeout
+        segment_timeout = ((self.segment_steps >= round(cfg.goal_timeout_seconds/self.dt)) & ~success & ~failure
+                           if continuous else timeout)
+        segment_end = (success | segment_timeout | done) if continuous else done
         collision = (forces[:, self.base_ids] > 10.).any(-1).float()
         load = (d.applied_torque / d.joint_effort_limits.clamp_min(1.)).square().mean(-1)
-        reward = cfg.progress_weight * (old_distance - distance) + cfg.success_bonus * success - cfg.failure_penalty * failure
+        progress_distance = navigation_distance(self.goal, d.root_pos_w) if continuous else distance
+        reward = cfg.progress_weight * (old_distance - progress_distance) + cfg.success_bonus * success - cfg.failure_penalty * failure
         reward -= cfg.time_cost_per_second * self.dt + cfg.smoothness_weight * change
         reward -= self.dt * (cfg.load_weight * load + cfg.collision_weight * collision)
+        if continuous:
+            costs = motion_costs(d, self.leg_ids, self.hip_ids, forces[:, self.undesired_ids], cfg)
+            for cost in costs.values():
+                reward -= self.dt * cost
+            self.reward_terms = {name: (self.dt*cost).mean().detach() for name, cost in costs.items()}
         if not torch.isfinite(reward).all():
             raise FloatingPointError('Nonfinite physics state/reward')
         self.episode_return += reward
         self.episode_energy += (d.applied_torque * d.joint_vel).abs().sum(-1) * self.dt
         episodes = []
-        if done.any():
-            selected = self.ids[done]
+        if segment_end.any():
+            selected = self.ids[segment_end]
             records = torch.stack((selected.float(), self.family[selected].float(), self.level[selected].float(),
-                success[selected].float(), failure[selected].float(), timeout[selected].float(),
-                self.episode_return[selected], self.steps[selected].float() * self.dt,
+                success[selected].float(), failure[selected].float(), ((segment_timeout | timeout) & ~success)[selected].float(),
+                self.episode_return[selected], (self.segment_steps[selected] if continuous else self.steps[selected]).float() * self.dt,
                 self.episode_energy[selected], distance[selected]), -1).cpu().tolist()
             for i, family, level, won, failed, timed_out, ret, seconds, energy, dist in records:
                 episodes.append(dict(env=int(i), terrain=NINE_FAMILIES[int(family)], level=int(level),
                     success=bool(won), failure=bool(failed), timeout=bool(timed_out),
                     reward=ret, seconds=seconds, energy_j=energy, final_distance=dist))
-        # Caller evaluates terminal observation before resetting, including timeout bootstrap.
+        if continuous:
+            # Capture old target metadata before switching to the next goal.
+            for row in episodes:
+                i = row['env']; tile = int(self.goal_tile[i])
+                row.update(terrain=NINE_FAMILIES[tile % 9], level=tile // 9,
+                           record_type='navigation_segment', goal_type=GOAL_TYPES[int(self.goal_kind[i])],
+                           cross_terrain=bool(self.source_tile[i] % 9 != self.goal_tile[i] % 9),
+                           source_terrain=NINE_FAMILIES[int(self.source_tile[i]) % 9],
+                           goal=self.goal[i].tolist(), final_height_error=float((d.root_pos_w[i, 2]-self.goal[i, 2]).abs()),
+                           episode_end=bool(done[i]), goals_completed=int(self.goals_completed[i]+success[i]))
+            self.goals_completed += success.long()
+            # Only comparable, same-family/current-level goals contribute to the spawn curriculum.
+            eligible = segment_end & (self.goal_tile % 9 == self.family) & (self.goal_tile // 9 == self.level)
+            self.episodes[eligible] += 1
+            self.wins[eligible] += success[eligible].long()
+            continuing = self.ids[(success | segment_timeout) & ~failure]
+            if len(continuing):
+                self._sample_goals(continuing)
+                self.segment_steps[continuing] = 0
+                self.hold[continuing] = 0
+                self.episode_return[continuing] = 0
+                self.episode_energy[continuing] = 0
+        # Goal switches are part of the transition: PPO bootstraps from the NEW goal.
+        # Actual episode timeouts still return their terminal observation before reset.
         return self.observe(), reward, terminated, done, episodes, success
 
     def finish_episodes(self, done, success):
         if not done.any():
             return
         ids = self.ids[done]
-        self.episodes[ids] += 1
-        self.wins[ids] += success[ids].long()
+        if self.config.navigation_version == 1:
+            self.episodes[ids] += 1
+            self.wins[ids] += success[ids].long()
         update = ids[self.episodes[ids] >= 8]
         if self.config.curriculum and len(update):
-            delta = (self.wins[update] >= 6).long() - (self.wins[update] <= 2).long()
+            ratio = self.wins[update].float() / self.episodes[update].clamp_min(1)
+            delta = (ratio >= .75).long() - (ratio <= .25).long()
             self.level[update] = (self.level[update] + delta).clamp(0, 5)
         self.episodes[update] = 0
         self.wins[update] = 0

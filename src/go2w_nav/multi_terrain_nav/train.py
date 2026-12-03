@@ -66,6 +66,8 @@ def main():
         from go2w_nav.terrain_free_loco.autoencoder.model import ActionAutoencoder, load_autoencoder
         saved = torch.load(args.resume, weights_only=False, map_location='cpu') if args.resume else None
         settings = saved['config'].copy() if saved else {}
+        if saved:
+            settings.setdefault('navigation_version', 1)
         if args.config:
             settings.update(json.loads(args.config.read_text()))
         for key in ('num_envs', 'seed', 'horizon', 'epochs', 'batch_size'):

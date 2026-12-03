@@ -85,3 +85,47 @@ python scripts/play_planner.py --checkpoint outputs/planner/server_stopped_20261
 九个环境分别对应九地形；`--focus 0..8` 固定查看某地形，`--tour` 每十秒切换一次，`--level 0..5` 指定难度。默认运行至关闭窗口，`--steps` 可限制步数。绿色球表示导航目标（根部高度），黄色圆盘表示成功半径。标记不参与碰撞和激光地形网格；episode 重置后标记同步更新。面板显示模型迭代、地形和目标距离。使用确定性 latent 均值及冻结 Decoder，保持 Unitree 执行器设定。`scripts/play_planner.py` 为本地入口，包入口为 `python -m go2w_nav.multi_terrain_nav.play`。
 
 2026-12-03 用户要求停止服务器训练。所有三个 worker 和 torchrun 已停止；当时最新落盘 checkpoint 是 iteration 1（下一次计划在 iteration 25 保存）。已将三个 rank 的 checkpoint、配置和训练统计同步到 `outputs/planner/server_stopped_20261203/`。此回放不能代表 iteration 17 的在线训练状态。
+
+## 连续三维导航（本地任务版本 2）
+
+新训练默认 `navigation_version=2`。旧 checkpoint 没有此字段时，训练恢复和
+`play_planner.py` 明确使用版本 1：保留旧目标采样、奖励、观测缩放和到达终止语义。
+不能把旧优化器状态无提示地续训为版本 2；新任务应使用新输出目录启动。
+
+- **出生点不变**：仍使用原有 family/level 的安全 origin 和原关节重置规则。
+- **连续目标**：到达后保留物理状态、动作历史和点云历史，切换下一个目标；
+  到达不是 PPO terminal。每个目标默认限时 30 秒，超时记录失败的导航段后换目标。
+  摔倒、越界或整段 120 秒结束才回安全出生点。整段超时仍做价值 bootstrap。
+- **目标层次**：一般地形内部支撑面、高台顶部/地面、通道内部/顶板顶部/外部。
+  通道内部射线从顶板下方出发；目标 Z 是支撑高度加期望机体高度，净空不足时允许下蹲。
+  支撑检查使用五点、允许最高 0.25 米高度变化以保留台阶目标；不是足迹级可达性证明。
+- **跨地形**：默认 25% 概率尝试相邻、不同 family 且不高于当前出生课程等级的 tile。
+  无可用邻居时留在当前 tile。接缝以多个机器人宽度采样条带检查支撑连续性。
+  这保证存在局部接缝候选，不保证整条路径或策略必然能通过；未添加全局路径规划器。
+  活动边界改为完整地图，gap 内掉落仍判失败。
+- **采样范围**：三维距离 1–28 米；每块地形预生成 384 个候选点，再按净空、支撑面、
+  目标类别过滤。候选库随种子变化，避免运行中反复进行大量射线查询。
+- **奖励**：距离进度改为三维距离差；切换目标发生在本步奖励和旧目标记录之后。
+  保留成功、失败、时间、动作变化、负载和机身接触项；新增倾斜死区（35°）、
+  roll/pitch 角速度、腿关节软限位、腿关节加速度、髋关节默认姿态、髋/大腿/小腿接触正则。
+  新项均按 `dt` 缩放，不约束固定机体高度或全程垂直速度，轮关节不参与腿部加速度项。
+  初始权重仍需正式消融和调参，短测不证明学习效果。
+- **统计**：`episodes.jsonl` 中版本 2 的记录是 `navigation_segment`，包含目标 family/level、
+  `goal_type`、`source_terrain`、`cross_terrain`、高度误差、`episode_end` 和累计完成目标数。
+  `metrics.jsonl` 保留 `per_terrain`，新增 `per_terrain_level`、`per_goal_type` 和每步平均
+  `regularization_costs`。不要把混合等级的训练成功率当作固定难度评估结果。
+
+配置示例（通过训练入口的 `--config` 传入 JSON）：
+
+```json
+{
+  "navigation_version": 2,
+  "cross_terrain_probability": 0.25,
+  "goal_timeout_seconds": 30.0,
+  "continuous_episode_seconds": 120.0,
+  "goal_min_distance": 1.0,
+  "goal_max_distance": 28.0
+}
+```
+
+服务器实验使用独立源码快照。版本 2 已单独启动训练；版本 1 的训练结果保留，不能将两种任务的成功率直接混合比较。

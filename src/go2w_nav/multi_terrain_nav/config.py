@@ -3,6 +3,21 @@ from dataclasses import dataclass
 
 @dataclass
 class PlannerConfig:
+    # Old checkpoints explicitly select version 1 when loaded.
+    navigation_version: int = 2
+    goal_timeout_seconds: float = 30.0
+    continuous_episode_seconds: float = 120.0
+    cross_terrain_probability: float = 0.25
+    goal_min_distance: float = 1.0
+    goal_max_distance: float = 28.0
+    goal_height_tolerance: float = 0.15
+    tilt_limit_degrees: float = 35.0
+    tilt_weight: float = 0.5
+    angular_velocity_weight: float = 0.01
+    joint_limit_weight: float = 1.0
+    joint_acceleration_weight: float = 1e-7
+    hip_deviation_weight: float = 0.1
+    undesired_contact_weight: float = 0.5
     num_envs: int = 36
     seed: int = 42
     total_envs: int = 0
@@ -35,6 +50,19 @@ class PlannerConfig:
     max_grad_norm: float = 1.0
 
     def validate(self):
+        if self.navigation_version not in (1, 2):
+            raise ValueError('Unsupported navigation version')
+        if not 0 <= self.cross_terrain_probability <= 1:
+            raise ValueError('cross_terrain_probability must be in [0, 1]')
+        if not 0 < self.goal_min_distance < self.goal_max_distance:
+            raise ValueError('Invalid goal distance range')
+        if min(self.goal_timeout_seconds, self.continuous_episode_seconds, self.goal_height_tolerance) <= 0:
+            raise ValueError('Goal and episode limits must be positive')
+        if not 0 < self.tilt_limit_degrees < 90:
+            raise ValueError('Invalid tilt tolerance')
+        if min(self.tilt_weight, self.angular_velocity_weight, self.joint_limit_weight,
+               self.joint_acceleration_weight, self.hip_deviation_weight, self.undesired_contact_weight) < 0:
+            raise ValueError('Regularization weights must be nonnegative')
         if self.num_envs < 9:
             raise ValueError('Each rank needs at least nine environments')
         if not 0 <= self.initial_level <= 5:
