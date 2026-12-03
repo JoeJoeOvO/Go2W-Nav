@@ -158,10 +158,4 @@ class Go2WHighPlatformPlayEnvCfg(Go2WHighPlatformEnvCfg):
         # Apply fixed contact friction in playback too; do not randomize restitution.
         self.events.physics_material.params["restitution_range"] = (0.0, 0.0)
         self.events.add_base_mass = None
-        self.events.randomize_joint_friction = None
-        self.events.randomize_actuator_gains = None
         self.events.base_external_force_torque = None
-        self.events.align_actuators_delay = None
-        for actuator in self.scene.robot.actuators.values():
-            actuator.min_delay = 0
-            actuator.max_delay = 0

@@ -79,3 +79,21 @@ Training curves and complete reports are in the run's `summary/`; per-episode
 closed-loop records, configs, initial snapshots and logs are in
 `outputs/ae_evaluation/20261202_ae16_metric_v1/`.
 All have been copied back locally; selected checkpoint and report SHA-256 match.
+
+## 2026-12-03: updated SOTA with Unitree actuators
+
+Recollected 256000 actions per skill (768000 total) from the updated SOTA models.
+Collection validates both UnitreeActuatorCfg (delays 1..4) and runtime UnitreeActuator,
+including synchronized delays. All data shards and checkpoint hashes were verified.
+Data: `outputs/action_datasets/20261203_unitree_v1/formal/`.
+Run: `outputs/autoencoder/20261203_unitree_ae16_v1/`.
+Three seeds completed 100 epochs; seed44 epoch96 selected by balanced validation
+MSE 0.0004234420. Held-out normalized RMSE: gait 0.0141381, climb 0.00829353,
+jump 0.0232159 (relative to training action std, not action magnitude).
+Unitree closed-loop evaluation: 192 episodes per skill and branch; matching initial
+root states, joint positions and commands. Gait no base-contact/orientation failures
+in either branch; Climb crossing proxy 192/192 in both; Jump task-success terminations
+46/192 original vs 47/192 AE, with mixed initialization (not pure ground-start success).
+Selected model copied to `outputs/sota_model/autoencoder/best.pt`; provenance is in
+the adjacent `provenance.json`. Previous selected AE retained in this run as
+`previous_selected_ae.pt`. No old datasets or results deleted.

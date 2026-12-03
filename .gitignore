@@ -11,7 +11,7 @@ logs/
 *.pt
 *.onnx
 
-# Publish only the selected model bundle and six train/play entry points.
+# Publish selected models, train/play entry points, and the AE workflow.
 !/outputs/sota_model/**/*.pt
 !/outputs/sota_model/**/*.onnx
 /scripts/*
@@ -21,3 +21,14 @@ logs/
 !/scripts/play_gait.py
 !/scripts/play_climb.py
 !/scripts/play_jump.py
+
+# Planner playback and complete AE collection / analysis / evaluation workflow.
+!/scripts/play_planner.py
+!/scripts/collect_skill_actions.py
+!/scripts/collect_random_latents.py
+!/scripts/analyze_action_pca.py
+!/scripts/analyze_ae_latent.py
+!/scripts/analyze_reconstruction.py
+!/scripts/plot_skill_latents.py
+!/scripts/evaluate_action_ae.py
+!/scripts/summarize_ae_results.py

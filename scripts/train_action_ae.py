@@ -48,6 +48,7 @@ with torch.no_grad():
 config={**vars(a),'latent_dim':16,'kappa':kappa,'architecture':[16,128,64,16,64,128,16],
         'neighbors':4,'anchors':192,'sampling':'equal skill; empirical within-skill frequencies',
         'checkpoint_hashes':{s:m['checkpoint_sha256'] for s,m in manifests.items()},
+        'collection_actuators':{s:m.get('actuator_audit',{}) for s,m in manifests.items()},
         'action_interface':manifests['gait']['action_interface']}
 (a.output/'config.json').write_text(json.dumps(config,default=str,indent=2))
 @torch.no_grad()

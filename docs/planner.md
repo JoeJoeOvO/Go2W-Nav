@@ -1,0 +1,87 @@
+# Latent Planner PPO
+
+当前模块为 `src/go2w_nav/multi_terrain_nav/`。使用当前 `GO2W_CFG` 的全部 UnitreeActuatorCfg，保留自碰撞、力矩速度包络、armature、摩擦、1–4 步延迟、reset 延迟对齐，以及启动时的关节摩擦和电机增益随机化。训练和评估使用同一物理配置。没有修改 skill 的奖励或训练入口。
+
+## 网络与接口
+
+- occ：uint8 `[N,2,18,32,48]`，occupied + known。10 cm 体素、原 omni-laser Mid360 32×120 射线及十帧点云融合参数。点云/地图每 100 ms 更新；rollout 缓存 128 维视觉特征，每次 PPO 更新后使缓存失效。PPO minibatch 从原始 occ 重算视觉特征，视觉编码器参与训练。
+- 本体：角速度 3×0.2、重力投影 3、相对腿关节位置 12、相对全部关节速度 16×0.05、上一解码动作 16，共 50 维。关节速度遵循 skill 的 asset 顺序，不使用 SDK 顺序。当前不叠加本体历史或观测噪声。
+- 目标：yaw 局部坐标中的三维相对目标，除以 `[8,8,2]` 后裁剪至 ±2。目标高度为采样支撑面 + 默认站立根部高度。
+- 视觉分支：原 repo1 BEV/CoordConv + ResNet → 128；53 维状态分支 → 128 → 64；拼接 192 → 256 → 128；actor 输出 16 维 Normal 均值及全局可学习 log_std，critic 输出 V。
+- 采样 `u ~ Normal`，`z=tanh(u)`，`a=D(z)`。冻结 D 和均值/尺度缓冲，既不调用 skill，也不调用 AE Encoder。PPO 存储 u，使用 pre-tanh 密度计算比率，Jacobian 在比率中抵消；日志中的 entropy 明确是 base Normal 熵。
+- 启动时逐项比对选定 AE metadata 的动作关节名称、顺序、尺度、偏移和动作类型，发现不一致直接报错。
+- 控制 50 Hz；物理 200 Hz。Actor/critic 都没有额外特权输入。模拟点云融合和目标坐标变换目前使用仿真位姿；实机需要里程计，当前不是实机可部署性的验证。
+
+## 地形、重置与奖励
+
+九类地形每类占相同数量环境，六档难度。rough/pyramid 在中心出生；gap、low_pass、high_platform 在一侧出生。目标在地形中心正 X 方向 6–7 m；正/倒金字塔楼梯使用外侧平坦边缘 7.25–7.5 m，避免最高台阶上的支撑检查无解。rough 横向 ±1 m，后三类 ±0.4 m；检查中心和四个相邻点存在支撑面、局部高度差 <0.15 m，最多重采样 32 次，失败报错。当前任务是中心至边缘/单向跨障导航，尚未覆盖反向、多目标或任意起终点。
+
+每环境累计八个 episode，成功 ≥6 升一级、≤2 降一级，0–5 截断。评估禁用课程。负高度的倒金字塔用相对地形最低基准判断跌落，不能用统一世界 Z 阈值。
+
+每 20 ms 的奖励：
+
+| 项 | 默认值 |
+|---|---|
+| 接近目标 | `0.5 × (旧平面距离 − 新平面距离)` |
+| 成功一次 | +20 |
+| 物理失败一次 | −5 |
+| 时间成本 | `−0.2 × dt` |
+| 解码动作变化 | `−0.002 × mean(((a−a_prev)/AE.scale)^2)` |
+| 执行器负荷 | `−0.01 × dt × mean((torque/effort_limit)^2)` |
+| base 接触 >10 N | `−0.2 × dt` |
+
+成功需要目标平面距离 <0.5 m、根部高度与目标相差 <0.3 m、至少一个轮接触且姿态 upright，持续 0.2 s。失败包括严重倾覆、越出 tile、掉入低于有效地形的区域。默认 30 s 超时。超时是 truncation，不加物理失败罚；用重置前末状态 V bootstrap，但切断跨 episode 的 GAE。NaN 状态立即停止训练，避免污染 rollout。
+
+初始 PPO：gamma .998、lambda .97、clip .2、LR 3e-4、4 epochs、128 步 rollout、batch128。基础参数在 `config.py`，`--config file.json` 可覆盖 dataclass 字段。当前无 BPO；先验证架构，再在相同任务和样本预算下独立验证 BPO。
+
+## 入口
+
+在仓库根目录，使用已配置好的 Isaac Lab Python 环境，令 `PYTHONPATH=src`。所有输出必须是新目录。
+
+```bash
+PYTHONPATH=src /home/joey/miniconda3/envs/env_isaaclab/bin/python -m go2w_nav.multi_terrain_nav.train \
+  --headless --device cuda:0 --num-envs 36 --iterations 1000 \
+  --output outputs/planner/my_run
+```
+
+CPU 流程短测可用 `--device cpu --num-envs 9 --horizon 8 --epochs 1 --batch-size 18 --iterations 2`。CPU 短测不代表 GPU 验收，也不代表学会导航。
+
+恢复训练：`--resume <run>/last.pt --output <new-directory> --iterations <additional-iterations>`。保存的 config 默认沿用，恢复不允许改变训练配置；Decoder 随 checkpoint 保存，不依赖后来变动的 sota 文件。恢复策略、optimizer、样本数、课程和 Torch RNG；仿真及点云历史从新 episode 开始，不承诺逐轨迹 bitwise 恢复。
+
+评估：`--evaluate --resume <run>/last.pt --eval-seed 1042 --eval-level 2 --eval-steps 1500 --output <new-directory>`，可不加 `--headless` 查看场景。使用确定性 tanh(mean)，无 optimizer 更新，仍保留 Unitree 物理随机化。建议训练种子 42–46，验证 1042–1046，最终测试 2042–2046，并覆盖六档难度；不同种子只保证几何采样分离，不代表新地形类型泛化。
+
+产物：`config.json`（训练参数）、`environment.yaml`（完整物理配置）、`manifest.json`（接口/Decoder hash/初始点/软件版本）、`metrics.jsonl`（更新损失、KL、样本数）、`episodes.jsonl`（逐地形成功/失败/超时/能量/耗时/终点距离）、`last.pt` 及周期 checkpoint。评估另存 `evaluation.json`。尚无已收敛 Planner 权重，不能从短测推断成功率。
+
+## 文件作用与来源
+
+- `config.py`：可序列化实验参数。
+- `environment.py`：Unitree 仿真封装、重置/目标、观测、奖励/终止与课程。
+- `pointcloud_occupancy.py`、`geometry.py`：迁移 repo1 的射线和局部点云栅格逻辑；不导入外部工作区。dropout 改为 unknown，避免把缺失回波当成已知空闲。
+- `network.py`：迁移 repo1 BEV backbone，新增连续 latent actor/critic。
+- `ppo.py`：uint8 CPU rollout 存储、终止 bootstrap、PPO、保存恢复。
+- `train.py`：训练/确定性评估统一入口。
+- `terrains/nine_terrain.py`：此前已验证的九地形生成器。
+- `tests/test_planner.py`：终止处理、梯度传播、点云重置和环境数约束。
+
+repo1 来源：`shang13206/OmniBot` 的 `feature/go2w-skill-planner`，commit `bd595d8746cf8470972ebea399fcc5a031802fd5`。地形参考本地 repo2；其原始工作区不做修改。AE 数据来自执行器切换前的模型；在新 Unitree 动力学下的闭环技能保真仍需另行验证。
+
+## 多卡扩展（2026-12-03）
+
+使用 `torchrun --nproc-per-node=3 -m go2w_nav.multi_terrain_nav.train --distributed --total-envs 8096 --iterations 1000`。
+`--total-envs` 是全卡合计；`--num-envs` 仍然表示每卡环境数，二者互斥。8096 分配为 2699 / 2699 / 2698，按全局环境 ID 分配九地形，地形数量最多相差 1。
+
+NCCL 同步初始参数、全局 advantage 均值/方差及梯度。每个逻辑 minibatch 按实际样本数加权，支持不等量分片。默认每 epoch 32 个逻辑 minibatch，`batch_size` 现在是限制 CNN 显存的 microbatch 大小，采用梯度累积后再更新一次。KL 超过 target_kl 的 1.5 倍时，全卡一起停止本轮剩余优化，避免大规模 rollout 造成过量更新。传感器/视觉推理按 sensor_batch_size 分批，CPU 预分配 uint8 occ，避免 stack 时双份复制。
+
+各 rank 的配置、manifest、metrics、episode 和 checkpoint 位于 `rank0/`、`rank1/`、`rank2/`。samples 是全卡总数，奖励/episode/地形统计是对应 rank 的本地统计；分析全任务时应合并三个 episode 文件，不能只把 rank0 当全部环境。恢复时传入包含三个 rank 的输出根目录，使用相同卡数。每卡 checkpoint 保存相同模型/optimizer 及各自课程/RNG。
+
+本次正式参数：8096 total envs、1000 iterations、horizon128、epochs4、32 minibatches、microbatch256、LR1e-4、target_kl0.03；总计 1,036,288,000 transitions。权重只使用既有 AE；在线不调用三个 skill 或 Encoder。首次迭代及每 25 次迭代保存 checkpoint，结束保存 last.pt。此运行是 PPO 架构实验，尚未加入 BPO。
+
+## 可视化回放
+
+```bash
+python scripts/play_planner.py --checkpoint outputs/planner/server_stopped_20261203/rank0/checkpoint_000001.pt --output outputs/planner/NEW_PLAY --device cuda:0 --tour
+```
+
+九个环境分别对应九地形；`--focus 0..8` 固定查看某地形，`--tour` 每十秒切换一次，`--level 0..5` 指定难度。默认运行至关闭窗口，`--steps` 可限制步数。绿色球表示导航目标（根部高度），黄色圆盘表示成功半径。标记不参与碰撞和激光地形网格；episode 重置后标记同步更新。面板显示模型迭代、地形和目标距离。使用确定性 latent 均值及冻结 Decoder，保持 Unitree 执行器设定。`scripts/play_planner.py` 为本地入口，包入口为 `python -m go2w_nav.multi_terrain_nav.play`。
+
+2026-12-03 用户要求停止服务器训练。所有三个 worker 和 torchrun 已停止；当时最新落盘 checkpoint 是 iteration 1（下一次计划在 iteration 25 保存）。已将三个 rank 的 checkpoint、配置和训练统计同步到 `outputs/planner/server_stopped_20261203/`。此回放不能代表 iteration 17 的在线训练状态。

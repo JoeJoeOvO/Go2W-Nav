@@ -49,3 +49,30 @@
 - 延迟与回放：全部训练任务开启 `min_delay=1, max_delay=4`（5–20 ms）并在 `LocomotionEventCfg` 中注册 `align_actuators_delay`（`mode="reset"`）；四个 Play 回放配置均关闭 `align_actuators_delay` 并将所有执行器 `min_delay=0, max_delay=0`。
 - 本机验证（RTX 3090）：CPU `pytest` 通过 `8 passed, 2 skipped`（跳过项依赖 `omni.log`）；在 Isaac Lab 无头 GPU 环境下，`tests/test_unitree_actuators.py` 全部 4 项测试与 4 个任务的训练/回放配置隔离校验均通过，且 `Gait`、`Climb-Pretrain`、`Climb`、`Jump` 训练环境及 `Jump` 回放环境均完成 `num_envs=8` 的创建、`reset()` 与 5 步 `step()` 冒烟测试（确认三组执行器均为 `UnitreeActuator`、关节数 `8/4/4`、PhysX `armature=0.01`、训练期 `time_lags` 跨组对齐且落在 `[1, 4]`、回放期 `time_lags=0`、观测/奖励/力矩全有限）。
 - 说明：仓库中已有的 `outputs/sota_model/` 权重训练于先前 `ImplicitActuatorCfg` 配置，不能直接作为 `UnitreeActuatorCfg` 下的重训性能证明。
+
+## 2026-12-03 同步训练与回放电机配置
+
+移除 gait、climb Rough、高台和 jump 回放配置中的零延迟覆盖及延迟对齐禁用；回放继承训练的 1～4 步延迟。移除回放对电机增益和关节摩擦随机化的禁用，电机相关事件继承训练配置。此修改不统一相机、指令分布、观测噪声、质量、恢复系数和外力等其他设置。以上覆盖了此前“回放清零延迟”的约定；已有旧模型未重训。
+
+验证：在本机 Isaac Lab AppLauncher 中分别实例化四个任务的 Train/Play 配置，逐项比较完整 actuator 配置及 align_actuators_delay、randomize_actuator_gains、randomize_joint_friction 三个事件，全部一致。未创建训练环境或运行训练/回放性能测试。
+
+## 2026-12-03 Planner PPO 初步验收
+
+- 新增独立 Planner 模块，occ + 50D proprio + 3D goal → 16D latent → 冻结 Decoder；全部 UnitreeActuatorCfg。
+- `tests/test_planner.py` 与 `tests/test_action_ae.py`：5 passed。覆盖 PPO 重放密度、视觉梯度、Decoder 冻结、超时 bootstrap/GAE 边界、点云 reset。
+- `outputs/planner/20261203_cpu_smoke_v3`：CPU 九地形 level 0，2 次 PPO 更新、144 samples、checkpoint 成功保存。
+- `outputs/planner/20261203_cpu_timeout_v2`：CPU 九地形 level 5，人工缩短 episode 至 0.12 s；18 次超时和重置、2 次更新通过。这个时限仅用于流程测试，不是正式配置。
+- `outputs/planner/20261203_cpu_resume_v1`：从上述 checkpoint 恢复至 iteration 3 / 216 samples，optimizer 和课程状态恢复通过。
+- GPU 短测在 PhysX 初始化阶段出现 kernel launch 错误；当时有另一个 4096 环境 gait 训练占用约 6.4 GB 显存，原因尚未独立定位。仅停止本次 Planner 进程，保留该 gait 训练。CPU 仿真有 PhysX material-face-index 警告，因此这些结果仅为流程验收；GPU 动力学与正式规模吞吐仍待验证。
+- 中间失败目录和日志保留。无已收敛 Planner、无多 GPU 验收、无 BPO 验收。
+- `outputs/planner/20261203_cpu_eval_v1`：独立 seed 1042、level 5 的确定性评估入口通过，18 次人工超时 episode 覆盖全部九地形；运行时确认 AE 全部参数/缓冲未变化。汇总见该目录 `validation_results.json`。
+
+## 2026-12-03 下午 GPU / 多卡 Planner 验收
+
+- 本地 RTX 3080：36 envs × 128 rollout，12 updates / 55,296 transitions，222 个 episode 覆盖九地形；保存并恢复至 14 updates / 64,512 transitions。零成功为初始短测结果，不能表明已经学会导航。
+- 多卡实现后单卡 2 updates 通过；pytest Planner+AE 共 6 passed。
+- 服务器 0/1/3 卡，83 total envs（28/28/27）两轮 NCCL 更新完成，模型参数逐项 bitwise 相同。
+- 8096 total envs（2699/2699/2698），horizon16、1 epoch 的容量短测完成，129,536 transitions、每个 rank 的模型参数相同，无 OOM。
+- 多卡 checkpoint 恢复至 iteration3 / 3984 transitions 验证通过。容量短测及恢复日志均无 [Error]。
+- 修正 CUDA 可见卡重编号与 Vulkan physical GPU 的映射；旧失败/警告日志全部保留。
+- 正式任务根目录：服务器 `/home/xjj/Go2W-Nav/outputs/planner_server/20261203_8096env_1000iter`。独立 source 快照，只同步 AE 权重，未调用三个 skill。正式预算 8096 envs / 1000 iter / horizon128，参数与启动脚本保存在本地 `outputs/planner/server_launch_20261203/`。

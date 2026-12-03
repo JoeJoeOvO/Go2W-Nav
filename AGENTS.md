@@ -1,13 +1,13 @@
 # Go2W-Nav 工作约定
 
-当前实现范围是三个独立技能：含姿态控制的 gait、带 Rough 预训练阶段的 climb、GoalGrid jump。新增范围：从选定 SOTA 模型采集动作并进行 PCA 分析，并训练共享 16 维动作 AE（技能均衡采样、局部 metric loss），开展离线与闭环对照。Planner、BPO 和外部比较框架尚未实现。
+当前实现范围是三个独立技能：含姿态控制的 gait、带 Rough 预训练阶段的 climb、GoalGrid jump。新增范围：从选定 SOTA 模型采集动作并进行 PCA 分析，并训练共享 16 维动作 AE（技能均衡采样、局部 metric loss），开展离线与闭环对照。新增 Planner PPO：Mid360 occ + 50 维本体 + 3 维目标 → 16 维 latent → 冻结 AE Decoder，使用九地形和当前 Unitree 执行器。BPO 和外部比较框架尚未实现。
 
 - 不从原仓库迁移已训练权重；参考轨迹是必需训练数据。
 - 只注册 Go2W-Nav-* 任务。使用 go2w_nav 命名空间，不导入其他本地 OmniBot 工作区。
-- 保留技能各自的奖励、观测顺序和控制参数；物理设置按用户要求统一：自碰撞开启、全部执行器采用 `UnitreeActuatorCfg`（小腿 `23.5 Nm / 20 rad/s`、`Y1=21.0/Y2=23.5`、`armature=0.01`、`Fs/Fd`，训练期 `min_delay=1..4` + `align_actuators_delay`，回放清零延迟）、接触静/动摩擦固定 1.0。求解器迭代次数暂保留。
+- 保留技能各自的奖励、观测顺序和控制参数；物理设置按用户要求统一：自碰撞开启、全部执行器采用 `UnitreeActuatorCfg`（小腿 `23.5 Nm / 20 rad/s`、`Y1=21.0/Y2=23.5`、`armature=0.01`、`Fs/Fd`，训练和回放均 `min_delay=1..4` + `align_actuators_delay`，回放继承训练的电机增益与关节摩擦随机化）、接触静/动摩擦固定 1.0。求解器迭代次数暂保留。
 - 本地单卡和单服务器多卡共用入口；多卡环境数按每卡计算。
 - 短测与临时文件集中在 outputs/。向用户说明结果、位置与清理范围，得到明确确认后才能删除；不要覆盖旧测试目录。
 - 使用合适的 Isaac Lab 环境执行测试。真实多卡验收需要服务器，不把 CPU 通信测试宣称为 GPU 验收。
 - 原仓库作为参考不修改；不得自动提交、推送或发布。
 
-- 发布范围：scripts/ 仅跟踪 train.py、train_action_ae.py、play.py、play_gait.py、play_climb.py、play_jump.py；outputs/ 仅跟踪 sota_model/。其余脚本和产物保留本地，不上传。
+- 发布范围：scripts/ 发布技能与 AE 训练、各技能回放、play_planner.py，以及 AE 动作采集、PCA、latent/重建分析、闭环评估与结果汇总代码；multi_terrain_nav/ 和 test_planner.py 纳入版本管理。outputs/ 仅跟踪 sota_model/。其余运行数据和日志仅保留本地。

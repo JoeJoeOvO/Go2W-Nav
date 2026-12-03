@@ -2,7 +2,7 @@
 
 本项目使用 Isaac Lab 训练 Go2W 的三个独立技能：**gait**（含姿态控制）、**climb**（Rough 预训练后学习高台）和 **jump**（GoalGrid 跳跃），并将三技能动作用于共享动作 Autoencoder（AE）训练。
 
-复现顺序：**环境准备 → 独立技能训练 → 冻结技能并采集动作 → AE 训练 → 原策略/AE 回放对照**。Planner、BPO 尚未实现。
+复现顺序：**环境准备 → 独立技能训练 → 冻结技能并采集动作 → AE 训练 → 原策略/AE 回放对照**。已新增 **occ + 50 维本体 + 3 维目标 → 16 维 latent → 冻结 Decoder** 的九地形 Planner PPO，全部采用当前 Unitree 执行器。入口、奖励、参数和验收限制见 [Planner 说明](docs/planner.md)。BPO 尚未实现。
 
 ## 1. 准备环境
 
@@ -74,7 +74,7 @@ python scripts/train.py \
 
 最终模型：`outputs/jump/run01/model_005000.pt`。GoalGrid 所需参考轨迹已包含在源码资源中，它们不是已训练策略权重。
 
-当前三技能开启自碰撞，统一使用 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；小腿力矩上限统一为 `23.5 Nm`、`Y1=21.0/Y2=23.5`、速度上限 `20 rad/s`；训练期启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`，回放自动清零延迟），接触静/动摩擦系数为 1.0。各技能奖励、观测和求解器迭代次数仍分别配置。Jump 参考轨迹的生成约束与当前执行器限制存在差异，不能据此保证所有参考动作都可执行；已发布的 `outputs/sota_model/` 仍为先前 `ImplicitActuatorCfg` 下训练的模型。
+当前三技能开启自碰撞，统一使用 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；小腿力矩上限统一为 `23.5 Nm`、`Y1=21.0/Y2=23.5`、速度上限 `20 rad/s`；训练和回放均启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`），接触静/动摩擦系数为 1.0。各技能奖励、观测和求解器迭代次数仍分别配置。Jump 参考轨迹的生成约束与当前执行器限制存在差异，不能据此保证所有参考动作都可执行；已发布的 `outputs/sota_model/` 仍为先前 `ImplicitActuatorCfg` 下训练的模型。
 
 ### 2.4 单服务器多卡
 
@@ -147,7 +147,16 @@ python scripts/play.py \
 
 AE 训练不直接读取技能 checkpoint，而是读取三个技能产生的动作数据。动作必须是策略输出的 **16 维原始动作**，在执行器缩放之前记录；三技能的关节顺序、动作缩放和偏移必须一致。
 
-公开仓库不包含动作数据集，也不发布独立采集脚本，但保留 `terrain_free_loco/datasets/collection.py` 采集实现。可在已经安装本项目的 Isaac Lab 环境中使用以下命令直接调用它，不需要新增脚本：
+公开仓库包含 `scripts/collect_skill_actions.py` 及采集实现，但不包含动作数据集。可用以下命令逐技能采集（将 gait 替换为 climb、jump，分别指定模型和输出目录）：
+
+```bash
+python scripts/collect_skill_actions.py --skill gait \
+  --checkpoint outputs/sota_model/gait/model_005000.pt \
+  --output outputs/action_datasets/run01/formal/gait \
+  --num-envs 64 --steps 4000 --seed 20261202 --headless --device cuda:0
+```
+
+也可在已经安装本项目的 Isaac Lab 环境中顺序采集三技能：
 
 ```bash
 python - <<'PY'
@@ -285,16 +294,18 @@ src/go2w_nav/
 │   ├── shared_decoder/           预留
 │   └── configs/                  预留
 ├── common/                       机器人资产、公共任务组件、PPO
-└── multi_terrain_nav/            Planner/BPO 等预留目录
-scripts/                         六个 train/play 入口
+└── multi_terrain_nav/            Planner PPO、点云观测、九地形与分布式训练；BPO 预留
+scripts/                         训练、回放及 AE 数据采集/分析/评估入口
 tests/                           训练核心、轨迹、PCA 和 AE 测试
 docs/                            方法、来源与验证说明
 third_party/                     第三方来源和许可证
 outputs/sota_model/               发布的三技能与 AE 模型
 ```
 
-`scripts/` 仅发布 `train.py`、`train_action_ae.py`、`play.py`、`play_gait.py`、`play_climb.py`、`play_jump.py`。其他本地分析和评估脚本不发布；专题文档中的相关脚本名属于完整本地实验记录。
+`scripts/` 发布原六个 train/play 入口、`play_planner.py`，以及 AE 流程所需的 `collect_skill_actions.py`、`collect_random_latents.py`、`analyze_action_pca.py`、`analyze_ae_latent.py`、`analyze_reconstruction.py`、`plot_skill_latents.py`、`evaluate_action_ae.py`、`summarize_ae_results.py`。Multi-terrain Nav 源码、Planner 文档和测试一并发布。`view_nine_terrains.py`、`evaluate_jump_generalization.py` 仍仅保留本地。
 
 `outputs/` 仅发布 `sota_model/`，其余模型、数据集、训练日志和评估结果保留本地。短测和临时产物集中在 `outputs/`，清理前确认范围，保留正式模型及其过程记录。
 
 详细资料：[技能训练](docs/training.md) · [动作数据与 PCA](docs/action_dataset_pca.md) · [共享 AE](docs/action_autoencoder.md) · [验证记录](docs/validation.md) · [来源记录](docs/sources.json) · [第三方许可](third_party/README.md)
+
+训练与回放的电机配置保持一致：均使用 Unitree 执行器、1～4 个物理步指令延迟及跨组延迟对齐，并保留相同的电机增益、关节摩擦随机化。相机、指令遍历、观测噪声及其他环境随机化仍按各自训练/回放设置执行。

@@ -39,6 +39,10 @@ def collect(args):
         cfg.scene.terrain.max_init_terrain_level = 35
         cfg.scene.terrain.terrain_generator.curriculum = False
         cfg.curriculum.terrain_levels = None
+    from go2w_nav.common.skill_components.unitree_actuators import UnitreeActuatorCfg, UnitreeActuator
+    for name, motor in cfg.scene.robot.actuators.items():
+        if not isinstance(motor, UnitreeActuatorCfg) or (motor.min_delay, motor.max_delay) != (1, 4):
+            raise ValueError(f'{name}: expected UnitreeActuatorCfg with delay 1..4')
     state = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
     if state['task'] != task:
         raise ValueError('Checkpoint/task mismatch')
@@ -52,6 +56,19 @@ def collect(args):
     policy.eval().requires_grad_(False)
     base = env.unwrapped
     robot = base.scene['robot']
+    actuator_audit = {}
+    reference_lags = None
+    for name, motor in robot.actuators.items():
+        if not isinstance(motor, UnitreeActuator):
+            raise ValueError(f'{name}: runtime actuator is not UnitreeActuator')
+        lags = motor.positions_delay_buffer.time_lags
+        if not ((lags >= 1) & (lags <= 4)).all():
+            raise ValueError(f'{name}: unexpected runtime delays')
+        if reference_lags is not None and not torch.equal(lags, reference_lags):
+            raise ValueError('Actuator delays are not aligned')
+        reference_lags = lags.clone()
+        actuator_audit[name] = {'class': type(motor).__name__, 'time_lags': lags.cpu().tolist()}
+    print('UNITREE_RUNTIME_VERIFIED', actuator_audit, flush=True)
     interface = []
     for name in base.action_manager.active_terms:
         term = base.action_manager.get_term(name)
@@ -70,7 +87,7 @@ def collect(args):
     manifest = dict(schema_version=1, skill=args.skill, task=task, checkpoint=str(args.checkpoint),
         checkpoint_sha256=sha256(args.checkpoint), seed=args.seed, num_envs=args.num_envs,
         steps=args.steps, action_dim=env.num_actions, step_dt=base.step_dt,
-        action_interface=interface, clip_actions=clip, torch=torch.__version__,
+        actuator_audit=actuator_audit, action_interface=interface, clip_actions=clip, torch=torch.__version__,
         profile='training-distribution, deterministic mean actions, observation noise disabled',
         jump_reset_note='Includes reference-initialized recovery episodes; not all jumps start from ground',
         split_note='Fixed environment streams: 70% train, 15% validation, remainder test; no episode crosses splits',

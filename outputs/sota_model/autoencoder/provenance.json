@@ -1,0 +1,13 @@
+{
+  "run": "outputs/autoencoder/20261203_unitree_ae16_v1",
+  "selected_seed": 44,
+  "selected_epoch": 96,
+  "selected_ae_sha256": "5cd17a129eaa0d2d4b3b0cd19d1c260ea46fbb13854a22c96baddae35f85ecca",
+  "previous_ae_sha256": "042320e5f05ed58c9dd6f37e3a352ba763335514721390e0a88039e1349c0cc0",
+  "data": "outputs/action_datasets/20261203_unitree_v1/formal",
+  "actuator": "UnitreeActuatorCfg / runtime UnitreeActuator, delay 1..4 aligned",
+  "samples_per_skill": 256000,
+  "evaluation_episodes_per_skill_per_branch": 192,
+  "summary": "outputs/autoencoder/20261203_unitree_ae16_v1/summary/report.json",
+  "latent_retry": "latent_retry.log: success; initial invocation used incorrect argument name"
+}
