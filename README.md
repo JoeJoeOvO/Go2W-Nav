@@ -74,7 +74,7 @@ python scripts/train.py \
 
 最终模型：`outputs/jump/run01/model_005000.pt`。GoalGrid 所需参考轨迹已包含在源码资源中，它们不是已训练策略权重。
 
-当前三技能开启自碰撞，统一使用 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；小腿力矩上限统一为 `23.5 Nm`、`Y1=21.0/Y2=23.5`、速度上限 `20 rad/s`；训练和回放均启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`），接触静/动摩擦系数为 1.0。各技能奖励、观测和求解器迭代次数仍分别配置。Jump 参考轨迹的生成约束与当前执行器限制存在差异，不能据此保证所有参考动作都可执行；已发布的 `outputs/sota_model/` 仍为先前 `ImplicitActuatorCfg` 下训练的模型。
+当前三技能开启自碰撞，统一使用 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；小腿力矩上限统一为 `23.5 Nm`、`Y1=21.0/Y2=23.5`、速度上限 `20 rad/s`；训练和回放均启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`），接触静/动摩擦系数为 1.0。各技能奖励、观测和求解器迭代次数仍分别配置。Jump 参考轨迹的生成约束与当前执行器限制存在差异，不能据此保证所有参考动作都可执行；当前 `outputs/sota_model/` 已更新为 Unitree 配置训练的三技能模型及其匹配的 AE。
 
 ### 2.4 单服务器多卡
 
@@ -295,14 +295,14 @@ src/go2w_nav/
 │   └── configs/                  预留
 ├── common/                       机器人资产、公共任务组件、PPO
 └── multi_terrain_nav/            Planner PPO、点云观测、九地形与分布式训练；BPO 预留
-scripts/                         训练、回放及 AE 数据采集/分析/评估入口
+scripts/                         训练、回放及 AE 训练数据采集入口
 tests/                           训练核心、轨迹、PCA 和 AE 测试
 docs/                            方法、来源与验证说明
 third_party/                     第三方来源和许可证
 outputs/sota_model/               发布的三技能与 AE 模型
 ```
 
-`scripts/` 发布原六个 train/play 入口、`play_planner.py`，以及 AE 流程所需的 `collect_skill_actions.py`、`collect_random_latents.py`、`analyze_action_pca.py`、`analyze_ae_latent.py`、`analyze_reconstruction.py`、`plot_skill_latents.py`、`evaluate_action_ae.py`、`summarize_ae_results.py`。Multi-terrain Nav 源码、Planner 文档和测试一并发布。`view_nine_terrains.py`、`evaluate_jump_generalization.py` 仍仅保留本地。
+`scripts/` 发布 `train.py`、`train_action_ae.py`、`play.py`、`play_gait.py`、`play_climb.py`、`play_jump.py`、`play_planner.py` 和 `collect_skill_actions.py`。AE 额外的 latent 采集、分析、绘图、独立评估与结果汇总脚本仅保留本地，不随仓库发布。Multi-terrain Nav 源码、Planner 文档和测试仍发布。专题文档中的分析评估脚本名属于本地实验记录。
 
 `outputs/` 仅发布 `sota_model/`，其余模型、数据集、训练日志和评估结果保留本地。短测和临时产物集中在 `outputs/`，清理前确认范围，保留正式模型及其过程记录。
 

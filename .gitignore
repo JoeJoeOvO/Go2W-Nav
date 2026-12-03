@@ -22,13 +22,6 @@ logs/
 !/scripts/play_climb.py
 !/scripts/play_jump.py
 
-# Planner playback and complete AE collection / analysis / evaluation workflow.
+# Planner playback and AE training-data collection only.
 !/scripts/play_planner.py
 !/scripts/collect_skill_actions.py
-!/scripts/collect_random_latents.py
-!/scripts/analyze_action_pca.py
-!/scripts/analyze_ae_latent.py
-!/scripts/analyze_reconstruction.py
-!/scripts/plot_skill_latents.py
-!/scripts/evaluate_action_ae.py
-!/scripts/summarize_ae_results.py

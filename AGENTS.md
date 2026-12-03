@@ -10,4 +10,4 @@
 - 使用合适的 Isaac Lab 环境执行测试。真实多卡验收需要服务器，不把 CPU 通信测试宣称为 GPU 验收。
 - 原仓库作为参考不修改；不得自动提交、推送或发布。
 
-- 发布范围：scripts/ 发布技能与 AE 训练、各技能回放、play_planner.py，以及 AE 动作采集、PCA、latent/重建分析、闭环评估与结果汇总代码；multi_terrain_nav/ 和 test_planner.py 纳入版本管理。outputs/ 仅跟踪 sota_model/。其余运行数据和日志仅保留本地。
+- 发布范围：scripts/ 发布技能与 AE 训练、各技能回放、play_planner.py，以及 AE 训练数据采集 collect_skill_actions.py；AE 分析、绘图、独立评估和汇总脚本仅保留本地；multi_terrain_nav/ 和 test_planner.py 纳入版本管理。outputs/ 仅跟踪 sota_model/。其余运行数据和日志仅保留本地。
