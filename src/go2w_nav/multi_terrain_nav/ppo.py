@@ -294,7 +294,7 @@ class PlannerPPO:
         self.env.reset(self.env.ids)  # Simulator trajectories are intentionally restarted.
         self.versions.fill_(-1)
 
-    def train(self, iterations, save_interval=50):
+    def train(self, iterations, save_interval=100):
         def synchronize():
             if str(self.env.device).startswith('cuda'):
                 torch.cuda.synchronize(self.env.device)
@@ -331,6 +331,7 @@ class PlannerPPO:
                     f.write(json.dumps(dict(iteration=self.iteration, **ep)) + '\n')
             if self.cfg.rank == 0:
                 print(json.dumps(metrics), flush=True)
-            if self.iteration == 1 or self.iteration % save_interval == 0:
+            if self.iteration % save_interval == 0:
+                self.save(self.output / 'last.pt')
                 self.save(self.output / f'checkpoint_{self.iteration:06d}.pt')
         self.save(self.output / 'last.pt')

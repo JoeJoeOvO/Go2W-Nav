@@ -17,7 +17,8 @@ class UniformVelocityCommandYawFrame(UniformVelocityCommand):
         if not self.robot.is_initialized:
             return
         base_pos_w = self.robot.data.root_pos_w.clone()
-        base_pos_w[:, 2] += 0.2
+        # Keep both velocity arrows clearly above the chassis and nearby terrain.
+        base_pos_w[:, 2] += 0.45
         vel_des_arrow_scale, vel_des_arrow_quat = self._resolve_xy_velocity_to_arrow(self.command[:, :2])
         vel_arrow_scale, vel_arrow_quat = self._resolve_xy_velocity_to_arrow(self.robot.data.root_lin_vel_b[:, :2])
         self.goal_vel_visualizer.visualize(base_pos_w, vel_des_arrow_quat, vel_des_arrow_scale)

@@ -125,7 +125,7 @@ class Go2WHighPlatformEnvCfg(Go2WRoughEnvCfg):
 
 @configclass
 class Go2WHighPlatformPlayEnvCfg(Go2WHighPlatformEnvCfg):
-    """Deterministic six-platform evaluation course."""
+    """Deterministic multi-platform evaluation course."""
 
     def __post_init__(self):
         super().__post_init__()

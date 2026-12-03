@@ -15,7 +15,7 @@ def main():
     p.add_argument('--config', type=Path, help='JSON PlannerConfig overrides')
     p.add_argument('--resume', type=Path)
     p.add_argument('--iterations', type=int, default=1000)
-    p.add_argument('--save-interval', type=int, default=50)
+    p.add_argument('--save-interval', type=int, default=100)
     p.add_argument('--num-envs', type=int, help='Environments per rank')
     p.add_argument('--total-envs', type=int, help='Exact total over all ranks; mutually exclusive with --num-envs')
     p.add_argument('--distributed', action='store_true')
@@ -113,7 +113,7 @@ def main():
             mode='evaluation' if args.evaluate else 'training',
             initial_origins=env.terrain.env_origins.cpu().tolist(), initial_goals=env.goal.cpu().tolist(),
             limitations=['oracle pose for mapping and goal transform', 'approximate Mid360 scan',
-                          'AE collected before Unitree dynamics migration; no retained skill guarantee'])
+                          'Frozen action AE does not by itself guarantee closed-loop skill retention'])
         (args.output / 'manifest.json').write_text(json.dumps(manifest, indent=2))
         if args.evaluate:
             runner.policy.load_state_dict(saved['policy'])

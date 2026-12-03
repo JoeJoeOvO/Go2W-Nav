@@ -43,14 +43,12 @@ def high_platform_terrain(
 def high_platform_sequence_terrain(
     difficulty: float, cfg: MeshHighPlatformSequenceTerrainCfg
 ) -> tuple[list[trimesh.Trimesh], np.ndarray]:
-    """Generate the deterministic ascending platform sequence used for play."""
+    """Generate a deterministic platform sequence used for playback."""
     del difficulty
     if cfg.ground_thickness <= 0.0:
         raise ValueError("ground_thickness must be positive")
     if not cfg.platform_heights or any((height <= 0.0 for height in cfg.platform_heights)):
         raise ValueError("platform_heights must contain positive values")
-    if any((next_height <= height for height, next_height in zip(cfg.platform_heights, cfg.platform_heights[1:]))):
-        raise ValueError("platform_heights must be strictly ascending")
     size_x, size_y = cfg.size
     platform_stride = cfg.platform_length + cfg.platform_gap
     final_end_x = cfg.platform_start_x + (len(cfg.platform_heights) - 1) * platform_stride + cfg.platform_length

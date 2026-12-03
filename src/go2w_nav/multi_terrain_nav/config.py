@@ -24,7 +24,7 @@ class PlannerConfig:
     smoothness_weight: float = 0.002
     load_weight: float = 0.01
     collision_weight: float = 0.2
-    horizon: int = 128
+    horizon: int = 24
     epochs: int = 4
     batch_size: int = 128
     learning_rate: float = 3e-4
