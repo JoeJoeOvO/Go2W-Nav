@@ -32,12 +32,12 @@ def test_unitree_actuator_torque_speed_curve_and_friction():
 
     cfg = UnitreeActuatorCfg(
         joint_names_expr=[".*_calf_joint"],
-        effort_limit_sim=23.5,
+        effort_limit_sim=35.0,
         velocity_limit_sim=20.0,
         X1=11.0,
         X2=20.0,
-        Y1=21.0,
-        Y2=23.5,
+        Y1=31.5,
+        Y2=35.0,
         stiffness=40.0,
         damping=1.0,
         armature=0.01,
@@ -55,13 +55,13 @@ def test_unitree_actuator_torque_speed_curve_and_friction():
         device="cpu",
         stiffness=40.0,
         damping=1.0,
-        effort_limit=23.5,
+        effort_limit=35.0,
         velocity_limit=20.0,
     )
     # Four regimes:
-    # 0: motoring below X1 (vel=+5, cmd pos=+10 -> large +effort) -> clipped to Y1=21.0, minus friction
-    # 1: braking below X1 (vel=-5, cmd pos=+10 -> large +effort) -> clipped to Y2=23.5, minus friction
-    # 2: motoring midway between X1=11 and X2=20 (vel=+15.5) -> clipped to 0.5*Y1=10.5, minus friction
+    # 0: motoring below X1 (vel=+5, cmd pos=+10 -> large +effort) -> clipped to Y1=31.5, minus friction
+    # 1: braking below X1 (vel=-5, cmd pos=+10 -> large +effort) -> clipped to Y2=35.0, minus friction
+    # 2: motoring midway between X1=11 and X2=20 (vel=+15.5) -> clipped to 0.5*Y1=15.75, minus friction
     # 3: motoring at/beyond X2=20 (vel=+20.0) -> clipped to 0.0, minus friction
     joint_pos = torch.zeros((4, 1))
     joint_vel = torch.tensor([[5.0], [-5.0], [15.5], [20.0]])
@@ -76,7 +76,7 @@ def test_unitree_actuator_torque_speed_curve_and_friction():
     assert out.joint_efforts is not None
 
     friction = 0.3 * torch.tanh(joint_vel / 0.01) + 0.03 * joint_vel
-    expected = torch.tensor([[21.0], [23.5], [10.5], [0.0]]) - friction
+    expected = torch.tensor([[31.5], [35.0], [15.75], [0.0]]) - friction
     torch.testing.assert_close(out.joint_efforts, expected, atol=1e-5, rtol=1e-5)
 
 
@@ -114,15 +114,23 @@ def test_align_actuators_delay_synchronizes_all_groups():
     assert act_c.positions_delay_buffer.time_lags[3].item() == 2
 
 
-def test_robot_cfg_uses_unified_23p5_unitree_actuators():
+def test_robot_cfg_uses_unified_real_unitree_actuators_and_friction():
     _, UnitreeActuatorCfg = _import_isaaclab_actuators()
+    from go2w_nav.common.skill_components.envs.base_velocity import (
+        LocomotionEventCfg as CommonEventCfg,
+        LocomotionSceneCfg as CommonSceneCfg,
+    )
     from go2w_nav.common.skill_components.robot import GO2W_CFG as COMMON_CFG
+    from go2w_nav.terrain_free_loco.skills.climb.envs.base_velocity import (
+        LocomotionEventCfg as ClimbEventCfg,
+        LocomotionSceneCfg as ClimbSceneCfg,
+    )
     from go2w_nav.terrain_free_loco.skills.jump.robot import GO2W_CFG as JUMP_CFG
 
     assert JUMP_CFG is COMMON_CFG
     expected_groups = {
         "legs_hip_thigh": (23.5, 30.0, 15.0, 30.0, 21.0, 23.5, 40.0, 1.0, 0.2, 0.02),
-        "legs_calf": (23.5, 20.0, 11.0, 20.0, 21.0, 23.5, 40.0, 1.0, 0.3, 0.03),
+        "legs_calf": (35.0, 20.0, 11.0, 20.0, 31.5, 35.0, 40.0, 1.0, 0.3, 0.03),
         "wheels": (23.5, 30.0, 15.0, 30.0, 18.0, 23.5, 0.0, 0.5, 0.1, 0.01),
     }
     assert set(COMMON_CFG.actuators.keys()) == set(expected_groups.keys())
@@ -137,3 +145,11 @@ def test_robot_cfg_uses_unified_23p5_unitree_actuators():
         assert act.armature == 0.01
         assert act.Fs == fs and act.Fd == fd and act.Va == 0.01
         assert act.min_delay == 1 and act.max_delay == 4
+
+    for scene_cls, event_cls in ((CommonSceneCfg, CommonEventCfg), (ClimbSceneCfg, ClimbEventCfg)):
+        pm = scene_cls().terrain.physics_material
+        assert pm.friction_combine_mode == "multiply"
+        assert pm.static_friction == 1.0 and pm.dynamic_friction == 1.0
+        ev = event_cls().physics_material.params
+        assert ev["static_friction_range"] == (0.5, 1.25)
+        assert ev["dynamic_friction_range"] == (0.5, 1.25)

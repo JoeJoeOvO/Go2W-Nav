@@ -74,7 +74,7 @@ python scripts/train.py \
 
 最终模型：`outputs/jump/run01/model_005000.pt`。GoalGrid 所需参考轨迹已包含在源码资源中，它们不是已训练策略权重。
 
-当前三技能开启自碰撞，统一使用 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；小腿力矩上限统一为 `23.5 Nm`、`Y1=21.0/Y2=23.5`、速度上限 `20 rad/s`；训练和回放均启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`），接触静/动摩擦系数为 1.0。各技能奖励、观测和求解器迭代次数仍分别配置。Jump 参考轨迹的生成约束与当前执行器限制存在差异，不能据此保证所有参考动作都可执行；当前 `outputs/sota_model/` 已更新为 Unitree 配置训练的三技能模型及其匹配的 AE。
+当前三技能开启自碰撞，统一使用真机 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；髋/大腿与轮毂 `23.5 Nm / 30 rad/s`，小腿按 1.5× 连杆为 `35.0 Nm / 20 rad/s`、`Y1=31.5/Y2=35.0`；训练和回放均启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`），地形基础摩擦 `1.0` 配合三技能统一的接触静/动摩擦随机化 `[0.50, 1.25]`（Play 回放关闭摩擦随机化）。各技能奖励、观测和求解器迭代次数仍分别配置。注意：仓库内既有 `outputs/sota_model/` 仍为旧 23.5 Nm + 固定摩擦 1.0 权重，更新小腿力矩与摩擦后需重训三技能与匹配 AE。
 
 ### 2.4 单服务器多卡
 

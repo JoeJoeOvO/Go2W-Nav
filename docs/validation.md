@@ -76,3 +76,8 @@
 - 多卡 checkpoint 恢复至 iteration3 / 3984 transitions 验证通过。容量短测及恢复日志均无 [Error]。
 - 修正 CUDA 可见卡重编号与 Vulkan physical GPU 的映射；旧失败/警告日志全部保留。
 - 正式任务根目录：服务器 `/home/xjj/Go2W-Nav/outputs/planner_server/20261203_8096env_1000iter`。独立 source 快照，只同步 AE 权重，未调用三个 skill。正式预算 8096 envs / 1000 iter / horizon128，参数与启动脚本保存在本地 `outputs/planner/server_launch_20261203/`。
+
+## 2026-12-03 对齐真机小腿执行器与统一随机摩擦（用户指定）
+
+- 执行器（`src/go2w_nav/common/skill_components/robot.py`）：`legs_calf` 按 Go2W 真机 1.5× 连杆参数恢复为 `effort_limit_sim=35.0`、`Y1=31.5`、`Y2=35.0`（其余 `velocity_limit_sim=20.0`, `X1=11.0`, `X2=20.0`, `Fs=0.3`, `Fd=0.03`, `armature=0.01`, `min_delay=1..4` 及 `legs_hip_thigh`/`wheels` 不变），与 Jump 参考轨迹库 `[23.5, 23.5, 35.0]` 对齐。
+- 接触摩擦：公共与 Climb 两份 `base_velocity.py` 的 `LocomotionEventCfg.physics_material` 均改为 `static_friction_range=(0.5, 1.25)`、`dynamic_friction_range=(0.5, 1.25)`，配合 `terrain.physics_material` 静/动摩擦 `1.0`（`multiply` 合成），使三技能及 Planner 统一覆盖等效接触摩擦 `[0.50, 1.25]`；Gait / Climb / Jump 三个 Play 配置恢复 `self.events.physics_material = None`（电机 `1..4` 延迟及增益/关节摩擦随机化继承不变）。
