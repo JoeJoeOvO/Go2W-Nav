@@ -74,6 +74,10 @@ try:
     env_cfg.sim.device = agent_cfg.device = args.device
     if args.num_envs is not None:
         env_cfg.scene.num_envs = args.num_envs
+    if getattr(args, "headless", False) and hasattr(env_cfg, "commands"):
+        for command in vars(env_cfg.commands).values():
+            if hasattr(command, "debug_vis"):
+                command.debug_vis = False
     env = RslRlVecEnvWrapper(gym.make(args.task, cfg=env_cfg), clip_actions=agent_cfg.clip_actions)
     runner = SkillRunner(env, agent_cfg.to_dict(), args.output, args.task)
     if args.checkpoint:

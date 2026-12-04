@@ -240,7 +240,10 @@ class ParkourJumpCommand(CommandTerm):
             landing = torch.stack(
                 (c * remaining[:, 0] + s * remaining[:, 1], -s * remaining[:, 0] + c * remaining[:, 1]), -1
             )
-        has_goal = ~(self.locomotion_only | self.rolling_exit)
+        if mode == "fixed" and getattr(self.cfg, "hide_goal_before_active", False):
+            has_goal = self.active
+        else:
+            has_goal = ~(self.locomotion_only | self.rolling_exit)
         return torch.cat(
             (
                 (self.forward_speed * yaw.cos())[:, None],
@@ -621,6 +624,7 @@ class ParkourJumpCommandCfg(CommandTermCfg):
     approach_timeout: float = 3.0
     rolling_exit_duration: float = 0.0
     landing_command_mode: str = "remaining"
+    hide_goal_before_active: bool = False
     speed_endpoint_probability: float = 0.0
     approach_velocity_std: float = 0.5
     approach_speed_error_floor: float = 0.0
@@ -829,6 +833,21 @@ def parkour_reward(env, kind):
         if floor > 0:
             error = error / term.forward_speed.abs().clamp_min(floor)
         return term.locomotion_active * error.square()
+    if kind == "inactive_default_joint_pos":
+        err = (robot.data.joint_pos[:, term.leg_ids] - robot.data.default_joint_pos[:, term.leg_ids]).square().mean(-1)
+        return term.locomotion_active * torch.exp(-err / math.radians(15) ** 2)
+    if kind == "inactive_default_thigh_calf":
+        error = (robot.data.joint_pos[:, term.leg_ids] - robot.data.default_joint_pos[:, term.leg_ids]).abs()
+        return term.locomotion_active * (error[:, 1::3].sum(-1) + error[:, 2::3].sum(-1))
+    if kind == "inactive_leg_symmetry":
+        q = robot.data.joint_pos[:, term.leg_ids]
+        asym = (
+            (q[:, 1] - q[:, 4]).abs()
+            + (q[:, 7] - q[:, 10]).abs()
+            + (q[:, 2] - q[:, 5]).abs()
+            + (q[:, 8] - q[:, 11]).abs()
+        )
+        return term.locomotion_active * asym
     if kind == "approach_joint_position":
         initial = term.bank.states["joint_position"][term.motion_ids, 0]
         err = (robot.data.joint_pos[:, term.leg_ids] - initial).square().mean(-1)

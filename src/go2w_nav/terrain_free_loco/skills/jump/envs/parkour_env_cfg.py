@@ -61,8 +61,9 @@ class Go2WParkourCommandsCfg(LocomotionCommandsCfg):
         forward_speed_range=(0.2, 1.5),
         locomotion_slots=3,
         approach_timeout=6.0,
-        rolling_exit_duration=1.0,
+        rolling_exit_duration=2.0,
         landing_command_mode="fixed",
+        hide_goal_before_active=True,
         speed_endpoint_probability=0.3,
         approach_velocity_std=0.25,
         approach_speed_error_floor=0.5,
@@ -98,7 +99,7 @@ class Go2WParkourEventsCfg(LocomotionEventCfg):
         params={
             "reset_weights": (5 / 7, 1 / 7, 0.5 / 7, 0.25 / 7, 0.25 / 7),
             "locomotion_slots": 3,
-            "ground_reference_pose": True,
+            "ground_reference_pose": False,
         },
     )
     reset_robot_joints = None
@@ -114,10 +115,11 @@ class Go2WParkourRewardsCfg(Go2WRewardsCfg):
     track_ang_vel_z = reward("approach_yaw", 1.0)
     base_height = reward("inactive_height", -30.0)
     lin_vel_z = reward("inactive_vz", -1.0)
-    hip_default = reward("inactive_hip", -0.5)
-    orientation = reward("inactive_orientation", -2.0)
-    ang_vel_xy = reward("inactive_angular_velocity", -0.2)
-    thigh_calf_default = reward("inactive_thigh_calf", -0.25)
+    hip_default = reward("inactive_hip", -3.0)
+    orientation = reward("inactive_orientation", -5.0)
+    ang_vel_xy = reward("inactive_angular_velocity", -0.5)
+    thigh_calf_default = reward("inactive_default_thigh_calf", -1.0)
+    leg_symmetry = reward("inactive_leg_symmetry", -1.0)
     stand_still = None
     penalize_lin_vel_xy = None
     reference_joint_position = reward("joint_position", 80.0)
@@ -147,13 +149,13 @@ class Go2WParkourRewardsCfg(Go2WRewardsCfg):
             "contact_force_threshold": 1.0,
         },
     )
-    action_rate = RewTerm(func=action_rate_l2, weight=-0.01)
+    action_rate = RewTerm(func=action_rate_l2, weight=-0.05)
     dof_pos_limits = RewTerm(
         func=joint_pos_limits,
         weight=-1.0,
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*_hip_joint", ".*_thigh_joint", ".*_calf_joint"])},
     )
-    approach_joint_position = reward("approach_joint_position", 10.0)
+    approach_joint_position = reward("inactive_default_joint_pos", 10.0)
     landing_lead_error = reward("landing_lead_error", -60.0)
     recovery_position_error = reward("recovery_position_error", -80.0)
     landing_position_error = reward("landing_position_error", -5000.0)
@@ -191,7 +193,7 @@ class Go2WParkourFixedTargetTunedEnvCfg(Go2WFlatEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        self.episode_length_s = 10.0
+        self.episode_length_s = 12.0
         self.scene.terrain.reference_bank_path = self.reference_bank_path
         self.scene.terrain.locomotion_slots = self.commands.parkour.locomotion_slots
         props = self.scene.robot.spawn.articulation_props

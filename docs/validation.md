@@ -81,3 +81,8 @@
 
 - 执行器（`src/go2w_nav/common/skill_components/robot.py`）：`legs_calf` 按 Go2W 真机 1.5× 连杆参数恢复为 `effort_limit_sim=35.0`、`Y1=31.5`、`Y2=35.0`（其余 `velocity_limit_sim=20.0`, `X1=11.0`, `X2=20.0`, `Fs=0.3`, `Fd=0.03`, `armature=0.01`, `min_delay=1..4` 及 `legs_hip_thigh`/`wheels` 不变），与 Jump 参考轨迹库 `[23.5, 23.5, 35.0]` 对齐。
 - 接触摩擦：公共与 Climb 两份 `base_velocity.py` 的 `LocomotionEventCfg.physics_material` 均改为 `static_friction_range=(0.5, 1.25)`、`dynamic_friction_range=(0.5, 1.25)`，配合 `terrain.physics_material` 静/动摩擦 `1.0`（`multiply` 合成），使三技能及 Planner 统一覆盖等效接触摩擦 `[0.50, 1.25]`；Gait / Climb / Jump 三个 Play 配置恢复 `self.events.physics_material = None`（电机 `1..4` 延迟及增益/关节摩擦随机化继承不变）。
+
+## 2026-12-04 修复 Jump 非跳跃期姿态与无头训练 debug_vis
+
+- `scripts/train.py`：`--headless` 时自动关闭所有 command 的 `debug_vis`，避免无头训练访问远程 S3 `arrow_x.usd` 超时。
+- `Go2W-Nav-Jump-v0`（`parkour_jump.py`、`parkour_env_cfg.py`）：开启 `hide_goal_before_active=True`（Actor 在 `active=0` 助跑期隐藏 `[h, dx, dy]`，Critic 保持特权剩余量），地面助跑起点改为标准站姿 `ground_reference_pose=False`，非跳跃期关节约束全部锚定 `default_joint_pos`（`inactive_default_joint_pos` / `inactive_default_thigh_calf`），新增 `inactive_leg_symmetry (-1.0)` 并强化 `inactive_hip (-3.0)`、`inactive_orientation (-5.0)`、`inactive_angular_velocity (-0.5)`、`action_rate (-0.05)`，延长落地收尾 `rolling_exit_duration=2.0 s`（`episode_length_s=12.0`）。

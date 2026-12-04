@@ -153,3 +153,20 @@ def test_robot_cfg_uses_unified_real_unitree_actuators_and_friction():
         ev = event_cls().physics_material.params
         assert ev["static_friction_range"] == (0.5, 1.25)
         assert ev["dynamic_friction_range"] == (0.5, 1.25)
+
+
+def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
+    _import_isaaclab_actuators()
+    from go2w_nav.terrain_free_loco.tasks import configs
+
+    cfg, _ = configs("Go2W-Nav-Jump-v0", play=False)
+    assert cfg.commands.parkour.hide_goal_before_active is True
+    assert cfg.commands.parkour.rolling_exit_duration == 2.0
+    assert cfg.events.reset_base.params["ground_reference_pose"] is False
+    assert cfg.rewards.hip_default.weight == -3.0
+    assert cfg.rewards.thigh_calf_default.params["kind"] == "inactive_default_thigh_calf"
+    assert cfg.rewards.thigh_calf_default.weight == -1.0
+    assert cfg.rewards.leg_symmetry.params["kind"] == "inactive_leg_symmetry"
+    assert cfg.rewards.leg_symmetry.weight == -1.0
+    assert cfg.rewards.approach_joint_position.params["kind"] == "inactive_default_joint_pos"
+    assert cfg.episode_length_s == 12.0
