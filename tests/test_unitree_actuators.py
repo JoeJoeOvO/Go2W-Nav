@@ -162,6 +162,9 @@ def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
     cfg, _ = configs("Go2W-Nav-Jump-v0", play=False)
     assert cfg.commands.parkour.hide_goal_before_active is True
     assert cfg.commands.parkour.rolling_exit_duration == 2.0
+    assert cfg.commands.parkour.latch_stable_success is True
+    assert cfg.commands.parkour.early_rolling_exit_on_stable is True
+    assert cfg.commands.parkour.early_rolling_exit_delay_after_landing == 0.30
     assert cfg.events.reset_base.params["ground_reference_pose"] is False
     assert cfg.rewards.hip_default.weight == -3.0
     assert cfg.rewards.thigh_calf_default.params["kind"] == "inactive_default_thigh_calf"
@@ -169,4 +172,7 @@ def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
     assert cfg.rewards.leg_symmetry.params["kind"] == "inactive_leg_symmetry"
     assert cfg.rewards.leg_symmetry.weight == -1.0
     assert cfg.rewards.approach_joint_position.params["kind"] == "inactive_default_joint_pos"
+    assert cfg.rewards.landing_vertical_velocity.weight == -6.0
+    assert cfg.rewards.post_landing_leg_symmetry.weight == -2.0
+    assert cfg.rewards.post_landing_default_pose.weight == -1.5
     assert cfg.episode_length_s == 12.0
