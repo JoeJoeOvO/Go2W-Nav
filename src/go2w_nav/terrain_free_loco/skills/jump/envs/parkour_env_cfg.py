@@ -64,10 +64,6 @@ class Go2WParkourCommandsCfg(LocomotionCommandsCfg):
         rolling_exit_duration=2.0,
         landing_command_mode="fixed",
         hide_goal_before_active=True,
-        latch_stable_success=True,
-        latched_stable_duration=0.25,
-        early_rolling_exit_on_stable=True,
-        early_rolling_exit_delay_after_landing=0.30,
         speed_endpoint_probability=0.3,
         approach_velocity_std=0.25,
         approach_speed_error_floor=0.5,
@@ -137,9 +133,7 @@ class Go2WParkourRewardsCfg(Go2WRewardsCfg):
     ascent_height_tanh = reward("height_tanh", 20.0)
     reference_contacts = reward("contacts", 5.0)
     all_wheels_airborne = reward("airborne", 10.0)
-    landing_vertical_velocity = reward("landing_vz", -6.0)
-    post_landing_leg_symmetry = reward("post_landing_leg_symmetry", -2.0)
-    post_landing_default_pose = reward("post_landing_default_pose", -1.5)
+    landing_vertical_velocity = reward("landing_vz", -2.0)
     jump_wheel_velocity = RewTerm(
         func=jump_wheel_velocity_l2,
         weight=-0.002,

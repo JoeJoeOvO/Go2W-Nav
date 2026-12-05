@@ -182,7 +182,6 @@ class ParkourJumpCommand(CommandTerm):
         self.contact_state = torch.zeros(self.num_envs, 4, device=self.device, dtype=torch.bool)
         self.air_time = self.reference_time.clone()
         self.stable_time = self.reference_time.clone()
-        self.stable_achieved = self.active.clone()
         self.ground_success = self.active.clone()
         self.task_success = self.active.clone()
         self.upward_takeoff = self.active.clone()
@@ -356,7 +355,6 @@ class ParkourJumpCommand(CommandTerm):
         self.contact_state[ids] = False
         self.air_time[ids] = 0
         self.stable_time[ids] = 0
-        self.stable_achieved[ids] = False
         self._sample = None
         self._last_step = int(self._env.common_step_counter)
         result["ground_success_rate"] = successes / max(attempts, 1)
@@ -464,7 +462,6 @@ class ParkourJumpCommand(CommandTerm):
             & (self.reference_time > self.bank.times[self.motion_ids, 2])
         )
         foot_local = self.robot.data.body_pos_w[:, self.foot_body_ids] - self._env.scene.env_origins[:, None]
-        on_ramp = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
         for index, entry in enumerate(self.bank.entries):
             if entry["replay"]["motion_mode"] == "tilted_ramp":
                 target = entry["replay"]["target"]
@@ -476,11 +473,11 @@ class ParkourJumpCommand(CommandTerm):
                     & (foot_local[..., 0] < x0 + target["platform_length"] - 0.09)
                     & ((foot_local[..., 1] - y0).abs() < target["platform_width"] / 2 - 0.07)
                 ).all(-1)
-                on_ramp &= (self.motion_ids != index) | inside
-        stable &= on_ramp
+                stable &= (self.motion_ids != index) | inside
         self.stable_time = torch.where(stable, self.stable_time + self._env.step_dt, 0)
-        latched_dur = getattr(self.cfg, "latched_stable_duration", 0.25)
-        self.stable_achieved |= self.stable_time >= latched_dur - self._env.step_dt * 0.001
+        complete = advance & (self.reference_time >= self.bank.sequence_duration - self._env.step_dt * 0.001)
+        self.reference_time[complete] = self.bank.sequence_duration
+        self.finished |= complete
         required_height = (self.target_descriptor[:, 0] - 0.05).clamp_min(0.04)
         full_jump = (
             self.air_seen
@@ -495,30 +492,7 @@ class ParkourJumpCommand(CommandTerm):
             (self.reset_mode == 4) | self.touchdown_seen & (self.touchdown_error <= 0.2),
         )
         nonfoot_collision = self.sensor.data.net_forces_w[:, self.nonfoot_ids].norm(dim=-1).amax(-1) > 1.0
-        upright = self.robot.data.projected_gravity_b[:, 2] < -math.cos(0.5)
-        complete = advance & (self.reference_time >= self.bank.sequence_duration - self._env.step_dt * 0.001)
-        if getattr(self.cfg, "early_rolling_exit_on_stable", False):
-            min_exit_delay = getattr(self.cfg, "early_rolling_exit_delay_after_landing", 0.30)
-            early_complete = (
-                advance
-                & self.rolling_motion
-                & eligible
-                & self.stable_achieved
-                & upright
-                & ~nonfoot_collision
-                & (
-                    self.reference_time
-                    >= self.bank.times[self.motion_ids, 2] + min_exit_delay - self._env.step_dt * 0.001
-                )
-            )
-            complete = complete | early_complete
-        self.reference_time[complete] = self.bank.sequence_duration
-        self.finished |= complete
-        if getattr(self.cfg, "latch_stable_success", False):
-            stable_ok = (self.stable_time >= 0.1) | (self.stable_achieved & upright & (error < 0.25) & on_ramp)
-        else:
-            stable_ok = self.stable_time >= 0.1
-        self.task_success |= complete & eligible & stable_ok & ~nonfoot_collision
+        self.task_success |= complete & eligible & (self.stable_time >= 0.1) & ~nonfoot_collision
         self.ground_success |= self.task_success & self.ground_attempt & self.completion_ready
         self.active[complete] = False
         self.metrics["reference_position_error"][:] = error * self.started
@@ -651,10 +625,6 @@ class ParkourJumpCommandCfg(CommandTermCfg):
     rolling_exit_duration: float = 0.0
     landing_command_mode: str = "remaining"
     hide_goal_before_active: bool = False
-    latch_stable_success: bool = False
-    latched_stable_duration: float = 0.25
-    early_rolling_exit_on_stable: bool = False
-    early_rolling_exit_delay_after_landing: float = 0.30
     speed_endpoint_probability: float = 0.0
     approach_velocity_std: float = 0.5
     approach_speed_error_floor: float = 0.0
@@ -901,21 +871,4 @@ def parkour_reward(env, kind):
     if kind == "landing_vz":
         landed = active & (term.reference_time > term.bank.times[term.motion_ids, 1]) & term.contact_state.any(-1)
         return landed * (robot.data.root_lin_vel_w[:, 2].abs() - 0.2).clamp_min(0).square()
-    if kind == "post_landing_leg_symmetry":
-        landed = active & term.touchdown_seen & term.rolling_motion
-        q = robot.data.joint_pos[:, term.leg_ids]
-        asym = (
-            (q[:, 1] - q[:, 4]).abs()
-            + (q[:, 7] - q[:, 10]).abs()
-            + (q[:, 2] - q[:, 5]).abs()
-            + (q[:, 8] - q[:, 11]).abs()
-        )
-        return landed * asym
-    if kind == "post_landing_default_pose":
-        landed = active & term.touchdown_seen & term.rolling_motion
-        err = (robot.data.joint_pos[:, term.leg_ids] - robot.data.default_joint_pos[:, term.leg_ids]).abs()
-        hip = err[:, 0::3].sum(-1)
-        tc = err[:, 1::3].sum(-1) + err[:, 2::3].sum(-1)
-        ori = robot.data.projected_gravity_b[:, :2].square().sum(-1)
-        return landed * (hip + 0.5 * tc + 2.0 * ori)
     raise ValueError(f"Unknown parkour reward: {kind}")
