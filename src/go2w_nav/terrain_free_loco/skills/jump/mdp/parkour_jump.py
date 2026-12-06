@@ -9,6 +9,7 @@ from isaaclab.markers import VisualizationMarkers
 from isaaclab.markers import VisualizationMarkersCfg
 from isaaclab.utils import configclass
 from go2w_nav.terrain_free_loco.skills.jump.mdp.parkour_reference import ParkourReferenceBank
+from go2w_nav.terrain_free_loco.skills.jump.mdp.parkour_reference import adaptive_flat_weights
 from go2w_nav.terrain_free_loco.skills.jump.mdp.parkour_reference import sample_reset_phases
 
 
@@ -21,6 +22,25 @@ def bank_for(env):
     return env._parkour_bank
 
 
+def _yaw_quat(yaw: torch.Tensor) -> torch.Tensor:
+    half = 0.5 * yaw
+    return torch.stack((torch.cos(half), torch.zeros_like(half), torch.zeros_like(half), torch.sin(half)), dim=-1)
+
+
+def _validate_range(cfg, name: str, positive_low: bool = False):
+    value = getattr(cfg, name, None)
+    if value is None:
+        return None
+    if len(value) != 2:
+        raise ValueError(f"Expected 2-element range for {name}")
+    low, high = float(value[0]), float(value[1])
+    if not (math.isfinite(low) and math.isfinite(high) and low <= high):
+        raise ValueError(f"Invalid {name}")
+    if positive_low and low <= 0:
+        raise ValueError(f"Invalid {name}")
+    return (low, high)
+
+
 def reset_parkour_state(
     env,
     env_ids,
@@ -30,8 +50,11 @@ def reset_parkour_state(
     locomotion_slots=0,
     ground_reference_pose=False,
     resample_flat_motion=False,
-    approach_start_x_range=(-0.9, -0.7),
+    approach_start_x_range=None,
     approach_start_y_range=(-0.02, 0.02),
+    locomotion_spawn_at_origin=False,
+    locomotion_yaw_range=(0.0, 0.0),
+    approach_yaw_range=(0.0, 0.0),
 ):
     """Reference phases stay on their own collision scene; normal starts stay grounded."""
     bank, robot = (bank_for(env), env.scene["robot"])
@@ -42,11 +65,14 @@ def reset_parkour_state(
         or not 0 <= phase_range[0] <= phase_range[1] <= bank.duration
     ):
         raise ValueError("Invalid reference reset mixture or phase interval")
-    motion, locomotion = bank.layout(ids, locomotion_slots)
+    obstacle_repeat = getattr(getattr(env.scene.terrain, "cfg", None), "obstacle_repeat", 1)
+    motion, locomotion = bank.layout(ids, locomotion_slots, obstacle_repeat)
     if resample_flat_motion:
         motion = bank.resample_flat_motions(motion, locomotion)
     if not hasattr(env, "_parkour_motion_ids"):
-        env._parkour_motion_ids = bank.layout(torch.arange(env.num_envs, device=env.device), locomotion_slots)[0]
+        env._parkour_motion_ids = bank.layout(
+            torch.arange(env.num_envs, device=env.device), locomotion_slots, obstacle_repeat
+        )[0]
     env._parkour_motion_ids[ids] = motion
     if reference_probability is None:
         modes, times = sample_reset_phases(bank, motion, reset_weights)
@@ -63,11 +89,17 @@ def reset_parkour_state(
     sample = bank.sample(motion, times)
     pose = robot.data.default_root_state[ids, :7].clone()
     pose[:, :3] += env.scene.env_origins[ids]
-    pose[:, 0] += torch.empty(len(ids), device=env.device).uniform_(*approach_start_x_range)
+    x_range = (
+        ((-0.9, -0.7) if ground_reference_pose else (-1.2, -0.8))
+        if approach_start_x_range is None
+        else approach_start_x_range
+    )
+    pose[:, 0] += torch.empty(len(ids), device=env.device).uniform_(*x_range)
     pose[:, 1] += torch.empty(len(ids), device=env.device).uniform_(*approach_start_y_range)
     velocity = torch.zeros(len(ids), 6, device=env.device)
     q = robot.data.default_joint_pos[ids].clone()
-    q *= torch.empty_like(q).uniform_(0.95, 1.05)
+    q_scale = (0.95, 1.05) if ground_reference_pose else (0.92, 1.08)
+    q *= torch.empty_like(q).uniform_(*q_scale)
     qd = torch.zeros_like(q)
     leg_ids = robot.find_joints(bank.leg_names, preserve_order=True)[0]
     wheel_ids = robot.find_joints(bank.wheel_names, preserve_order=True)[0]
@@ -76,7 +108,17 @@ def reset_parkour_state(
         pose[:, 2] = env.scene.env_origins[ids, 2] + initial["position"][:, 2]
         pose[:, 3:7] = initial["quaternion"]
         q[:, leg_ids] = initial["joint_position"]
-    pose[locomotion, 0] = env.scene.env_origins[ids[locomotion], 0] - 6.0
+    if locomotion_spawn_at_origin:
+        pose[locomotion, :2] = env.scene.env_origins[ids[locomotion], :2]
+    else:
+        pose[locomotion, 0] = env.scene.env_origins[ids[locomotion], 0] - 6.0
+    if locomotion_yaw_range != (0.0, 0.0) and locomotion.any():
+        yaw_loco = torch.empty(int(locomotion.sum()), device=env.device).uniform_(*locomotion_yaw_range)
+        pose[locomotion, 3:7] = _yaw_quat(yaw_loco)
+    approach_mask = ~locomotion & ~is_reference
+    if approach_yaw_range != (0.0, 0.0) and approach_mask.any():
+        yaw_app = torch.empty(int(approach_mask.sum()), device=env.device).uniform_(*approach_yaw_range)
+        pose[approach_mask, 3:7] = _yaw_quat(yaw_app)
     chosen = is_reference.nonzero(as_tuple=False).flatten()
     pose[chosen, :3] = env.scene.env_origins[ids[chosen]] + sample["position"][chosen]
     pose[chosen, 3:7] = sample["quaternion"][chosen]
@@ -117,22 +159,68 @@ class ParkourJumpCommand(CommandTerm):
             ("approach_speed_error_floor", 0.0, False),
             ("reference_xy_feedback_gain", 0.0, False),
             ("reference_xy_feedback_limit", 0.75, True),
+            ("locomotion_boundary_xy", 13.0, True),
+            ("approach_heading_stiffness", 2.0, False),
+            ("approach_wz_limit", 1.0, True),
+            ("trigger_speed_tolerance", 0.25, True),
+            ("trigger_height_tolerance", 0.05, True),
+            ("trigger_vz_limit", 0.20, True),
+            ("trigger_y_tolerance", 0.12, True),
+            ("latched_stable_duration", 0.25, True),
+            ("early_rolling_exit_delay_after_landing", 0.30, False),
         ):
             value = getattr(cfg, name, default)
             if not math.isfinite(value) or (value <= 0 if positive else value < 0):
                 raise ValueError(f"Invalid {name}")
+        for name, default in (("locomotion_standing_prob", 0.20), ("rolling_exit_stop_prob", 0.0)):
+            value = getattr(cfg, name, default)
+            if not math.isfinite(value) or not 0 <= value <= 1:
+                raise ValueError(f"{name} must be within [0, 1]")
+        _validate_range(cfg, "locomotion_vx_range")
+        _validate_range(cfg, "locomotion_vy_range")
+        _validate_range(cfg, "locomotion_wz_range")
+        _validate_range(cfg, "locomotion_resample_time_range", positive_low=True)
         self.bank = bank_for(env)
         self.robot = env.scene["robot"]
         self.sensor = env.scene["contact_forces"]
         self.leg_ids = self.robot.find_joints(self.bank.leg_names, preserve_order=True)[0]
         self.wheel_ids = self.robot.find_joints(self.bank.wheel_names, preserve_order=True)[0]
+        self.all_joint_ids = list(self.leg_ids) + list(self.wheel_ids)
+        all_names = list(self.bank.leg_names) + list(self.bank.wheel_names)
+        self.soft_vel_limits = torch.tensor(
+            [17.0 if "calf" in name else 25.5 for name in all_names],
+            device=self.device,
+            dtype=torch.float32,
+        )
+        self.soft_torque_limits = torch.tensor(
+            [29.75 if "calf" in name else 20.0 for name in all_names],
+            device=self.device,
+            dtype=torch.float32,
+        )
         foot_names = [name.replace("_joint", "") for name in self.bank.wheel_names]
         self.foot_ids = self.sensor.find_bodies(foot_names, preserve_order=True)[0]
         self.foot_body_ids = self.robot.find_bodies(foot_names, preserve_order=True)[0]
         self.nonfoot_ids = [i for i, name in enumerate(self.sensor.body_names) if name not in foot_names]
+        obstacle_repeat = getattr(getattr(env.scene.terrain, "cfg", None), "obstacle_repeat", 1)
         self.motion_ids, self.locomotion_only = self.bank.layout(
-            torch.arange(self.num_envs, device=self.device), getattr(cfg, "locomotion_slots", 0)
+            torch.arange(self.num_envs, device=self.device), getattr(cfg, "locomotion_slots", 0), obstacle_repeat
         )
+        # Per-motion ground-jump success (EMA). Drives adaptive flat-motion sampling and logging.
+        self.adaptive_sampling = bool(getattr(cfg, "adaptive_flat_sampling", False))
+        self.motion_success_ema = torch.full((len(self.bank.names),), 0.5, device=self.device)
+        self._base_flat_weights = self.bank.flat_sampling_weights.clone()
+        dx = self.bank.descriptors[:, 1]
+        flat = self.bank.is_flat
+        self._group_masks = {
+            "success_dx40": flat & (dx < 0.5),
+            "success_dx60": flat & (dx >= 0.5) & (dx < 0.7),
+            "success_dx80": flat & (dx >= 0.7),
+        }
+        for label, name in (("success_gap40", "gap_40cm"), ("success_gap60", "gap_60cm")):
+            if name in self.bank.names:
+                mask = torch.zeros_like(flat)
+                mask[self.bank.names.index(name)] = True
+                self._group_masks[label] = mask
         continuous_ranges = (
             getattr(cfg, "continuous_target_height_range", None),
             getattr(cfg, "continuous_target_x_range", None),
@@ -169,6 +257,10 @@ class ParkourJumpCommand(CommandTerm):
         self.completed_evaluations = []
         self._evaluation_initialized = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.forward_speed = torch.ones(self.num_envs, device=self.device)
+        self.vel_command_b = torch.zeros(self.num_envs, 3, device=self.device)
+        self.is_standing_env = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.cmd_time_left = torch.full((self.num_envs,), 1.0e9, device=self.device)
+        self._rolling_exit_resampled = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.reference_time = torch.zeros(self.num_envs, device=self.device)
         self.exit_time = self.reference_time.clone()
         self.rolling_motion = torch.tensor(
@@ -182,6 +274,7 @@ class ParkourJumpCommand(CommandTerm):
         self.contact_state = torch.zeros(self.num_envs, 4, device=self.device, dtype=torch.bool)
         self.air_time = self.reference_time.clone()
         self.stable_time = self.reference_time.clone()
+        self.stable_achieved = self.active.clone()
         self.ground_success = self.active.clone()
         self.task_success = self.active.clone()
         self.upward_takeoff = self.active.clone()
@@ -244,11 +337,20 @@ class ParkourJumpCommand(CommandTerm):
             has_goal = self.active
         else:
             has_goal = ~(self.locomotion_only | self.rolling_exit)
+        if getattr(self.cfg, "body_velocity_mode", False):
+            vel_cmd = self.vel_command_b
+        else:
+            vel_cmd = torch.cat(
+                (
+                    (self.forward_speed * yaw.cos())[:, None],
+                    (-self.forward_speed * yaw.sin())[:, None],
+                    torch.zeros_like(yaw[:, None]),
+                ),
+                -1,
+            )
         return torch.cat(
             (
-                (self.forward_speed * yaw.cos())[:, None],
-                (-self.forward_speed * yaw.sin())[:, None],
-                torch.zeros_like(yaw[:, None]),
+                vel_cmd,
                 self.active.float()[:, None],
                 self.target_descriptor[:, :1] * has_goal[:, None],
                 landing * has_goal[:, None],
@@ -321,6 +423,8 @@ class ParkourJumpCommand(CommandTerm):
         successes = self.ground_success[ids].sum().item()
         ground_peak = self.flight_peak_height[ids][self.ground_attempt[ids]]
         ground_peak_mean = ground_peak.mean().item() if len(ground_peak) else 0.0
+        # Must run before motion IDs are overwritten: these flags still describe the ending episode.
+        self._update_motion_success(ids)
         result = super().reset(ids)
         if hasattr(self._env, "_parkour_motion_ids"):
             selected = self._env._parkour_motion_ids[ids]
@@ -347,6 +451,7 @@ class ParkourJumpCommand(CommandTerm):
         self.touchdown_position[ids] = float("nan")
         self.trigger_speed[ids] = float("nan")
         self.trigger_front_leg_x[ids] = float("nan")
+        self._rolling_exit_resampled[ids] = False
         self.reset_mode[ids] = self._env._parkour_reset_mode[ids]
         self.launch_height[ids] = self.bank.states["position"][self.motion_ids[ids], 0, 2]
         local_z = self.robot.data.root_pos_w[ids, 2] - self._env.scene.env_origins[ids, 2]
@@ -355,13 +460,42 @@ class ParkourJumpCommand(CommandTerm):
         self.contact_state[ids] = False
         self.air_time[ids] = 0
         self.stable_time[ids] = 0
+        self.stable_achieved[ids] = False
         self._sample = None
         self._last_step = int(self._env.common_step_counter)
         result["ground_success_rate"] = successes / max(attempts, 1)
         result["ground_peak_height"] = ground_peak_mean
         result["ground_attempt_count"] = attempts
         result["ground_success_count"] = successes
+        for label, mask in self._group_masks.items():
+            result[label] = self.motion_success_ema[mask].mean().item()
+        if self.adaptive_sampling:
+            result["adaptive_weight_max"] = self.bank.flat_sampling_weights.max().item()
         return result
+
+    def _update_motion_success(self, ids):
+        attempted = self.ground_attempt[ids]
+        if not attempted.any():
+            return
+        motions = self.motion_ids[ids][attempted]
+        success = self.ground_success[ids][attempted].float()
+        count = torch.bincount(motions, minlength=len(self.bank.names)).float()
+        wins = torch.bincount(motions, weights=success, minlength=len(self.bank.names))
+        seen = count > 0
+        ema = float(getattr(self.cfg, "adaptive_sampling_ema", 0.01))
+        alpha = 1.0 - (1.0 - ema) ** count[seen]
+        self.motion_success_ema[seen] += alpha * (wins[seen] / count[seen] - self.motion_success_ema[seen])
+        if self.adaptive_sampling:
+            # The reset event samples the next flat teacher from this shared bank tensor.
+            self.bank.flat_sampling_weights.copy_(
+                adaptive_flat_weights(
+                    self._base_flat_weights,
+                    self.motion_success_ema,
+                    self.bank.is_flat,
+                    mix=float(getattr(self.cfg, "adaptive_sampling_mix", 0.5)),
+                    floor=float(getattr(self.cfg, "adaptive_sampling_floor", 0.05)),
+                )
+            )
 
     def _ids(self, ids):
         all_ids = torch.arange(self.num_envs, device=self.device)
@@ -399,12 +533,18 @@ class ParkourJumpCommand(CommandTerm):
                 & ~self.locomotion_only
                 & (local[:, 0] >= 0)
                 & (local[:, 0] <= 0.12)
-                & (local[:, 1].abs() <= 0.12)
+                & (local[:, 1].abs() <= getattr(self.cfg, "trigger_y_tolerance", 0.12))
                 & self.contact_state.all(-1)
-                & ((self.robot.data.root_lin_vel_b[:, 0] - self.forward_speed).abs() <= 0.25)
+                & (
+                    (self.robot.data.root_lin_vel_b[:, 0] - self.forward_speed).abs()
+                    <= getattr(self.cfg, "trigger_speed_tolerance", 0.25)
+                )
                 & (self.robot.data.root_lin_vel_b[:, 0] > 0.1)
-                & ((local[:, 2] - self.bank.states["position"][self.motion_ids, 0, 2]).abs() <= 0.05)
-                & (self.robot.data.root_lin_vel_w[:, 2].abs() < 0.2)
+                & (
+                    (local[:, 2] - self.bank.states["position"][self.motion_ids, 0, 2]).abs()
+                    <= getattr(self.cfg, "trigger_height_tolerance", 0.05)
+                )
+                & (self.robot.data.root_lin_vel_w[:, 2].abs() < getattr(self.cfg, "trigger_vz_limit", 0.2))
                 & (self.robot.data.projected_gravity_b[:, 2] < -math.cos(0.5))
             )
         self.active[ready] = True
@@ -416,6 +556,8 @@ class ParkourJumpCommand(CommandTerm):
         self.peak_height[ready] = 0
         self.flight_peak_height[ready] = 0
         self.reference_time[ready] = 0
+        self.stable_time[ready] = 0
+        self.stable_achieved[ready] = False
         airborne = advance & ~self.contact_state.any(-1)
         self.air_time = torch.where(airborne, self.air_time + self._env.step_dt, 0)
         self.peak_height = torch.where(
@@ -462,6 +604,7 @@ class ParkourJumpCommand(CommandTerm):
             & (self.reference_time > self.bank.times[self.motion_ids, 2])
         )
         foot_local = self.robot.data.body_pos_w[:, self.foot_body_ids] - self._env.scene.env_origins[:, None]
+        on_ramp = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
         for index, entry in enumerate(self.bank.entries):
             if entry["replay"]["motion_mode"] == "tilted_ramp":
                 target = entry["replay"]["target"]
@@ -473,11 +616,11 @@ class ParkourJumpCommand(CommandTerm):
                     & (foot_local[..., 0] < x0 + target["platform_length"] - 0.09)
                     & ((foot_local[..., 1] - y0).abs() < target["platform_width"] / 2 - 0.07)
                 ).all(-1)
-                stable &= (self.motion_ids != index) | inside
+                on_ramp &= (self.motion_ids != index) | inside
+        stable &= on_ramp
         self.stable_time = torch.where(stable, self.stable_time + self._env.step_dt, 0)
-        complete = advance & (self.reference_time >= self.bank.sequence_duration - self._env.step_dt * 0.001)
-        self.reference_time[complete] = self.bank.sequence_duration
-        self.finished |= complete
+        latched_dur = getattr(self.cfg, "latched_stable_duration", 0.25)
+        self.stable_achieved |= self.stable_time >= latched_dur - self._env.step_dt * 1e-3
         required_height = (self.target_descriptor[:, 0] - 0.05).clamp_min(0.04)
         full_jump = (
             self.air_seen
@@ -492,9 +635,34 @@ class ParkourJumpCommand(CommandTerm):
             (self.reset_mode == 4) | self.touchdown_seen & (self.touchdown_error <= 0.2),
         )
         nonfoot_collision = self.sensor.data.net_forces_w[:, self.nonfoot_ids].norm(dim=-1).amax(-1) > 1.0
-        self.task_success |= complete & eligible & (self.stable_time >= 0.1) & ~nonfoot_collision
+        upright = self.robot.data.projected_gravity_b[:, 2] < -math.cos(0.5)
+        complete = advance & (self.reference_time >= self.bank.sequence_duration - self._env.step_dt * 0.001)
+        if getattr(self.cfg, "early_rolling_exit_on_stable", False):
+            min_exit_delay = getattr(self.cfg, "early_rolling_exit_delay_after_landing", 0.30)
+            early_complete = (
+                advance
+                & self.rolling_motion
+                & eligible
+                & self.stable_achieved
+                & upright
+                & ~nonfoot_collision
+                & (
+                    self.reference_time
+                    >= self.bank.times[self.motion_ids, 2] + min_exit_delay - self._env.step_dt * 1e-3
+                )
+            )
+            complete = complete | early_complete
+        self.reference_time[complete] = self.bank.sequence_duration
+        self.finished |= complete
+        if getattr(self.cfg, "latch_stable_success", False):
+            stable_ok = (self.stable_time >= 0.10) | (self.stable_achieved & upright & (error < 0.25) & on_ramp)
+        else:
+            stable_ok = self.stable_time >= 0.10
+        self.task_success |= complete & eligible & stable_ok & ~nonfoot_collision
         self.ground_success |= self.task_success & self.ground_attempt & self.completion_ready
         self.active[complete] = False
+        if getattr(self.cfg, "body_velocity_mode", False):
+            self._update_body_velocity_commands()
         self.metrics["reference_position_error"][:] = error * self.started
         self.metrics["ground_attempt"][:] = self.ground_attempt.float()
         self.metrics["ground_takeoff"][:] = (self.ground_attempt & self.air_seen).float()
@@ -505,15 +673,79 @@ class ParkourJumpCommand(CommandTerm):
         self.metrics["motion_id"][:] = self.motion_ids.float()
         self.metrics["locomotion_only"][:] = self.locomotion_only.float()
         self.metrics["commanded_speed"][:] = self.forward_speed
-        self.metrics["rolling_speed_error"][:] = (
-            self.robot.data.root_lin_vel_w[:, 0] - self.forward_speed
-        ).abs() * ~self.started
+        speed_error = (
+            self.robot.data.root_lin_vel_b[:, 0] - self.vel_command_b[:, 0]
+            if getattr(self.cfg, "body_velocity_mode", False)
+            else self.robot.data.root_lin_vel_w[:, 0] - self.forward_speed
+        )
+        self.metrics["rolling_speed_error"][:] = speed_error.abs() * ~self.started
 
     def _update_metrics(self):
         self.update_state()
 
     def _update_command(self):
         self.update_state()
+
+    def _update_body_velocity_commands(self):
+        loco_ids = self.locomotion_only.nonzero(as_tuple=False).flatten()
+        if len(loco_ids):
+            self.cmd_time_left[loco_ids] -= self._env.step_dt
+            expired = loco_ids[self.cmd_time_left[loco_ids] <= 0.0]
+            if len(expired):
+                self._resample_locomotion_command(expired)
+        approach_mask = (~self.locomotion_only) & (~self.started)
+        if approach_mask.any():
+            a_ids = approach_mask.nonzero(as_tuple=False).flatten()
+            w, x, y, z = self.robot.data.root_quat_w[a_ids].unbind(-1)
+            yaw = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y.square() + z.square()))
+            heading_err = torch.atan2(-torch.sin(yaw), torch.cos(yaw))
+            stiff = getattr(self.cfg, "approach_heading_stiffness", 2.0)
+            wz_lim = getattr(self.cfg, "approach_wz_limit", 1.0)
+            self.vel_command_b[a_ids, 0] = self.forward_speed[a_ids]
+            self.vel_command_b[a_ids, 1] = 0.0
+            self.vel_command_b[a_ids, 2] = (stiff * heading_err).clamp(-wz_lim, wz_lim)
+            self.is_standing_env[a_ids] = False
+        if self.active.any():
+            act_ids = self.active.nonzero(as_tuple=False).flatten()
+            self.vel_command_b[act_ids, 0] = self.forward_speed[act_ids]
+            self.vel_command_b[act_ids, 1:] = 0.0
+            self.is_standing_env[act_ids] = False
+        entered_exit = self.rolling_exit & ~self._rolling_exit_resampled
+        if entered_exit.any():
+            exit_ids = entered_exit.nonzero(as_tuple=False).flatten()
+            self._resample_exit_command(exit_ids)
+            self._rolling_exit_resampled[exit_ids] = True
+
+    def _resample_locomotion_command(self, ids: torch.Tensor):
+        if not len(ids):
+            return
+        vx_lo, vx_hi = getattr(self.cfg, "locomotion_vx_range", (-1.0, 1.5))
+        vy_lo, vy_hi = getattr(self.cfg, "locomotion_vy_range", (-0.3, 0.3))
+        wz_lo, wz_hi = getattr(self.cfg, "locomotion_wz_range", (-1.5, 1.5))
+        standing_prob = getattr(self.cfg, "locomotion_standing_prob", 0.20)
+        t_lo, t_hi = getattr(self.cfg, "locomotion_resample_time_range", (2.0, 4.0))
+        self.vel_command_b[ids, 0] = torch.empty(len(ids), device=self.device).uniform_(vx_lo, vx_hi)
+        self.vel_command_b[ids, 1] = torch.empty(len(ids), device=self.device).uniform_(vy_lo, vy_hi)
+        self.vel_command_b[ids, 2] = torch.empty(len(ids), device=self.device).uniform_(wz_lo, wz_hi)
+        standing = torch.rand(len(ids), device=self.device) < standing_prob
+        self.is_standing_env[ids] = standing
+        if standing.any():
+            self.vel_command_b[ids[standing]] = 0.0
+        self.cmd_time_left[ids] = torch.empty(len(ids), device=self.device).uniform_(t_lo, t_hi)
+        self.forward_speed[ids] = self.vel_command_b[ids, 0]
+
+    def _resample_exit_command(self, ids: torch.Tensor):
+        if not len(ids):
+            return
+        stop_prob = getattr(self.cfg, "rolling_exit_stop_prob", 0.0)
+        self.vel_command_b[ids, 0] = torch.empty(len(ids), device=self.device).uniform_(0.0, 1.2)
+        self.vel_command_b[ids, 1] = 0.0
+        self.vel_command_b[ids, 2] = torch.empty(len(ids), device=self.device).uniform_(-0.5, 0.5)
+        stop = torch.rand(len(ids), device=self.device) < stop_prob
+        self.is_standing_env[ids] = stop
+        if stop.any():
+            self.vel_command_b[ids[stop]] = 0.0
+        self.forward_speed[ids] = self.vel_command_b[ids, 0]
 
     def _resample_command(self, env_ids):
         low, high = getattr(self.cfg, "forward_speed_range", (1.0, 1.0))
@@ -525,6 +757,9 @@ class ParkourJumpCommand(CommandTerm):
             scheduled = self.command_schedule[schedule_ids]
             self.continuous_target[ids] = scheduled[:, :3]
             self.forward_speed[ids] = scheduled[:, 3]
+            self.vel_command_b[ids, 0] = scheduled[:, 3]
+            self.vel_command_b[ids, 1:] = 0.0
+            self.is_standing_env[ids] = False
             self.command_schedule_index[ids] += 1
             return
         if self.continuous_target_enabled:
@@ -536,16 +771,36 @@ class ParkourJumpCommand(CommandTerm):
                 )
             ):
                 self.continuous_target[ids, column] = torch.empty(len(ids), device=self.device).uniform_(*bounds)
-        if low == high:
-            self.forward_speed[ids] = low
+        if not getattr(self.cfg, "body_velocity_mode", False):
+            if low == high:
+                self.forward_speed[ids] = low
+                return
+            speeds = torch.empty(len(ids), device=self.device).uniform_(low, high)
+            probability = getattr(self.cfg, "speed_endpoint_probability", 0.0)
+            if probability > 0:
+                choose_endpoint = torch.rand(len(ids), device=self.device) < probability
+                endpoints = torch.where(torch.rand(len(ids), device=self.device) < 0.5, low, high)
+                speeds = torch.where(choose_endpoint, endpoints, speeds)
+            self.forward_speed[ids] = speeds
             return
-        speeds = torch.empty(len(ids), device=self.device).uniform_(low, high)
-        probability = getattr(self.cfg, "speed_endpoint_probability", 0.0)
-        if probability > 0:
-            choose_endpoint = torch.rand(len(ids), device=self.device) < probability
-            endpoints = torch.where(torch.rand(len(ids), device=self.device) < 0.5, low, high)
-            speeds = torch.where(choose_endpoint, endpoints, speeds)
-        self.forward_speed[ids] = speeds
+        loco_mask = self.locomotion_only[ids]
+        loco_ids = ids[loco_mask]
+        jump_ids = ids[~loco_mask]
+        self._resample_locomotion_command(loco_ids)
+        if len(jump_ids):
+            if low == high:
+                speeds = torch.full((len(jump_ids),), low, device=self.device)
+            else:
+                speeds = torch.empty(len(jump_ids), device=self.device).uniform_(low, high)
+                probability = getattr(self.cfg, "speed_endpoint_probability", 0.0)
+                if probability > 0:
+                    choose_endpoint = torch.rand(len(jump_ids), device=self.device) < probability
+                    endpoints = torch.where(torch.rand(len(jump_ids), device=self.device) < 0.5, low, high)
+                    speeds = torch.where(choose_endpoint, endpoints, speeds)
+            self.forward_speed[jump_ids] = speeds
+            self.vel_command_b[jump_ids, 0] = speeds
+            self.vel_command_b[jump_ids, 1:] = 0.0
+            self.is_standing_env[jump_ids] = False
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         if debug_vis:
@@ -624,12 +879,34 @@ class ParkourJumpCommandCfg(CommandTermCfg):
     approach_timeout: float = 3.0
     rolling_exit_duration: float = 0.0
     landing_command_mode: str = "remaining"
+    body_velocity_mode: bool = False
     hide_goal_before_active: bool = False
     speed_endpoint_probability: float = 0.0
     approach_velocity_std: float = 0.5
     approach_speed_error_floor: float = 0.0
     reference_xy_feedback_gain: float = 0.0
     reference_xy_feedback_limit: float = 0.75
+    locomotion_vx_range: tuple[float, float] = (-1.0, 1.5)
+    locomotion_vy_range: tuple[float, float] = (-0.3, 0.3)
+    locomotion_wz_range: tuple[float, float] = (-1.5, 1.5)
+    locomotion_standing_prob: float = 0.20
+    locomotion_resample_time_range: tuple[float, float] = (2.0, 4.0)
+    locomotion_boundary_xy: float = 13.0
+    approach_heading_stiffness: float = 2.0
+    approach_wz_limit: float = 1.0
+    rolling_exit_stop_prob: float = 0.0
+    trigger_speed_tolerance: float = 0.25
+    trigger_height_tolerance: float = 0.05
+    trigger_vz_limit: float = 0.20
+    trigger_y_tolerance: float = 0.12
+    latch_stable_success: bool = False
+    latched_stable_duration: float = 0.25
+    early_rolling_exit_on_stable: bool = False
+    early_rolling_exit_delay_after_landing: float = 0.30
+    adaptive_flat_sampling: bool = False
+    adaptive_sampling_mix: float = 0.5
+    adaptive_sampling_ema: float = 0.01
+    adaptive_sampling_floor: float = 0.05
     continuous_target_height_range: tuple[float, float] | None = None
     continuous_target_x_range: tuple[float, float] | None = None
     continuous_target_y_range: tuple[float, float] | None = None
@@ -754,6 +1031,11 @@ def parkour_failed(env):
     local = term.robot.data.root_pos_w - env.scene.env_origins
     approach = ~term.started & ~term.locomotion_only
     late_approach = approach & (env.episode_length_buf * env.step_dt > getattr(term.cfg, "approach_timeout", 3.0))
+    if getattr(term.cfg, "body_velocity_mode", False):
+        bound = getattr(term.cfg, "locomotion_boundary_xy", 13.0)
+        locomotion_oob = term.locomotion_only & ((local[:, 0].abs() > bound) | (local[:, 1].abs() > bound))
+        jump_oob = ~term.locomotion_only & (local[:, 1].abs() > 2.0)
+        return (local[:, 2] < -0.2) | jump_oob | (approach & (local[:, 0] > 0.12)) | late_approach | locomotion_oob
     return (
         (local[:, 2] < -0.2)
         | (local[:, 1].abs() > 2.0)
@@ -819,20 +1101,42 @@ def parkour_reward(env, kind):
     if kind == "airborne":
         return active * term.upward_takeoff * ~ref["contacts"].bool().any(-1) * ~term.contact_state.any(-1)
     if kind == "approach_velocity":
+        std = getattr(term.cfg, "approach_velocity_std", 0.5)
+        if getattr(term.cfg, "body_velocity_mode", False):
+            err = (robot.data.root_lin_vel_b[:, :2] - term.vel_command_b[:, :2]).square().sum(-1)
+            return term.locomotion_active * torch.exp(-err / std**2)
         goal = torch.zeros_like(robot.data.root_lin_vel_w)
         goal[:, 0] = term.forward_speed
-        std = getattr(term.cfg, "approach_velocity_std", 0.5)
         return term.locomotion_active * torch.exp(
             -(robot.data.root_lin_vel_w[:, :2] - goal[:, :2]).square().sum(-1) / std**2
         )
     if kind == "approach_yaw":
+        if getattr(term.cfg, "body_velocity_mode", False):
+            err = (robot.data.root_ang_vel_b[:, 2] - term.vel_command_b[:, 2]).square()
+            return term.locomotion_active * torch.exp(-err / 0.25)
         return term.locomotion_active * torch.exp(-robot.data.root_ang_vel_w[:, 2].square() / 0.25)
     if kind == "approach_speed_error":
-        error = robot.data.root_lin_vel_w[:, 0] - term.forward_speed
         floor = getattr(term.cfg, "approach_speed_error_floor", 0.0)
+        if getattr(term.cfg, "body_velocity_mode", False):
+            err_sq = (robot.data.root_lin_vel_b[:, :2] - term.vel_command_b[:, :2]).square().sum(-1)
+            if floor > 0:
+                err_sq = err_sq / term.vel_command_b[:, :2].norm(dim=-1).clamp_min(floor).square()
+            return term.locomotion_active * err_sq
+        error = robot.data.root_lin_vel_w[:, 0] - term.forward_speed
         if floor > 0:
             error = error / term.forward_speed.abs().clamp_min(floor)
         return term.locomotion_active * error.square()
+    if kind == "locomotion_ang_vel_error":
+        return term.locomotion_active * (robot.data.root_ang_vel_b[:, 2] - term.vel_command_b[:, 2]).square()
+    if kind == "locomotion_stand_still":
+        standing = (
+            term.locomotion_active
+            & (term.vel_command_b[:, :2].norm(dim=-1) < 0.06)
+            & (term.vel_command_b[:, 2].abs() < 0.06)
+        )
+        leg_dev = (robot.data.joint_pos[:, term.leg_ids] - robot.data.default_joint_pos[:, term.leg_ids]).abs().sum(-1)
+        wheel_spin = robot.data.joint_vel[:, term.wheel_ids].square().sum(-1)
+        return standing * (leg_dev + 0.25 * wheel_spin)
     if kind == "inactive_default_joint_pos":
         err = (robot.data.joint_pos[:, term.leg_ids] - robot.data.default_joint_pos[:, term.leg_ids]).square().mean(-1)
         return term.locomotion_active * torch.exp(-err / math.radians(15) ** 2)
@@ -848,6 +1152,28 @@ def parkour_reward(env, kind):
             + (q[:, 8] - q[:, 11]).abs()
         )
         return term.locomotion_active * asym
+    if kind == "active_straight_leg_symmetry":
+        straight = active & (term.target_descriptor[:, 2].abs() < 0.02)
+        q = robot.data.joint_pos[:, term.leg_ids]
+        asym = (
+            (q[:, 0] + q[:, 3]).abs()
+            + (q[:, 6] + q[:, 9]).abs()
+            + (q[:, 1] - q[:, 4]).abs()
+            + (q[:, 7] - q[:, 10]).abs()
+            + (q[:, 2] - q[:, 5]).abs()
+            + (q[:, 8] - q[:, 11]).abs()
+        )
+        return straight * asym
+    if kind == "inactive_wheel_airborne":
+        straight_loco = term.locomotion_active & (term.vel_command_b[:, 2].abs() < 0.30)
+        return straight_loco * (~term.contact_state).float().sum(-1)
+    if kind == "inactive_leg_vel":
+        straight_loco = term.locomotion_active & (term.vel_command_b[:, 2].abs() < 0.30)
+        return straight_loco * robot.data.joint_vel[:, term.leg_ids].square().sum(-1)
+    if kind == "inactive_leg_action_rate":
+        straight_loco = term.locomotion_active & (term.vel_command_b[:, 2].abs() < 0.30)
+        diff = env.action_manager.action[:, :12] - env.action_manager.prev_action[:, :12]
+        return straight_loco * diff.square().sum(-1)
     if kind == "approach_joint_position":
         initial = term.bank.states["joint_position"][term.motion_ids, 0]
         err = (robot.data.joint_pos[:, term.leg_ids] - initial).square().mean(-1)
@@ -871,4 +1197,13 @@ def parkour_reward(env, kind):
     if kind == "landing_vz":
         landed = active & (term.reference_time > term.bank.times[term.motion_ids, 1]) & term.contact_state.any(-1)
         return landed * (robot.data.root_lin_vel_w[:, 2].abs() - 0.2).clamp_min(0).square()
+    if kind == "contact_impact":
+        forces = term.sensor.data.net_forces_w[:, term.foot_ids].norm(dim=-1)
+        return (forces - 120.0).clamp_min(0.0).sum(-1)
+    if kind == "soft_vel_margin":
+        vel = robot.data.joint_vel[:, term.all_joint_ids].abs()
+        return (vel - term.soft_vel_limits).clamp_min(0.0).square().sum(-1)
+    if kind == "soft_torque_margin":
+        torque = robot.data.applied_torque[:, term.all_joint_ids].abs()
+        return (torque - term.soft_torque_limits).clamp_min(0.0).square().sum(-1)
     raise ValueError(f"Unknown parkour reward: {kind}")

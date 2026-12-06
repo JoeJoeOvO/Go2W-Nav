@@ -67,12 +67,12 @@ python scripts/train.py \
 ```bash
 python scripts/train.py \
   --task Go2W-Nav-Jump-v0 \
-  --num-envs 4096 --updates 5000 --seed 42 \
+  --num-envs 4096 --updates 6000 --seed 42 \
   --device cuda:0 --headless \
   --output outputs/jump/run01
 ```
 
-最终模型：`outputs/jump/run01/model_005000.pt`。GoalGrid 所需参考轨迹已包含在源码资源中，它们不是已训练策略权重。
+最终模型：`outputs/jump/run01/model_006000.pt`。GoalGrid 所需参考轨迹已包含在源码资源中，它们不是已训练策略权重。
 
 当前三技能开启自碰撞，统一使用真机 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；髋/大腿与轮毂 `23.5 Nm / 30 rad/s`，小腿按 1.5× 连杆为 `35.0 Nm / 20 rad/s`、`Y1=31.5/Y2=35.0`；训练和回放均启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`），地形基础摩擦 `1.0` 配合三技能统一的接触静/动摩擦随机化 `[0.50, 1.25]`（Play 回放关闭摩擦随机化）。各技能奖励、观测和求解器迭代次数仍分别配置。注意：仓库内既有 `outputs/sota_model/` 仍为旧 23.5 Nm + 固定摩擦 1.0 权重，更新小腿力矩与摩擦后需重训三技能与匹配 AE。
 
@@ -120,7 +120,7 @@ python scripts/play_climb.py \
   --device cuda:0 --cycles 1
 
 python scripts/play_jump.py \
-  --checkpoint outputs/jump/run01/model_005000.pt \
+  --checkpoint outputs/jump/run01/model_006000.pt \
   --device cuda:0 --cycles 1
 ```
 
@@ -170,7 +170,7 @@ try:
     checkpoints = {
         "gait": "outputs/gait/run01/model_005000.pt",
         "climb": "outputs/climb/run01/model_005000.pt",
-        "jump": "outputs/jump/run01/model_005000.pt",
+        "jump": "outputs/jump/run01/model_006000.pt",
     }
     for skill, checkpoint in checkpoints.items():
         collect(SimpleNamespace(

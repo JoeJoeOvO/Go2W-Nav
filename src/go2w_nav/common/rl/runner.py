@@ -3,6 +3,7 @@
 from __future__ import annotations
 import copy
 import json
+import math
 import os
 from pathlib import Path
 from datetime import timedelta
@@ -82,6 +83,8 @@ class SkillRunner:
         obs = self.env.get_observations().to(self.device)
         for _ in range(updates):
             totals = torch.zeros(5, device=self.device)
+            log_sums: dict[str, torch.Tensor | float] = {}
+            log_counts: dict[str, int] = {}
             with torch.inference_mode():
                 for _ in range(self.cfg["num_steps_per_env"]):
                     actions = self.alg.act(obs)
@@ -90,6 +93,7 @@ class SkillRunner:
                     assert_finite_tree(obs, "observations")
                     assert_finite_tree(rewards, "rewards")
                     self.alg.process_env_step(obs, rewards, dones, extras)
+                    self._accumulate_log(extras, log_sums, log_counts)
                     self.episode_reward += rewards
                     self.episode_length += 1
                     ended = dones.bool()
@@ -119,14 +123,44 @@ class SkillRunner:
             if totals[4] > 0:
                 record["episode_reward"] = (totals[2] / totals[4]).item()
                 record["episode_length"] = (totals[3] / totals[4]).item()
+            env_log = self._reduce_log(log_sums, log_counts)
             if self.writer:
                 for name, value in record.items():
                     self.writer.add_scalar(name, value, self.updates)
+                for name, value in env_log.items():
+                    self.writer.add_scalar(name, value, self.updates)
                 with (self.output / "metrics.jsonl").open("a") as f:
-                    f.write(json.dumps(record) + "\n")
-                print(json.dumps(record), flush=True)
+                    f.write(json.dumps({**record, **env_log}) + "\n")
+                # Keep stdout compact: core losses plus task metrics, not every reward term.
+                compact = {k: round(v, 4) for k, v in env_log.items() if k.startswith("Metrics/")}
+                print(json.dumps({**record, **compact}), flush=True)
             if self.updates % self.cfg["save_interval"] == 0:
                 self.save()
         self.save()
         if self.writer:
             self.writer.close()
+
+    @staticmethod
+    def _accumulate_log(extras, sums, counts):
+        """Accumulate Isaac Lab reset-time episode logs (rewards, terminations, command metrics)."""
+        log = extras.get("log") if isinstance(extras, dict) else None
+        if not log:
+            return
+        for key, value in log.items():
+            if torch.is_tensor(value):
+                value = value.detach().float().mean()
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                value = float(value)
+            else:
+                continue
+            sums[key] = sums[key] + value if key in sums else value
+            counts[key] = counts.get(key, 0) + 1
+
+    @staticmethod
+    def _reduce_log(sums, counts):
+        out = {}
+        for key, total in sums.items():
+            value = float(total.item() if torch.is_tensor(total) else total) / max(counts[key], 1)
+            if math.isfinite(value):
+                out[key] = value
+        return out

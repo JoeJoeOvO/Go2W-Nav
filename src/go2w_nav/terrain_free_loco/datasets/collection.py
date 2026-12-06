@@ -33,6 +33,9 @@ def collect(args):
     for command in vars(cfg.commands).values():
         if hasattr(command, 'debug_vis'):
             command.debug_vis = False
+    if args.skill == 'jump':
+        # Datasets keep the nominal motion allocation; adaptive replay is a training-only device.
+        cfg.commands.parkour.adaptive_flat_sampling = False
     if args.skill == 'climb':
         # Retain all 36 platform heights, reduce repeated columns only.
         cfg.scene.terrain.terrain_generator.num_cols = 2

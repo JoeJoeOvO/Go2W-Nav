@@ -26,5 +26,8 @@ class Go2WParkourGoalGridMLPPPORunnerCfg(Go2WParkourFixedTargetTunedMLPPPORunner
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        self.max_iterations = 6000
+        self.policy.noise_std_type = "log"
+        self.algorithm.entropy_coef = 0.002
         self.experiment_name = "go2w_nav_parkour_goal_grid_mlp_v0"
         self.resume_experiment_name = self.experiment_name

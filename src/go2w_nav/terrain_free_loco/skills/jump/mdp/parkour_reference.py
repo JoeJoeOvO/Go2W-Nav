@@ -40,6 +40,25 @@ def environment_layout(env_ids, locomotion_slots=0, motion_schedule=None, flat_m
     return (torch.where(locomotion, rolling, jump), locomotion)
 
 
+def adaptive_flat_weights(base_weights, success_ema, is_flat, mix=0.5, floor=0.05):
+    """Blend nominal flat-motion weights with a failure-proportional distribution.
+
+    `mix=0` keeps the nominal allocation; `mix=1` samples purely by (1 - success).
+    The floor keeps mastered motions in the replay so they are not forgotten.
+    """
+    if not 0.0 <= mix <= 1.0 or not 0.0 < floor <= 1.0:
+        raise ValueError("Expected mix in [0, 1] and floor in (0, 1]")
+    flat = is_flat.to(base_weights.dtype)
+    base = base_weights * flat
+    if base.sum() <= 0:
+        raise ValueError("Adaptive sampling requires at least one flat motion")
+    base = base / base.sum()
+    hard = (1.0 - success_ema).clamp(min=floor, max=1.0) * flat
+    hard = hard / hard.sum()
+    weights = (1.0 - mix) * base + mix * hard
+    return weights / weights.sum()
+
+
 def sample_reset_phases(bank, motion_ids, weights=(0.3, 0.4, 0.15, 0.1, 0.05)):
     """Ground approach / phase zero / preload / flight / recovery, by probability.
 
@@ -176,8 +195,28 @@ class ParkourReferenceBank:
         ):
             raise ValueError("Reference joint ordering differs")
 
-    def layout(self, env_ids, locomotion_slots=0):
-        return environment_layout(env_ids, locomotion_slots, self.motion_schedule, self.flat_motion_ids)
+    def layout(self, env_ids, locomotion_slots=0, obstacle_repeat=1):
+        if not isinstance(obstacle_repeat, int) or obstacle_repeat < 1:
+            raise ValueError("obstacle_repeat must be a positive integer")
+        if obstacle_repeat == 1:
+            schedule = self.motion_schedule
+        else:
+            flat_set = set(self.flat_motion_ids)
+            flats = [idx for idx in self.motion_schedule if idx in flat_set]
+            obstacles = [idx for idx in self.motion_schedule if idx not in flat_set] * obstacle_repeat
+            # Deterministic even interleaving so small env counts see both obstacles and flat grid motions.
+            merged = []
+            nf, no = len(flats), len(obstacles)
+            fi = oi = 0
+            while fi < nf or oi < no:
+                if oi < no and (fi >= nf or oi * nf <= fi * no):
+                    merged.append(obstacles[oi])
+                    oi += 1
+                else:
+                    merged.append(flats[fi])
+                    fi += 1
+            schedule = tuple(merged)
+        return environment_layout(env_ids, locomotion_slots, schedule, self.flat_motion_ids)
 
     def resample_flat_motions(self, motion_ids, locomotion):
         """Only exchange teachers on identical flat geometry; obstacle IDs stay fixed."""

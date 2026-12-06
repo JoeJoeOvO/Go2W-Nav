@@ -159,14 +159,52 @@ def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
     _import_isaaclab_actuators()
     from go2w_nav.terrain_free_loco.tasks import configs
 
-    cfg, _ = configs("Go2W-Nav-Jump-v0", play=False)
+    cfg, agent = configs("Go2W-Nav-Jump-v0", play=False)
+    assert cfg.commands.parkour.body_velocity_mode is True
     assert cfg.commands.parkour.hide_goal_before_active is True
     assert cfg.commands.parkour.rolling_exit_duration == 2.0
+    assert cfg.commands.parkour.rolling_exit_stop_prob == 0.35
+    assert cfg.commands.parkour.early_rolling_exit_on_stable is True
+    assert cfg.commands.parkour.locomotion_wz_range == (-0.6, 0.6)
+    assert cfg.commands.parkour.adaptive_flat_sampling is True
+    play_cfg, _ = configs("Go2W-Nav-Jump-v0", play=True)
+    assert play_cfg.commands.parkour.adaptive_flat_sampling is False
+    assert play_cfg.events.physics_material is None
+    assert play_cfg.events.align_actuators_delay is not None
+    assert play_cfg.events.randomize_actuator_gains is not None
+    assert play_cfg.events.randomize_joint_friction is not None
+    for act in play_cfg.scene.robot.actuators.values():
+        assert act.min_delay == 1 and act.max_delay == 4
+    assert cfg.commands.parkour.latch_stable_success is True
+    assert cfg.scene.terrain.locomotion_tile_size == (28.0, 28.0)
+    assert cfg.scene.terrain.obstacle_repeat == 2
     assert cfg.events.reset_base.params["ground_reference_pose"] is False
+    assert cfg.events.reset_base.params["resample_flat_motion"] is True
+    assert cfg.events.randomize_joint_default_pos is not None
+    assert cfg.events.randomize_joint_armature is not None
+    assert cfg.events.randomize_actuator_effort is not None
+    assert cfg.events.wheel_resistance is not None
+    assert cfg.events.push_robot_stochastic is not None
     assert cfg.rewards.hip_default.weight == -3.0
     assert cfg.rewards.thigh_calf_default.params["kind"] == "inactive_default_thigh_calf"
     assert cfg.rewards.thigh_calf_default.weight == -1.0
     assert cfg.rewards.leg_symmetry.params["kind"] == "inactive_leg_symmetry"
     assert cfg.rewards.leg_symmetry.weight == -1.0
     assert cfg.rewards.approach_joint_position.params["kind"] == "inactive_default_joint_pos"
+    assert cfg.rewards.stand_still.params["kind"] == "locomotion_stand_still"
+    assert cfg.rewards.inactive_wheel_airborne.weight == -1.5
+    assert cfg.rewards.inactive_leg_vel.weight == -0.05
+    assert cfg.rewards.inactive_leg_action_rate.weight == -0.2
+    assert cfg.rewards.reference_attitude.weight == -10.0
+    assert cfg.rewards.reference_angular_velocity.weight == -2.5
+    assert cfg.rewards.straight_jump_leg_symmetry.weight == -0.5
+    assert cfg.rewards.soft_vel_margin.weight == -0.5
+    assert cfg.rewards.soft_torque_margin.weight == -0.15
+    assert cfg.rewards.contact_impact.weight == -1.5e-3
+    assert cfg.rewards.action_rate.weight == -0.25
+    assert cfg.rewards.action_smoothness.weight == -0.025
+    assert cfg.rewards.torques.weight == -1.5e-3
     assert cfg.episode_length_s == 12.0
+    assert agent.max_iterations == 6000
+    assert agent.policy.noise_std_type == "log"
+    assert agent.algorithm.entropy_coef == 0.002

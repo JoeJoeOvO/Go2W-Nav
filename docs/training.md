@@ -6,7 +6,7 @@
 
 ```bash
 python scripts/train.py --task Go2W-Nav-Gait-v0 --num-envs 4096 --updates 5000 --output outputs/gait/run01 --headless --device cuda:0
-python scripts/train.py --task Go2W-Nav-Jump-v0 --num-envs 4096 --updates 5000 --output outputs/jump/run01 --headless --device cuda:0
+python scripts/train.py --task Go2W-Nav-Jump-v0 --num-envs 4096 --updates 6000 --output outputs/jump/run01 --headless --device cuda:0
 ```
 
 环境数须按显存调整；4096 是原实验的一个规模，不是本机默认保证可运行的规模。姿态版 gait 尚无源仓库训练完成模型；本项目只验证训练链路。
@@ -61,7 +61,7 @@ python -m pytest -q --basetemp=outputs/test_tmp_new -o cache_dir=outputs/pytest_
 ```bash
 python scripts/play_gait.py --checkpoint outputs/gait/run01/model_005000.pt --device cuda:0
 python scripts/play_climb.py --checkpoint outputs/climb/train01/model_005000.pt --device cuda:0
-python scripts/play_jump.py --checkpoint outputs/jump/run01/model_005000.pt --device cuda:0
+python scripts/play_jump.py --checkpoint outputs/jump/run01/model_006000.pt --device cuda:0
 ```
 
 - gait：默认 58 个案例，每个 6 秒，遍历 rolling/trot/bound、速度、转向、身高、±20° 姿态、频率和抬脚高度；`--combinations` 额外加入组合指令。
