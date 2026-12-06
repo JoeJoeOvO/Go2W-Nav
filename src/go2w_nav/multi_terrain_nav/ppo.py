@@ -41,16 +41,81 @@ def terrain_statistics(episodes, group_by=('terrain',)):
 class PlannerPPO:
     def __init__(self, env, output, ae_checkpoint, ae_sha256):
         self.env, self.cfg, self.output = env, env.config, output
-        self.policy = LatentActorCritic().to(env.device)
+        self.latent_dim = int(ae_checkpoint.get("latent_dim", 16))
+        self.policy = LatentActorCritic(self.latent_dim).to(env.device)
+        if self.cfg.action_mapping == "flow":
+            torch.nn.init.zeros_(self.policy.actor.weight)
+            torch.nn.init.zeros_(self.policy.actor.bias)
+            with torch.no_grad():
+                self.policy.log_std.zero_()
         if multi.active():
             for tensor in self.policy.state_dict().values():
                 torch.distributed.broadcast(tensor, src=0)
         self.optimizer = torch.optim.Adam(self.policy.parameters(), lr=self.cfg.learning_rate)
         self.ae_checkpoint, self.ae_sha256 = ae_checkpoint, ae_sha256
         self.iteration, self.samples = 0, 0
+        self.flow = None
+        self.flow_artifact = None
+        self.flow_sha256 = None
+        self.support = None
+        self.support_artifact = None
         self.visual = torch.zeros(self.cfg.num_envs, 128, device=env.device)
         self.versions = torch.full_like(env.scan_version, -1)
         self.use_bf16 = str(env.device).startswith('cuda') and torch.cuda.is_bf16_supported()
+
+    def configure_flow(self, artifact=None, sha256=None):
+        if self.cfg.action_mapping != 'flow':
+            return
+        import hashlib
+        from pathlib import Path
+        from go2w_nav.terrain_free_loco.latent_flow.model import LatentFlow
+        if artifact is None:
+            path = Path(self.cfg.flow_path)
+            sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+            artifact = torch.load(path, map_location='cpu', weights_only=False)
+        if artifact['config']['ae_sha256'] != self.ae_sha256 or artifact['latent_dim'] != self.latent_dim:
+            raise ValueError('Flow/AE provenance or dimension mismatch')
+        self.flow_artifact, self.flow_sha256 = artifact, sha256
+        self.flow = LatentFlow(artifact['model']['mean'], artifact['model']['std'],
+                              artifact['layers'], artifact['hidden']).to(self.env.device)
+        self.flow.load_state_dict(artifact['model'])
+        self.flow.eval().requires_grad_(False)
+
+    def flow_coordinates(self, raw):
+        raw = raw.float()
+        bound = self.cfg.flow_bound
+        if self.cfg.flow_activation == 'gaussian_weighted':
+            # Clamp only the numerically underflowed tails to avoid inf * 0.
+            x = (raw / self.cfg.flow_gaussian_scale).clamp(-30., 30.)
+            return bound * x * torch.exp(0.5 * (1. - x.square()))
+        return bound * torch.tanh(raw / bound) if bound > 0 else raw
+
+    def map_latent(self, raw):
+        if self.cfg.action_mapping == 'direct':
+            return raw.tanh()
+        if self.flow is None:
+            raise RuntimeError('Flow not configured')
+        z = self.flow.inverse(self.flow_coordinates(raw))
+        if not torch.isfinite(z).all():
+            raise FloatingPointError('Nonfinite inverse Flow output')
+        return z
+
+    def configure_support(self, artifact=None):
+        if self.cfg.latent_support_weight == 0:
+            return
+        from .latent_support import LatentSupport
+        if artifact is None:
+            if not self.cfg.latent_support_path:
+                raise ValueError('SLSR enabled but no calibrated support artifact supplied')
+            artifact = torch.load(self.cfg.latent_support_path, map_location='cpu', weights_only=False)
+        if artifact['ae_sha256'] != self.ae_sha256:
+            raise ValueError('SLSR bank and frozen AE hash mismatch')
+        if artifact["bank"].shape[1] != self.latent_dim:
+            raise ValueError("SLSR and Planner latent dimensions differ")
+        self.support_artifact = artifact
+        from .cluster_support import ClusterSupport
+        support_class = ClusterSupport if artifact.get("method") == "cluster_balls" else LatentSupport
+        self.support = support_class(artifact, self.env.device)
 
     def _encode_visual(self, occ_batch):
         with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=self.use_bf16):
@@ -131,6 +196,7 @@ class PlannerPPO:
         episodes = []
         regularization = {}
 
+        flow_stats = torch.zeros(6, device=dev)
         for t in range(h):
             record_occ()
             occ_uid[t].copy_(cur_uid)
@@ -140,7 +206,13 @@ class PlannerPPO:
             rows['raw'].append(raw)
             rows['logprob'].append(distribution.log_prob(raw).sum(-1))
             rows['value'].append(value)
-            next_obs, reward, terminated, done, info, success = env.step(raw.tanh())
+            latent = self.map_latent(raw)
+            if self.flow is not None:
+                w = self.flow_coordinates(raw)
+                flow_stats += torch.stack((w.square().mean(), (w.abs()>3).float().mean(),
+                    (latent.abs()>=1).any(-1).float().mean(), distribution.scale.mean(),
+                    raw.square().mean(), (w.abs()>2.9).float().mean()))
+            next_obs, reward, terminated, done, info, success = env.step(latent)
             rows['reward'].append(reward)
             rows['terminated'].append(terminated)
             rows['done'].append(done)
@@ -171,6 +243,9 @@ class PlannerPPO:
                 rows['next_value'].append(next_value)
                 value = next_step_value
 
+        self.flow_metrics = dict(zip(('flow_w_second_moment', 'flow_w_abs_gt3_fraction',
+            'flow_z_saturation_fraction', 'flow_policy_std_mean', 'flow_raw_second_moment',
+            'flow_w_abs_gt2p9_fraction'), (flow_stats/h).tolist())) if self.flow is not None else {}
         self.collection_regularization = {k: float(v / h) for k, v in regularization.items()}
         data = {k: torch.stack(v) for k, v in rows.items() if v}
         data['occ_uid'] = occ_uid
@@ -206,6 +281,9 @@ class PlannerPPO:
         advantage_all = data['advantage']
         returns_all = data['returns']
 
+        if cfg.latent_support_weight > 0 and self.support is None:
+            raise RuntimeError("Configure calibrated SLSR before updating")
+        support_metrics = torch.zeros(6, device=dev)
         metrics, stop = [], False
         # Equal number of logical minibatches per rank; unique-frame grouping avoids 5x duplicate CNN compute.
         global_min_u = multi.min_int(num_unique, dev)
@@ -217,6 +295,7 @@ class PlannerPPO:
                 count = multi.summed(torch.tensor(float(mb_transitions), device=dev))
                 self.optimizer.zero_grad(set_to_none=True)
                 sums = torch.zeros(4, device=dev)
+                support_sums = torch.zeros(6, device=dev)
                 for u_ids in u_group.split(cfg.batch_size):
                     u_counts = counts[u_ids]
                     total_m = int(u_counts.sum().item())
@@ -246,6 +325,11 @@ class PlannerPPO:
                     value_loss = (value - returns_all[t_idx]).square().mean()
                     entropy = distribution.entropy().sum(-1).mean()
                     loss = -surrogate.mean() + .5 * value_loss - cfg.entropy_weight * entropy
+                    if self.support is not None:
+                        support_loss, diagnostics = self.support(mean, distribution.scale)
+                        loss = loss + cfg.latent_support_weight * support_loss
+                        support_sums[:5] += diagnostics * total_m
+                        support_sums[5] += total_m
                     if not torch.isfinite(loss):
                         raise FloatingPointError('Nonfinite PPO loss')
                     (loss * (total_m / count)).backward()
@@ -262,6 +346,7 @@ class PlannerPPO:
                 if not torch.isfinite(grad):
                     raise FloatingPointError('Nonfinite PPO gradient')
                 self.optimizer.step()
+                support_metrics += support_sums
                 metrics.append([*summary.tolist(), float(grad)])
             if stop:
                 break
@@ -270,6 +355,12 @@ class PlannerPPO:
         result = dict(zip(('loss', 'value_loss', 'base_normal_entropy', 'approx_kl', 'grad_norm'), values))
         result.update(optimizer_steps=len(metrics), kl_early_stop=stop, final_kl=float(summary[3]),
                       unique_occ_frames=int(num_unique))
+        if self.support is not None:
+            support_metrics = multi.summed(support_metrics)
+            averages = (support_metrics[:5] / support_metrics[5].clamp_min(1)).tolist()
+            result.update(dict(zip(('latent_support_loss', 'latent_ood_mean', 'latent_ood_sample',
+                                    'latent_distance_ratio_mean', 'latent_distance_ratio_sample'), averages)))
+            result['latent_support_weighted_loss'] = averages[0] * cfg.latent_support_weight
         return result
 
     def save(self, path):
@@ -279,7 +370,8 @@ class PlannerPPO:
             terrain_levels=self.env.level.cpu(), curriculum_episodes=self.env.episodes.cpu(),
             curriculum_wins=self.env.wins.cpu(), torch_rng=torch.get_rng_state(),
             cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
-            action_interface=self.env.interface, format_version=1)
+            flow=self.flow_artifact, flow_sha256=self.flow_sha256,
+            action_interface=self.env.interface, format_version=1, latent_support=self.support_artifact)
         temporary = path.with_suffix('.tmp')
         torch.save(checkpoint, temporary)
         temporary.replace(path)
@@ -320,6 +412,7 @@ class PlannerPPO:
             metrics = self.update(data)
             synchronize()
             update_end = time.monotonic()
+            metrics.update(self.flow_metrics)
             metrics.update(collection_seconds=collection_end-start,
                            ppo_seconds=update_end-collection_end,
                            peak_torch_allocated_gib=torch.cuda.max_memory_allocated(self.env.device)/2**30

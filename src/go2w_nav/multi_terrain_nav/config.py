@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 @dataclass
 class PlannerConfig:
+    single_robot_playback: bool = False
     # Old checkpoints explicitly select version 1 when loaded.
     navigation_version: int = 2
     goal_timeout_seconds: float = 30.0
@@ -48,8 +49,29 @@ class PlannerConfig:
     clip: float = 0.2
     entropy_weight: float = 0.001
     max_grad_norm: float = 1.0
+    action_mapping: str = "direct"
+    flow_path: str = ""
+    flow_bound: float = 0.0  # 0: legacy unbounded; >0: bound*tanh(raw/bound)
+    flow_activation: str = "tanh"
+    flow_gaussian_scale: float = 1.0
+    latent_support_weight: float = 0.0
+    latent_support_path: str = ""
 
     def validate(self):
+        if self.flow_activation not in ("tanh", "gaussian_weighted"):
+            raise ValueError("Unknown Flow activation")
+        if not 0 < self.flow_gaussian_scale < float("inf"):
+            raise ValueError("Gaussian scale must be finite and positive")
+        if self.flow_activation == "gaussian_weighted" and (self.action_mapping != "flow" or self.flow_bound <= 0):
+            raise ValueError("Gaussian activation requires bounded Flow mapping")
+        if not 0 <= self.flow_bound < float("inf"):
+            raise ValueError("flow_bound must be finite and nonnegative")
+        if self.action_mapping not in ("direct", "flow"):
+            raise ValueError("Unknown action mapping")
+        if self.action_mapping == "flow" and self.latent_support_weight != 0:
+            raise ValueError("Flow experiment requires support loss disabled")
+        if not 0 <= self.latent_support_weight < float("inf"):
+            raise ValueError("latent_support_weight must be finite and nonnegative")
         if self.navigation_version not in (1, 2):
             raise ValueError('Unsupported navigation version')
         if not 0 <= self.cross_terrain_probability <= 1:
@@ -63,7 +85,9 @@ class PlannerConfig:
         if min(self.tilt_weight, self.angular_velocity_weight, self.joint_limit_weight,
                self.joint_acceleration_weight, self.hip_deviation_weight, self.undesired_contact_weight) < 0:
             raise ValueError('Regularization weights must be nonnegative')
-        if self.num_envs < 9:
+        if self.single_robot_playback and (self.num_envs != 1 or self.world_size != 1 or self.curriculum):
+            raise ValueError('Single robot playback requires one environment, one device and no curriculum')
+        if self.num_envs < 9 and not self.single_robot_playback:
             raise ValueError('Each rank needs at least nine environments')
         if not 0 <= self.initial_level <= 5:
             raise ValueError('initial_level must be 0..5')

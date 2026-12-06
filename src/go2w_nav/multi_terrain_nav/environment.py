@@ -38,7 +38,9 @@ class NavigationEnv:
         cfg.seed = config.seed + config.rank * 100003
         cfg.sim.dt, cfg.sim.render_interval, cfg.sim.device = 0.005, 4, device
         cfg.sim.physics_material = scene.terrain.physics_material
-        cfg.sim.physx.gpu_max_rigid_patch_count = 10 * 2**15
+        cfg.sim.physx.gpu_max_rigid_patch_count = max(10 * 2**15, config.num_envs * 128)
+        # Single-GPU 8192 environments exceed the default collision scratch buffer.
+        cfg.sim.physx.gpu_collision_stack_size = max(2**26, config.num_envs * 32768)
         self.env = ManagerBasedEnv(cfg)
         self.device = self.env.device
         self.robot = self.env.scene['robot']

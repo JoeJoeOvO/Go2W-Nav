@@ -74,7 +74,7 @@ python scripts/train_skill.py \
 
 最终模型：`outputs/jump/run01/model_006000.pt`。GoalGrid 所需参考轨迹已包含在源码资源中，它们不是已训练策略权重。
 
-当前三技能开启自碰撞，统一使用真机 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；髋/大腿与轮毂 `23.5 Nm / 30 rad/s`，小腿按 1.5× 连杆为 `35.0 Nm / 20 rad/s`、`Y1=31.5/Y2=35.0`；训练和回放均启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`），地形基础摩擦 `1.0` 配合三技能统一的接触静/动摩擦随机化 `[0.50, 1.25]`（Play 回放关闭摩擦随机化）。各技能奖励、观测和求解器迭代次数仍分别配置。注意：仓库内既有 `outputs/sota_model/` 仍为旧 23.5 Nm + 固定摩擦 1.0 权重，更新小腿力矩与摩擦后需重训三技能与匹配 AE。
+当前三技能开启自碰撞，统一使用真机 `UnitreeActuatorCfg`（含 `X1/X2/Y1/Y2` 速度-力矩外特性、`armature=0.01`、库仑/粘性摩擦 `Fs/Fd`；髋/大腿与轮毂 `23.5 Nm / 30 rad/s`，小腿按 1.5× 连杆为 `35.0 Nm / 20 rad/s`、`Y1=31.5/Y2=35.0`；训练和回放均启用 `min_delay=1, max_delay=4` 与 `align_actuators_delay`），地形基础摩擦 `1.0` 配合三技能统一的接触静/动摩擦随机化 `[0.50, 1.25]`（Play 回放关闭摩擦随机化）。各技能奖励、观测和求解器迭代次数仍分别配置。当前本地 `outputs/sota_model/` 为 35 Nm + 接触摩擦随机化 `[0.50, 1.25]` 的三技能训练结果；AE 必须匹配其采集所用的技能 checkpoint。
 
 ### 2.4 单服务器多卡
 
@@ -340,7 +340,7 @@ python scripts/evaluate_planner.py --resume outputs/planner/run01/last.pt --eval
 
 单服务器多卡仍使用 `torchrun ... scripts/train_skill.py --distributed ...` 或 `torchrun ... scripts/train_planner.py --distributed ...`；此次只整理入口，没有为 AE/Flow 新增分布式训练实现。`play_ae.py --help` 展示通用参数，具体回放选项见对应技能的 `--help`。
 
-当前三个 SOTA 文件已同步为远端版本，具体提交与哈希见各自 `provenance.json`。它们不是本地保留的最新训练过程所产生的模型，也不是远端最新 Jump 配置训练出的模型。新旧命令语义、物理配置及 AE 数据哈希需匹配后再比较效果。
+当前三个 SOTA 文件已恢复为本地 12 月 4 日的 35 Nm 训练结果，训练来源路径与哈希见各自 `provenance.json`。Jump 模型并非按 12 月 6 日更新的 GoalGrid 配置训练；新旧命令语义、物理配置及 AE 数据哈希需匹配后再比较效果。
 
 
 `outputs/` 仅发布 `sota_model/`，其余模型、数据集、训练日志和评估结果保留本地。短测和临时产物集中在 `outputs/`，清理前确认范围，保留正式模型及其过程记录。

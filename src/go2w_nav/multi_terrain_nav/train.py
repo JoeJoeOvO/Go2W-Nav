@@ -95,17 +95,22 @@ def main():
         else:
             decoder, ae_checkpoint = load_autoencoder(args.ae, args.device)
             ae_hash = hashlib.sha256(args.ae.read_bytes()).hexdigest()
-        if decoder.latent_dim != 16:
-            raise ValueError('Planner requires the agreed 16-dimensional action AE')
+        if decoder.latent_dim not in (8, 12, 16):
+            raise ValueError('Supported Planner latent dimensions: 8, 12, 16')
         decoder.eval().requires_grad_(False)
         env = NavigationEnv(config, decoder, ae_checkpoint, args.device)
         runner = PlannerPPO(env, args.output, ae_checkpoint, ae_hash)
+        runner.configure_flow(saved.get('flow') if saved else None, saved.get('flow_sha256') if saved else None)
+        if not args.evaluate:
+            runner.configure_support(saved.get('latent_support') if saved else None)
         if saved and not args.evaluate:
             runner.restore(saved)
         (args.output / 'config.json').write_text(json.dumps(asdict(config), indent=2))
         from isaaclab.utils.io import dump_yaml
         dump_yaml(str(args.output / 'environment.yaml'), env.env.cfg)
-        manifest = dict(ae_sha256=ae_hash, action_interface=env.interface, proprio_joint_velocity_order=
+        manifest = dict(flow_activation=config.flow_activation, flow_gaussian_scale=config.flow_gaussian_scale, action_mapping=config.action_mapping, flow_bound=config.flow_bound, flow_sha256=runner.flow_sha256, latent_dim=decoder.latent_dim, latent_support_weight=config.latent_support_weight,
+            latent_support_tau=runner.support.tau.cpu().tolist() if runner.support is not None else None,
+            ae_sha256=ae_hash, action_interface=env.interface, proprio_joint_velocity_order=
             [env.robot.joint_names[i] for i in env.velocity_ids], actuator_types=
             {k: type(v).__name__ for k, v in env.robot.actuators.items()},
             control_hz=50, lidar_hz=10, occ_shape=list(env.occ.shape[1:]), device=str(env.device),
@@ -124,7 +129,7 @@ def main():
             with torch.no_grad():
                 for _ in range(args.eval_steps):
                     distribution, _ = runner.prediction(env.observe())
-                    _, _, _, done, info, success = env.step(distribution.mean.tanh())
+                    _, _, _, done, info, success = env.step(runner.map_latent(distribution.mean))
                     episodes.extend(info)
                     env.finish_episodes(done, success)
             (args.output / 'evaluation.json').write_text(json.dumps(episodes, indent=2))
@@ -136,6 +141,10 @@ def main():
         for key, value in decoder.state_dict().items():
             if not torch.equal(value.cpu(), ae_checkpoint['model'][key].cpu()):
                 raise RuntimeError(f'Frozen AE was modified: {key}')
+        if runner.flow is not None:
+            for key, value in runner.flow.state_dict().items():
+                if not torch.equal(value.cpu(), runner.flow_artifact['model'][key].cpu()):
+                    raise RuntimeError(f'Frozen Flow changed: {key}')
         print('PLANNER_OK', args.output, flush=True)
     except Exception:
         import traceback

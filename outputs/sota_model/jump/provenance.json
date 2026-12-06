@@ -1,9 +1,8 @@
 {
-  "source": "git@github.com:JoeJoeOvO/Go2W-Nav.git",
-  "source_commit": "4034aa1c42a7b72d0b38e3ec56f1df42b08634f5",
-  "source_path": "outputs/sota_model/jump/model_005000.pt",
-  "sha256": "cae4bee3c140f9b0c707fc945310cdda071a58b9f5ae5b1ecf42a8e776d2acca",
+  "source": "/home/joey/文档/ChatGPT/Barrier Policy Optimization/Go2W-Nav/outputs/jump/20261204_35nm_4095/train/model_005000.pt",
+  "sha256": "92b04e84498ececfc9dc95346c45ae2e0fd573a4af6cb40a7131437081a4596c",
   "updates": 5000,
-  "synced_on": "2026-12-06",
-  "note": "Copied from origin/main. This checkpoint predates the latest GoalGrid Jump code; current source configuration is not its training provenance."
+  "physics": "UnitreeActuatorCfg; calf35Nm_contact_friction0.50-1.25",
+  "restored_on": "2026-12-06",
+  "note": "Restored the local December 4 training checkpoint. This is not trained with the December 6 GoalGrid Jump update."
 }

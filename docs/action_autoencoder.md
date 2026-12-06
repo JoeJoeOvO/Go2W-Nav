@@ -97,3 +97,7 @@ in either branch; Climb crossing proxy 192/192 in both; Jump task-success termin
 Selected model copied to `outputs/sota_model/autoencoder/best.pt`; provenance is in
 the adjacent `provenance.json`. Previous selected AE retained in this run as
 `previous_selected_ae.pt`. No old datasets or results deleted.
+
+## 2026-12-04 latent dimension ablation
+
+Training now accepts `--latent-dim` (default 16). 8-D and 12-D were trained with three seeds and the existing Unitree dataset, 100 epochs each. Results and limitations: `outputs/autoencoder/20261204_latent_dims_v1/README.md`. Selected models: `outputs/sota_model/autoencoder_dim8/best.pt` and `outputs/sota_model/autoencoder_dim12/best.pt`. Existing 16-D model is unchanged. No new closed-loop or Planner evaluations performed.

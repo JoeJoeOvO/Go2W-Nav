@@ -129,3 +129,121 @@ python scripts/play_planner.py --checkpoint outputs/planner/server_stopped_20261
 ```
 
 服务器实验使用独立源码快照。版本 2 已单独启动训练；版本 1 的训练结果保留，不能将两种任务的成功率直接混合比较。
+
+## Skill Latent Support Regularization（SLSR）
+
+`latent_support.py` 实现固定参考库上的精确分块 KNN；`calibrate_support.py`
+从与当前 AE 匹配的动作数据建立参考库。只使用 train split 建库，validation split
+标定阈值，检查环境流互斥；不使用 test 动作标定。检查技能 checkpoint、动作接口和
+AE 哈希，参考库与阈值随 Planner checkpoint 内嵌，回放无需参考库。
+
+```bash
+PYTHONPATH=src python -m go2w_nav.multi_terrain_nav.calibrate_support \
+  --ae outputs/sota_model/autoencoder/best.pt \
+  --data outputs/action_datasets/20261203_unitree_v1/formal \
+  --output outputs/planner/NEW_SUPPORT --mode per_skill
+```
+
+默认每技能 10000 条建库、4000 条验证、k=10、95% 分位数阈值。
+距离为原始 16 维 latent 的欧氏距离除以 sqrt(16)，不改变 Decoder 输入。
+`global` 使用一个全库阈值；`per_skill` 分别计算距离/阈值后取最小值，表示
+三个允许区域的并集，不强制 Planner 选择技能 ID。损失为 `mean(relu(ratio-1)^2)`。
+当前策略的 `tanh(mean)` 和 `tanh(mean+std*noise)` 各占一半，参考库无梯度，
+采样使用重参数化；不对已存储且无梯度的 rollout action 直接计算辅助损失。
+辅助梯度进入 actor 及共享特征网络，可能间接影响 critic 的共享表征。
+
+新训练通过 `--config` JSON 启用，例如：
+
+```json
+{
+  "latent_support_weight": 0.001,
+  "latent_support_path": "outputs/planner/NEW_SUPPORT/support.pt"
+}
+```
+
+0.001 仅为待调试初值，并非已验证超参数；默认权重为 0 保持原 PPO 路径。
+恢复训练仍要求配置一致，不支持通过 `--resume` 将无约束旧实验直接改为新实验。
+日志记录已接受优化 minibatch 的 support loss、加权 loss、确定性/采样 OOD 比例及
+距离/阈值比值。阈值越界率是参考区域指标，不是失败率或技能使用率。
+
+2026-12-04 本地标定输出：`outputs/planner/slsr_calibration_20261204/`（global）与
+`outputs/planner/slsr_per_skill_20261204/`（per_skill）。后者阈值 gait/climb/jump
+分别约 0.09679/0.04808/0.05618，验证并集 OOD 约 5.00%/4.77%/4.20%。
+这些数据只验证参考库标定；不能证明导航或时序控制改善。需后续独立仿真对照验证。
+
+## 8 / 12 / 16 维对照（2026-12-04）
+
+Planner actor 输出层和 log_std 长度从 AE checkpoint 的 latent_dim 读取；旧 16 维
+checkpoint 保持兼容。机器人 action 维数仍为 16，本体观测和 occ 不变。
+
+本次指定三组：GPU0 使用 autoencoder_dim8（不加 SLSR），GPU1 使用
+ autoencoder_dim12（不加 SLSR），GPU3 使用 autoencoder（16 维，per_skill SLSR，
+weight=0.001）。每组单卡 8192 环境，1000 iter，horizon=24，epochs=4，
+batch_size=1024，minibatches=32，learning_rate=0.0001，target_kl=0.03，seed=42。
+沿用上一轮 continuous navigation v2 配置及当前 Unitree 物理设置。
+三组均从头训练；AE 是现有各自预训练权重，不宣称 AE 训练种子完全一致。
+此设计比较三个方案的最终效果，不能独立估计维度和 SLSR 的因果作用。
+
+本地启动配置及一次性队列脚本：`outputs/planner/server_launch_dims_20261204/`。
+服务器独立实验根目录：
+`/home/xjj/Go2W-Nav/outputs/planner_server/20261204_dims_8_12_16_slsr/`。
+等待现有 climb rough→climb 和 jump 完整流程的 finished_at、成功退出码以及
+0/1/3 卡各至少 20000 MiB 空闲；先三组完整规模各短测 1 iter，全部成功才启动
+正式 1000 iter。现有任务失败或短测失败不会启动正式训练。状态记录 status.json；
+各组日志 dim{8,12,16}_{smoke,train}.log；不覆盖现有训练源码和输出。
+
+2026-12-04 空卡短测：单卡 8192 环境需要扩大 PhysX collision stack 和 rigid patch
+缓冲区；按环境数统一扩容（三组一致）后无 buffer overflow，三组均完成 1 iter。
+8/12 维约 15 秒，16 维 KNN SLSR 约 70 秒；仅为首轮短测，不是稳定速度估计。
+服务器 start_free_gpu_v3.py 于 17:12 启动三组正式 1000 iter，检查短测退出码及
+buffer overflow 后才启动。早期失败短测输出保留。源码校验见 source_sha256_current.txt。
+
+## 聚类球形支持区域（16 维重启）
+
+`calibrate_clusters.py` 用原 train latent bank 分技能 KMeans（64 个中心/技能，
+seed42，n_init10）；validation 环境 ID 交替划分半数标定、半数审计。
+局部半径取分配到中心的标定样本距离 Q95；少于20个样本使用该技能共享 Q95
+半径。在线用最小 distance/radius 的 hinge square，均值和重参数采样各半，
+权重仍为0.001；半径是原始欧氏距离，无 RMS 缩放。AE和参考区域固定。
+局部球会近似原 KNN 支持区域，不能宣称等价；审计技能数据判断一致率94.05%，
+扰动数据83.73%，插值数据94.67%。技能审计越界率7.61%（KNN5.54%）。
+标定输出：outputs/planner/cluster_support_20261204/。
+服务器独立 source 和输出：原实验根目录下 cluster16/；保留旧 dim16_train，
+新训练从头开始1000iter，不改变8/12维进程。状态查 cluster16/status.json。
+
+## Flow Planner 对照（2026-12-05）
+
+`action_mapping=flow`：Actor 初始均值严格为0，log_std=0，采样无界高斯坐标 w；
+`runner.map_latent(w)` 调用冻结 `flow.inverse(w)`（已含反标准化和 tanh），再送冻结 AE。
+PPO 保存 w 并在 w 空间计算概率、熵和 KL，不对 w 额外做 tanh。
+`latent_support_weight=0`，不使用聚类/KNN loss。旧 direct 模式保持原 tanh 接口。
+Flow 与 AE 哈希匹配；Flow 权重与哈希内嵌 checkpoint，回放与恢复不依赖外部文件。
+指标包含 w 二阶矩、|w|>3 比例、z 达到浮点边界比例及策略标准差。
+饱和点不送回 atanh，未额外裁剪动作。小比例饱和不等同于越出闭区间。
+
+服务器独立源码和输出：`/home/xjj/Go2W-Nav/outputs/planner_server/20261205_flow_v1/`。
+三卡0/1/3，总环境8192；10iter短测通过后从头训练1000iter。
+Flow使用 `outputs/autoencoder/20261205_flow_v1/training/best.pt`，AE保持匹配的旧16维模型。
+正式运行状态查 status.json，日志 train.log，checkpoint 位于 train/rank*/。
+截至启动验收三rank均完成21iter、128个optimizer steps/iter，约8.22秒/iter，无数值/显存/物理buffer错误。
+这是运行验收，不证明导航性能或闭环技能保留；后续须独立回放并按同一参考库检查KNN距离。
+
+## Flow ±3 坐标实验（2026-12-05）
+
+新增 `flow_bound=3`，完整链路为 raw v -> w=3*tanh(v/3) ->
+flow.inverse(w)（逆 coupling、反标准化、tanh 各一次）-> 原AE Decoder。
+默认 flow_bound=0 保留旧无界Flow checkpoint行为。PPO存储v，概率比和熵在v空间计算；
+固定坐标变换的Jacobian在新旧策略比中抵消。回放和evaluate复用map_latent。
+初始v标准差1，对应w二阶矩约0.838，不再是精确标准高斯。
+
+19项测试通过；真实模型逐步计算与接入接口的latent/action误差均为0，检查记录
+`outputs/planner/flow_bound3_validation_20261205/report.json`。
+服务器目录 `/home/xjj/Go2W-Nav/outputs/planner_server/20261205_flow_bound3/`。
+原计划0/1/3三卡、8192总环境、10iter短测后从头1000iter；辅助损失为0。
+本次短测因服务器NVML驱动/库版本不匹配导致NCCL失败，Vulkan同时初始化失败，
+正式训练尚未启动；需修复服务器驱动环境后以新短测输出目录重新验收。
+
+服务器驱动修复后，±3 Flow 改为四卡0/1/2/3实验，目录
+`/home/xjj/Go2W-Nav/outputs/planner_server/20261205_flow_bound3_4gpu/`。
+总环境8192，每rank2048；10iter四卡短测通过，所有rank的w越界比例为0，
+随后从头启动1000iter。原失败三卡目录保留。其余参数与无界Flow一致。

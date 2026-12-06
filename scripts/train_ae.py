@@ -1,4 +1,4 @@
-"""Train shared 16-D action AE with equal skill sampling and local metric loss."""
+"""Train shared variable-latent action AE with equal skill sampling and local metric loss."""
 import argparse, hashlib, json, math, sys, time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
@@ -10,12 +10,13 @@ p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--data',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
 p.add_argument('--device',default='cuda:0')
+p.add_argument('--latent-dim',type=int,default=16)
 p.add_argument('--seed',type=int,default=42)
 p.add_argument('--epochs',type=int,default=100)
 p.add_argument('--batch-size',type=int,default=3072)
 p.add_argument('--metric-weight',type=float,default=.05)
 a=p.parse_args()
-if a.batch_size%3 or a.batch_size<6 or a.epochs<1 or a.metric_weight<0:p.error('Invalid hyperparameters')
+if a.latent_dim<1 or a.batch_size%3 or a.batch_size<6 or a.epochs<1 or a.metric_weight<0:p.error('Invalid hyperparameters')
 a.output.mkdir(parents=True,exist_ok=False)
 torch.set_num_threads(4);torch.manual_seed(a.seed);np.random.seed(a.seed)
 start=time.monotonic();skills=['gait','climb','jump'];data={};manifests={}
@@ -35,7 +36,7 @@ train=[data[s]['train'] for s in skills]
 mean=torch.stack([x.double().mean(0) for x in train]).mean(0)
 second=torch.stack([x.double().square().mean(0) for x in train]).mean(0)
 scale=(second-mean.square()).clamp_min(0).sqrt().clamp_min(1e-3)
-model=ActionAutoencoder(mean,scale).to(a.device)
+model=ActionAutoencoder(mean,scale,latent_dim=a.latent_dim).to(a.device)
 optimizer=torch.optim.Adam(model.parameters(),lr=1e-3)
 scheduler=torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer,mode='min',factor=.5,patience=8,min_lr=1e-5)
 def sample():
@@ -43,9 +44,9 @@ def sample():
 # Fixed scale from local pairs at initialization; no validation or test data used.
 with torch.no_grad():
     raw=sample();x=(raw-model.mean)/model.scale;z=model.encode(raw);i,j=local_pairs(x)
-    da=(x[i]-x[j]).norm(dim=-1)/4;dz=(z[i]-z[j]).norm(dim=-1)/4
+    da=(x[i]-x[j]).norm(dim=-1)/4;dz=(z[i]-z[j]).norm(dim=-1)/math.sqrt(a.latent_dim)
     kappa=float((dz/(da+1e-8)).median().clamp(.02,.5))
-config={**vars(a),'latent_dim':16,'kappa':kappa,'architecture':[16,128,64,16,64,128,16],
+config={**vars(a),'latent_dim':a.latent_dim,'kappa':kappa,'architecture':[16,128,64,a.latent_dim,64,128,16],
         'neighbors':4,'anchors':192,'sampling':'equal skill; empirical within-skill frequencies',
         'checkpoint_hashes':{s:m['checkpoint_sha256'] for s,m in manifests.items()},
         'collection_actuators':{s:m.get('actuator_audit',{}) for s,m in manifests.items()},
@@ -85,7 +86,7 @@ for epoch in range(1,a.epochs+1):
     with (a.output/'metrics.jsonl').open('a') as f:f.write(json.dumps(record)+'\n')
     if score<best:
         best=score
-        torch.save({'model':model.state_dict(),'latent_dim':16,'epoch':epoch,'validation_mse':score,'config':config},a.output/'best.pt')
+        torch.save({'model':model.state_dict(),'latent_dim':a.latent_dim,'epoch':epoch,'validation_mse':score,'config':config},a.output/'best.pt')
     print(json.dumps({k:record[k] for k in ['epoch','val_mean_mse','seconds','elapsed_seconds']}),flush=True)
 state=torch.load(a.output/'best.pt',map_location=a.device,weights_only=False);model.load_state_dict(state['model'])
 report={'best_epoch':state['epoch'],'validation_mse':best,'test':evaluate('test'),'elapsed_seconds':time.monotonic()-start}
