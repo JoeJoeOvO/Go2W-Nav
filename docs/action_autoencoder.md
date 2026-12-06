@@ -23,8 +23,8 @@ with minimum equal-skill validation MSE; the same criterion selects the candidat
 for closed-loop evaluation. Tests do not select the model. Remaining seed variation
 is reported rather than claiming three-seed downstream validation.
 
-`train_action_ae.py` writes config, per-epoch metrics, best.pt and test_report.json.
-`evaluate_action_ae.py` runs original and AE action chains as separate processes.
+`train_ae.py` writes config, per-epoch metrics, best.pt and test_report.json.
+`evaluate_ae.py` runs original and AE action chains as separate processes.
 The two branches use matching seeds and initial conditions, and each gets its own
 live observation thereafter. Evaluation uses new seeds, one initial episode per
 environment. Initial root/joint states and commands are saved and compared. Gait

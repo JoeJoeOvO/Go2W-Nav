@@ -5,8 +5,8 @@
 ## 本地单卡
 
 ```bash
-python scripts/train.py --task Go2W-Nav-Gait-v0 --num-envs 4096 --updates 5000 --output outputs/gait/run01 --headless --device cuda:0
-python scripts/train.py --task Go2W-Nav-Jump-v0 --num-envs 4096 --updates 6000 --output outputs/jump/run01 --headless --device cuda:0
+python scripts/train_skill.py --task Go2W-Nav-Gait-v0 --num-envs 4096 --updates 5000 --output outputs/gait/run01 --headless --device cuda:0
+python scripts/train_skill.py --task Go2W-Nav-Jump-v0 --num-envs 4096 --updates 6000 --output outputs/jump/run01 --headless --device cuda:0
 ```
 
 环境数须按显存调整；4096 是原实验的一个规模，不是本机默认保证可运行的规模。姿态版 gait 尚无源仓库训练完成模型；本项目只验证训练链路。
@@ -14,8 +14,8 @@ python scripts/train.py --task Go2W-Nav-Jump-v0 --num-envs 4096 --updates 6000 -
 ## Climb 的两个阶段
 
 ```bash
-python scripts/train.py --task Go2W-Nav-Climb-Pretrain-v0 --num-envs 4096 --updates 5000 --output outputs/climb/pretrain01 --headless
-python scripts/train.py --task Go2W-Nav-Climb-v0 --pretrain-checkpoint outputs/climb/pretrain01/model_005000.pt --num-envs 4096 --updates 5000 --output outputs/climb/train01 --headless
+python scripts/train_skill.py --task Go2W-Nav-Climb-Pretrain-v0 --num-envs 4096 --updates 5000 --output outputs/climb/pretrain01 --headless
+python scripts/train_skill.py --task Go2W-Nav-Climb-v0 --pretrain-checkpoint outputs/climb/pretrain01/model_005000.pt --num-envs 4096 --updates 5000 --output outputs/climb/train01 --headless
 ```
 
 高台阶段加载前置网络和优化器状态；本项目阶段内计数重新从零开始。未迁移旧模型，也不允许误将高台当作默认从零训练。
@@ -24,7 +24,7 @@ python scripts/train.py --task Go2W-Nav-Climb-v0 --pretrain-checkpoint outputs/c
 ## 单台服务器多卡
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --standalone --nnodes=1 --nproc-per-node=4 scripts/train.py --distributed --task Go2W-Nav-Gait-v0 --num-envs 1024 --updates 5000 --output outputs/gait/server01 --headless
+CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --standalone --nnodes=1 --nproc-per-node=4 scripts/train_skill.py --distributed --task Go2W-Nav-Gait-v0 --num-envs 1024 --updates 5000 --output outputs/gait/server01 --headless
 ```
 
 其他技能使用同一入口；climb 高台阶段仍需要 `--pretrain-checkpoint`。每个进程一张卡，各自运行仿真环境，同步模型、梯度和自适应学习率；指标汇总后仅主进程写入模型和日志。
@@ -35,8 +35,8 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --standalone --nnodes=1 --nproc-per-node=4
 ## 续训与回放
 
 ```bash
-python scripts/train.py --task Go2W-Nav-Gait-v0 --checkpoint outputs/gait/run01/model_005000.pt --num-envs 1024 --updates 1000 --output outputs/gait/resume01 --headless
-python scripts/play.py --task Go2W-Nav-Gait-v0 --checkpoint outputs/gait/run01/model_005000.pt --num-envs 4 --steps 1000 --headless
+python scripts/train_skill.py --task Go2W-Nav-Gait-v0 --checkpoint outputs/gait/run01/model_005000.pt --num-envs 1024 --updates 1000 --output outputs/gait/resume01 --headless
+python scripts/archive/play.py --task Go2W-Nav-Gait-v0 --checkpoint outputs/gait/run01/model_005000.pt --num-envs 4 --steps 1000 --headless
 ```
 
 `--updates` 始终表示本次额外更新次数，不是累计目标。checkpoint 的数字表示已经完成的更新次数，与原仓库从零开始的迭代标签不同。

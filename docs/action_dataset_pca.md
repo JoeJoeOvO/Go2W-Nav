@@ -8,7 +8,7 @@ critic are loaded strictly from each checkpoint; no optimization is performed.
 
 - `terrain_free_loco/datasets/collection.py`: collection and provenance.
 - `terrain_free_loco/evaluation/pca.py`: CPU PCA and held-out reconstruction.
-- `scripts/collect_skill_actions.py`, `scripts/analyze_action_pca.py`: entry points.
+- `scripts/collect_skill_actions.py`, `scripts/analysis/analyze_action_pca.py`: entry points.
 - `outputs/action_datasets/<run>/{smoke_v2,formal}/{skill}/`: sharded NPZ data,
   resolved environment configuration, model/shard SHA-256 hashes and episode table.
 - `outputs/action_pca/<run>/`: numerical report, PCA transforms and plots.
@@ -50,7 +50,7 @@ python scripts/collect_skill_actions.py --skill gait \
   --checkpoint outputs/sota_model/gait/model_005000.pt \
   --output outputs/action_datasets/NEW_RUN/formal/gait \
   --num-envs 64 --steps 4000 --seed 20261202 --headless --device cuda:0
-python scripts/analyze_action_pca.py \
+python scripts/analysis/analyze_action_pca.py \
   --data outputs/action_datasets/NEW_RUN/formal \
   --output outputs/action_pca/NEW_RUN
 ```

@@ -39,7 +39,7 @@
 在仓库根目录，使用已配置好的 Isaac Lab Python 环境，令 `PYTHONPATH=src`。所有输出必须是新目录。
 
 ```bash
-PYTHONPATH=src /home/joey/miniconda3/envs/env_isaaclab/bin/python -m go2w_nav.multi_terrain_nav.train \
+PYTHONPATH=src /home/joey/miniconda3/envs/env_isaaclab/bin/python scripts/train_planner.py \
   --headless --device cuda:0 --num-envs 36 --iterations 1000 \
   --output outputs/planner/my_run
 ```
@@ -67,7 +67,7 @@ repo1 来源：`shang13206/OmniBot` 的 `feature/go2w-skill-planner`，commit `b
 
 ## 多卡扩展（2026-12-03）
 
-使用 `torchrun --nproc-per-node=3 -m go2w_nav.multi_terrain_nav.train --distributed --total-envs 8096 --iterations 1000`。
+使用 `torchrun --nproc-per-node=3 scripts/train_planner.py --distributed --total-envs 8096 --iterations 1000`。
 `--total-envs` 是全卡合计；`--num-envs` 仍然表示每卡环境数，二者互斥。8096 分配为 2699 / 2699 / 2698，按全局环境 ID 分配九地形，地形数量最多相差 1。
 
 NCCL 同步初始参数、全局 advantage 均值/方差及梯度。每个逻辑 minibatch 按实际样本数加权，支持不等量分片。默认每 epoch 32 个逻辑 minibatch，`batch_size` 现在是限制 CNN 显存的 microbatch 大小，采用梯度累积后再更新一次。KL 超过 target_kl 的 1.5 倍时，全卡一起停止本轮剩余优化，避免大规模 rollout 造成过量更新。传感器/视觉推理按 sensor_batch_size 分批，CPU 预分配 uint8 occ，避免 stack 时双份复制。

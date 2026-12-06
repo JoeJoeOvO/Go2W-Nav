@@ -11,17 +11,20 @@ logs/
 *.pt
 *.onnx
 
-# Publish selected models, train/play entry points, and the AE workflow.
+# Publish SOTA models and unified workflow entry points.
 !/outputs/sota_model/**/*.pt
 !/outputs/sota_model/**/*.onnx
 /scripts/*
-!/scripts/train.py
-!/scripts/train_action_ae.py
-!/scripts/play.py
+!/scripts/train_skill.py
 !/scripts/play_gait.py
 !/scripts/play_climb.py
 !/scripts/play_jump.py
-
-# Planner playback and AE training-data collection only.
-!/scripts/play_planner.py
 !/scripts/collect_skill_actions.py
+!/scripts/train_ae.py
+!/scripts/evaluate_ae.py
+!/scripts/play_ae.py
+!/scripts/train_flow.py
+!/scripts/evaluate_flow.py
+!/scripts/train_planner.py
+!/scripts/play_planner.py
+!/scripts/evaluate_planner.py

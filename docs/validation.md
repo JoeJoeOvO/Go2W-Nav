@@ -84,5 +84,5 @@
 
 ## 2026-12-04 修复 Jump 非跳跃期姿态与无头训练 debug_vis
 
-- `scripts/train.py`：`--headless` 时自动关闭所有 command 的 `debug_vis`，避免无头训练访问远程 S3 `arrow_x.usd` 超时。
+- `scripts/train_skill.py`：`--headless` 时自动关闭所有 command 的 `debug_vis`，避免无头训练访问远程 S3 `arrow_x.usd` 超时。
 - `Go2W-Nav-Jump-v0`（`parkour_jump.py`、`parkour_env_cfg.py`）：开启 `hide_goal_before_active=True`（Actor 在 `active=0` 助跑期隐藏 `[h, dx, dy]`，Critic 保持特权剩余量），地面助跑起点改为标准站姿 `ground_reference_pose=False`，非跳跃期关节约束全部锚定 `default_joint_pos`（`inactive_default_joint_pos` / `inactive_default_thigh_calf`），新增 `inactive_leg_symmetry (-1.0)` 并强化 `inactive_hip (-3.0)`、`inactive_orientation (-5.0)`、`inactive_angular_velocity (-0.5)`、`action_rate (-0.05)`，延长落地收尾 `rolling_exit_duration=2.0 s`（`episode_length_s=12.0`）。

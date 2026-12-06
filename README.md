@@ -26,7 +26,7 @@ python -m pip install -e . --no-deps
 ### 2.1 Gait
 
 ```bash
-python scripts/train.py \
+python scripts/train_skill.py \
   --task Go2W-Nav-Gait-v0 \
   --num-envs 4096 --updates 5000 --seed 42 \
   --device cuda:0 --headless \
@@ -42,7 +42,7 @@ python scripts/train.py \
 第一阶段：Rough 预训练。
 
 ```bash
-python scripts/train.py \
+python scripts/train_skill.py \
   --task Go2W-Nav-Climb-Pretrain-v0 \
   --num-envs 4096 --updates 5000 --seed 42 \
   --device cuda:0 --headless \
@@ -52,7 +52,7 @@ python scripts/train.py \
 第一阶段完成后，再启动高台训练：
 
 ```bash
-python scripts/train.py \
+python scripts/train_skill.py \
   --task Go2W-Nav-Climb-v0 \
   --pretrain-checkpoint outputs/climb/pretrain01/model_005000.pt \
   --num-envs 4096 --updates 5000 --seed 42 \
@@ -65,7 +65,7 @@ python scripts/train.py \
 ### 2.3 Jump
 
 ```bash
-python scripts/train.py \
+python scripts/train_skill.py \
   --task Go2W-Nav-Jump-v0 \
   --num-envs 4096 --updates 6000 --seed 42 \
   --device cuda:0 --headless \
@@ -83,7 +83,7 @@ python scripts/train.py \
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun \
   --standalone --nnodes=1 --nproc-per-node=4 \
-  scripts/train.py --distributed \
+  scripts/train_skill.py --distributed \
   --task Go2W-Nav-Gait-v0 \
   --num-envs 1024 --updates 5000 --seed 42 --headless \
   --output outputs/gait/server01
@@ -94,7 +94,7 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun \
 ### 2.5 恢复训练与查看曲线
 
 ```bash
-python scripts/train.py \
+python scripts/train_skill.py \
   --task Go2W-Nav-Gait-v0 \
   --checkpoint outputs/gait/run01/model_005000.pt \
   --num-envs 4096 --updates 1000 \
@@ -132,14 +132,7 @@ python scripts/play_jump.py \
 
 无界面运行加 `--headless`，并指定有限 `--cycles` 或 jump 的 `--steps`。可视化资源紧张时可尝试 `--small-scene-buffers`，此选项仅用于少量机器人回放。
 
-通用回放入口仍可使用：
-
-```bash
-python scripts/play.py \
-  --task Go2W-Nav-Gait-v0 \
-  --checkpoint outputs/gait/run01/model_005000.pt \
-  --num-envs 4 --steps 1000 --headless --device cuda:0
-```
+历史通用回放脚本保留在本地 `scripts/archive/play.py`，主线使用上面的三个独立技能回放入口。
 
 仓库也提供 `outputs/sota_model/{gait,climb,jump}/model_005000.pt`，替换以上 checkpoint 路径即可查看选定模型，无需先重新训练。
 
@@ -209,7 +202,7 @@ outputs/action_datasets/run01/formal/
 ## 5. 训练共享动作 Autoencoder
 
 ```bash
-python scripts/train_action_ae.py \
+python scripts/train_ae.py \
   --data outputs/action_datasets/run01/formal \
   --output outputs/autoencoder/run01/seed42 \
   --epochs 100 --batch-size 3072 \
@@ -234,7 +227,7 @@ python scripts/train_action_ae.py \
 
 ```bash
 for seed in 42 43 44; do
-  python scripts/train_action_ae.py \
+  python scripts/train_ae.py \
     --data outputs/action_datasets/run01/formal \
     --output outputs/autoencoder/three_seeds/seed${seed} \
     --epochs 100 --batch-size 3072 --metric-weight 0.05 \
@@ -290,19 +283,65 @@ src/go2w_nav/
 │   ├── tasks.py                  任务注册
 │   ├── datasets/                 动作采集实现
 │   ├── autoencoder/              AE 模型与损失
+│   ├── latent_flow/              冻结 AE 的 normalizing flow 先验
 │   ├── evaluation/               PCA 和 latent 记录组件
 │   ├── shared_decoder/           预留
 │   └── configs/                  预留
 ├── common/                       机器人资产、公共任务组件、PPO
-└── multi_terrain_nav/            Planner PPO、点云观测、九地形与分布式训练；BPO 预留
+└── multi_terrain_nav/            Planner PPO、占据栅格观测、九地形与分布式训练；BPO 预留
 scripts/                         训练、回放及 AE 训练数据采集入口
 tests/                           训练核心、轨迹、PCA 和 AE 测试
 docs/                            方法、来源与验证说明
 third_party/                     第三方来源和许可证
-outputs/sota_model/               发布的三技能与 AE 模型
+outputs/sota_model/               选定模型（当前本地为三个技能）
 ```
 
-`scripts/` 发布 `train.py`、`train_action_ae.py`、`play.py`、`play_gait.py`、`play_climb.py`、`play_jump.py`、`play_planner.py` 和 `collect_skill_actions.py`。AE 额外的 latent 采集、分析、绘图、独立评估与结果汇总脚本仅保留本地，不随仓库发布。Multi-terrain Nav 源码、Planner 文档和测试仍发布。专题文档中的分析评估脚本名属于本地实验记录。
+主线脚本统一为：
+
+```text
+scripts/
+├── train_skill.py            三技能训练（含 Climb 预训练）
+├── play_gait.py              Gait 指令遍历回放
+├── play_climb.py             Climb 指令遍历回放
+├── play_jump.py              Jump 指令遍历回放
+├── collect_skill_actions.py  技能原始 action 采集
+├── train_ae.py               共享动作 AE 训练
+├── evaluate_ae.py            原策略与 AE 的闭环评估
+├── play_ae.py                选择技能进行 AE 闭环回放
+├── train_flow.py             冻结 AE 后训练 latent flow
+├── evaluate_flow.py          Flow 留出集和生成分布评估
+├── train_planner.py          九地形 Planner PPO 训练
+├── play_planner.py           Planner 可视化回放
+├── evaluate_planner.py       Planner 确定性评估，不更新策略
+├── analysis/                辅助分析、绘图，仅本地
+├── trajectory_generation/   Jump 轨迹生成工具，仅本地
+└── archive/                 历史通用回放与实验材料，仅本地
+```
+
+上述 13 个主线入口纳入版本管理。AE/Flow/Planner 核心代码位于 `src/go2w_nav/`；BPO 尚未实现。Jump 必需的参考轨迹仍在源码包内，不移动到历史目录。
+
+统一入口示例（输出目录必须使用新的运行名）：
+
+```bash
+# AE 闭环回放：附加参数传给对应的 play_<skill>.py
+python scripts/play_ae.py --skill gait --checkpoint outputs/sota_model/gait/model_005000.pt --ae outputs/autoencoder/run01/best.pt --cycles 1 --device cuda:0
+
+# AE 对照评估：分别运行 original 和 ae，使用不同输出目录
+python scripts/evaluate_ae.py --skill gait --mode ae --checkpoint outputs/sota_model/gait/model_005000.pt --ae outputs/autoencoder/run01/best.pt --output outputs/autoencoder/eval_gait01 --headless
+
+# Flow：依赖完整动作数据和匹配 AE；评估还读取训练目录中的 latent 数据
+python scripts/train_flow.py --data outputs/action_datasets/run01 --ae outputs/autoencoder/run01/best.pt --output outputs/flow/run01 --epochs 60 --device cuda:0
+python scripts/evaluate_flow.py --run outputs/flow/run01 --ae outputs/autoencoder/run01/best.pt --output outputs/flow/eval01
+
+# Planner：AE/Flow 映射等参数通过 PlannerConfig JSON 配置，见 docs/planner.md
+python scripts/train_planner.py --ae outputs/autoencoder/run01/best.pt --num-envs 4096 --iterations 2000 --output outputs/planner/run01 --headless
+python scripts/evaluate_planner.py --resume outputs/planner/run01/last.pt --eval-level 0 --eval-steps 1500 --output outputs/planner/eval01 --headless
+```
+
+单服务器多卡仍使用 `torchrun ... scripts/train_skill.py --distributed ...` 或 `torchrun ... scripts/train_planner.py --distributed ...`；此次只整理入口，没有为 AE/Flow 新增分布式训练实现。`play_ae.py --help` 展示通用参数，具体回放选项见对应技能的 `--help`。
+
+当前三个 SOTA 文件已同步为远端版本，具体提交与哈希见各自 `provenance.json`。它们不是本地保留的最新训练过程所产生的模型，也不是远端最新 Jump 配置训练出的模型。新旧命令语义、物理配置及 AE 数据哈希需匹配后再比较效果。
+
 
 `outputs/` 仅发布 `sota_model/`，其余模型、数据集、训练日志和评估结果保留本地。短测和临时产物集中在 `outputs/`，清理前确认范围，保留正式模型及其过程记录。
 
