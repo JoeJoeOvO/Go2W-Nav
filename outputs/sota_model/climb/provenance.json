@@ -1,0 +1,9 @@
+{
+  "source": "git@github.com:JoeJoeOvO/Go2W-Nav.git",
+  "source_commit": "4034aa1c42a7b72d0b38e3ec56f1df42b08634f5",
+  "source_path": "outputs/sota_model/climb/model_005000.pt",
+  "sha256": "bf62d921e01835c0279717a8f5128a253c9b0cc56aef13b5c2afe75da5defd98",
+  "updates": 5000,
+  "synced_on": "2026-12-06",
+  "note": "Copied from origin/main. This checkpoint predates the latest GoalGrid Jump code; current source configuration is not its training provenance."
+}
