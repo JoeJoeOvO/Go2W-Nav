@@ -82,25 +82,39 @@ def apply_external_force_torque_stochastic(
 ) -> None:
     """Apply a one-step stochastic external wrench to the configured bodies."""
     asset: RigidObject | Articulation = env.scene[asset_cfg.name]
-    asset._external_force_b *= 0
-    asset._external_torque_b *= 0
 
     if env_ids is None:
         env_ids = torch.arange(env.scene.num_envs, device=asset.device)
+
+    # Clear the previous one-step wrench on only the configured bodies.  Do not
+    # reset the whole composer: the wheel-resistance event writes independent
+    # forces to the feet during the same interval step.
+    num_bodies = len(asset_cfg.body_ids) if isinstance(asset_cfg.body_ids, list) else asset.num_bodies
+    zeros = torch.zeros((len(env_ids), num_bodies, 3), device=asset.device)
+    asset.permanent_wrench_composer.set_forces_and_torques(
+        forces=zeros,
+        torques=zeros,
+        env_ids=env_ids,
+        body_ids=asset_cfg.body_ids,
+    )
 
     random_values = torch.rand(env_ids.shape, device=env_ids.device)
     masked_env_ids = env_ids[random_values < probability]
     if len(masked_env_ids) == 0:
         return
 
-    num_bodies = len(asset_cfg.body_ids) if isinstance(asset_cfg.body_ids, list) else asset.num_bodies
     size = (len(masked_env_ids), num_bodies, 3)
 
     force_bounds = torch.tensor([force_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z"]], device=asset.device)
     torque_bounds = torch.tensor([torque_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z"]], device=asset.device)
     forces = math_utils.sample_uniform(force_bounds[:, 0], force_bounds[:, 1], size, asset.device)
     torques = math_utils.sample_uniform(torque_bounds[:, 0], torque_bounds[:, 1], size, asset.device)
-    asset.set_external_force_and_torque(forces, torques, env_ids=masked_env_ids, body_ids=asset_cfg.body_ids)
+    asset.permanent_wrench_composer.set_forces_and_torques(
+        forces=forces,
+        torques=torques,
+        env_ids=masked_env_ids,
+        body_ids=asset_cfg.body_ids,
+    )
 
 
 def randomize_joint_default_pos(
@@ -229,11 +243,9 @@ class wheel_resistance_xy(ManagerTermBase):
         contact_mask = contact_history[:, :, sensor_cfg.body_ids, 2].clip(min=0.0, max=1.0).mean(dim=1)
         wheel_force_b *= contact_mask.unsqueeze(-1)
 
-        asset.set_external_force_and_torque(
+        asset.permanent_wrench_composer.set_forces_and_torques(
             wheel_force_b,
             torch.zeros_like(wheel_force_b),
             env_ids=env_ids,
             body_ids=asset_cfg.body_ids,
         )
-        # Preserve external wrenches set by other events (e.g., stochastic base pushes).
-        asset.has_external_wrench = True

@@ -100,8 +100,14 @@ class WTWCommand(CommandTerm):
             command[:, 3], reference[:, self.leg_joint_ids].reshape(-1, 4, 3), self.cfg.wheel_radius
         ).reshape(-1, 12)
         limits = self.robot.data.soft_joint_pos_limits[env_ids][:, self.leg_joint_ids]
-        if ((legs < limits[..., 0] - 1e-06) | (legs > limits[..., 1] + 1e-06)).any():
-            raise ValueError("Height-conditioned reference exceeds Go2W soft joint limits; request another height.")
+        outside = (legs < limits[..., 0] - 1e-06) | (legs > limits[..., 1] + 1e-06)
+        if outside.any():
+            if self.cfg.allow_manual_command_extrapolation:
+                # Preserve the raw manual height command seen by the policy. Only the
+                # reward-only posture reference is clipped to a physically valid pose.
+                legs = torch.maximum(torch.minimum(legs, limits[..., 1]), limits[..., 0])
+            else:
+                raise ValueError("Height-conditioned reference exceeds Go2W soft joint limits; request another height.")
         reference[:, self.leg_joint_ids] = legs
         return reference
 

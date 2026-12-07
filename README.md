@@ -106,14 +106,14 @@ tensorboard --logdir outputs/gait
 
 `--updates` 是本次额外更新次数。恢复时重建环境，不保证与未中断训练逐步一致。训练目录保存 checkpoint、`env.yaml`、`agent.yaml`、`run.json`、`metrics.jsonl` 和 TensorBoard 记录。
 
-## 3. 遍历技能指令
+## 3. 回放技能
 
-三个独立脚本默认有界面、单环境、实时运行，`--cycles 1` 遍历一轮；省略该参数则循环到关闭窗口。
+三个独立脚本默认有界面、单环境、实时运行。Gait 默认显示手动指令面板；Climb 和 Jump 默认遍历预设案例。
 
 ```bash
 python scripts/play_gait.py \
   --checkpoint outputs/gait/run01/model_005000.pt \
-  --device cuda:0 --cycles 1
+  --device cuda:0
 
 python scripts/play_climb.py \
   --checkpoint outputs/climb/run01/model_005000.pt \
@@ -126,11 +126,11 @@ python scripts/play_jump.py \
 
 | 入口 | 默认遍历内容 | 可选参数 |
 | --- | --- | --- |
-| `play_gait.py` | 58 个步态、速度、转向、身高、姿态、频率和抬脚高度案例 | `--seconds 6`、`--combinations` |
+| `play_gait.py` | 右侧面板手动选择 gait、输入运动与姿态参数，点击 Confirm 发送 | `--sweep` 切换为自动遍历；`--seconds 6` 调整遍历时长 |
 | `play_climb.py` | 0.5～1.0 m/s 六档前进速度，保持世界航向 0 | `--seconds 30` |
 | `play_jump.py` | 距离 × 横向位置 × 高度，共 27 组，速度为 1 m/s | `--steps` 限制总步数 |
 
-无界面运行加 `--headless`，并指定有限 `--cycles` 或 jump 的 `--steps`。可视化资源紧张时可尝试 `--small-scene-buffers`，此选项仅用于少量机器人回放。
+Gait 加 `--sweep --cycles 1` 可按当前训练 CMD 范围自动遍历。无界面运行会自动采用遍历模式，应指定有限 `--cycles`；Jump 也可使用 `--steps`。可视化资源紧张时可尝试 `--small-scene-buffers`，此选项仅用于少量机器人回放。
 
 历史通用回放脚本保留在本地 `scripts/archive/play.py`，主线使用上面的三个独立技能回放入口。
 

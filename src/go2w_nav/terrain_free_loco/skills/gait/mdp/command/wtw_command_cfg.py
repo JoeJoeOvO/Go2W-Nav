@@ -15,8 +15,8 @@ class WTWCommandCfg(CommandTermCfg):
     debug_vis: bool = False
     sampling_weights: tuple[float, float, float] = (1.0, 1.0, 1.0)
     standing_probability: float = 0.1
-    lin_vel_x: tuple[float, float] = (-1.0, 1.0)
-    lin_vel_y: tuple[float, float] = (-0.5, 0.5)
+    lin_vel_x: tuple[float, float] = (-3.0, 3.0)
+    lin_vel_y: tuple[float, float] = (-1.0, 1.0)
     ang_vel_z: tuple[float, float] = (-math.pi, math.pi)
     heading_command: bool = True
     heading: tuple[float, float] = (-math.pi, math.pi)
@@ -29,6 +29,8 @@ class WTWCommandCfg(CommandTermCfg):
     max_pair_phase_error_deg: float = 10.0
     gait_duration: float = 0.5
     footswing_height: tuple[float, float] = (0.0, 0.1)
+    allow_manual_command_extrapolation: bool = False
+    """Allow manually supplied pose commands outside training ranges; sampling is unchanged."""
     kappa: float = 0.07
     wheel_radius: float = 0.086
     wheel_half_width: float = 0.0225

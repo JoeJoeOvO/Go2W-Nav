@@ -33,8 +33,10 @@ class WTWPoseCommand(WTWCommand):
         for index, name in ((10, "body_roll"), (11, "body_pitch")):
             lower, upper = getattr(self.cfg, name)
             angle = values[:, index]
-            if not torch.isfinite(angle).all() or ((angle < lower) | (angle > upper)).any():
-                raise ValueError(f"{name} must be finite and inside its configured range")
+            if not torch.isfinite(angle).all():
+                raise ValueError(f"{name} must be finite")
+            if not self.cfg.allow_manual_command_extrapolation and ((angle < lower) | (angle > upper)).any():
+                raise ValueError(f"{name} must be inside its configured range")
 
     def _update_metrics(self):
         super()._update_metrics()

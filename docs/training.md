@@ -54,9 +54,9 @@ python -m pytest -q --basetemp=outputs/test_tmp_new -o cache_dir=outputs/pytest_
 
 使用新的测试临时目录，避免 pytest 自动清理先前产物。运行后先审阅结果，再由用户决定清理。
 
-## 按技能遍历 cmd
+## 技能回放
 
-三个脚本分别实现自己的遍历循环，不转发到 `play.py`；不需要 `--task`。默认单环境、有界面时按实时播放，`--cycles 0` 循环到关闭窗口。
+三个脚本分别实现自己的回放循环，不转发到 `play.py`；不需要 `--task`。默认单环境、有界面时按实时播放。
 
 ```bash
 python scripts/play_gait.py --checkpoint outputs/gait/run01/model_005000.pt --device cuda:0
@@ -64,10 +64,10 @@ python scripts/play_climb.py --checkpoint outputs/climb/train01/model_005000.pt 
 python scripts/play_jump.py --checkpoint outputs/jump/run01/model_006000.pt --device cuda:0
 ```
 
-- gait：默认 58 个案例，每个 6 秒，遍历 rolling/trot/bound、速度、转向、身高、±20° 姿态、频率和抬脚高度；`--combinations` 额外加入组合指令。
+- gait：默认显示右侧手动指令面板。先选择 rolling/trot/bound，再输入 vx、vy、yaw rate、height、pitch、roll、frequency 和 clearance；点击 Confirm 后无 reset 地发送。加 `--sweep` 可按当前训练配置动态生成自动遍历案例，`--combinations` 额外加入组合指令。
 - climb：遍历 0.5/0.6/0.7/0.8/0.9/1.0 m/s，横向速度为零，保留训练中的世界航向 0 反馈控制。每个案例默认 30 秒，并重置到六平台场景起点。平台高度是场景参数，不是该技能的 cmd。
 - jump：默认遍历距离 0.3/0.65/1.0 m × 横向 −0.25/0/0.25 m × 高度 0.1/0.2/0.3 m，共 27 组，速度保持 1 m/s。距离相对起跳线；每个回合结束后切换目标，保留相机、标记和结果面板。`--steps` 可限制总步数。
 
-三个脚本均支持 `--cycles`、`--ae`、`--record-latents` 和 `--headless`；gait/climb 使用 `--seconds` 调整案例时长。无界面运行应指定有限 `--cycles`（jump 也可限制 `--steps`）。
+三个脚本均支持 `--cycles`、`--ae`、`--record-latents` 和 `--headless`；Gait 的 `--cycles` 和 `--seconds` 用于 `--sweep` 模式，Climb 使用 `--seconds` 调整案例时长。无界面 Gait 自动采用 sweep，应指定有限 `--cycles`（Jump 也可限制 `--steps`）。
 
 `play.py` 保留为通用回放工具，不是这三个遍历入口的依赖。jump 的标记与相机仍复用任务中的可视化组件，不复制进脚本。

@@ -27,7 +27,7 @@ class NavigationEnv:
         scene.terrain.terrain_type = 'generator'
         scene.terrain.terrain_generator = nine_terrain_cfg(seed=config.seed, shuffle=True)
         scene.terrain.max_init_terrain_level = 0
-        scene.contact_forces.update_period = 0.02
+        scene.contact_forces.update_period = 0.005
         for motor in scene.robot.actuators.values():
             if not isinstance(motor, UnitreeActuatorCfg) or (motor.min_delay, motor.max_delay) != (1, 4):
                 raise ValueError('All motors must use UnitreeActuatorCfg with delays 1..4')
