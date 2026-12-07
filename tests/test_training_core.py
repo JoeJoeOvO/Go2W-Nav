@@ -98,3 +98,35 @@ def _distributed_worker(rank, rendezvous):
 
 def test_two_process_gradient_and_parameter_sync(tmp_path):
     mp.spawn(_distributed_worker, args=(str(tmp_path / "rendezvous"),), nprocs=2, join=True)
+
+
+def test_ppo_mirror_symmetry_loss_reduces_asymmetry():
+    torch.set_num_threads(1)
+    torch.manual_seed(7)
+    sym_cfg = {
+        "mirror_loss_coef": 2.0,
+        "mirror_obs_perm": [1, 0, 2, 3],
+        "mirror_obs_sign": [-1.0, -1.0, 1.0, -1.0],
+        "mirror_act_perm": [1, 0],
+        "mirror_act_sign": [-1.0, -1.0],
+    }
+    obs = TensorDict({"policy": torch.randn(4, 4), "critic": torch.randn(4, 6)}, [4])
+    policy = ActorCritic(
+        obs, {"policy": ["policy"], "critic": ["critic"]}, 2, actor_hidden_dims=[16], critic_hidden_dims=[16]
+    )
+    storage = RolloutStorage("rl", 4, 4, obs, [2], "cpu")
+    algorithm = PPO(policy, storage, num_mini_batches=2, num_learning_epochs=4, symmetry_cfg=sym_cfg)
+    probe = torch.randn(16, 4)
+    with torch.no_grad():
+        asym_before = (
+            policy.actor(probe[:, [1, 0, 2, 3]] * torch.tensor([-1.0, -1.0, 1.0, -1.0]))
+            - policy.actor(probe)[:, [1, 0]] * torch.tensor([-1.0, -1.0])
+        ).square().mean().item()
+    losses = update(algorithm, obs)
+    with torch.no_grad():
+        asym_after = (
+            policy.actor(probe[:, [1, 0, 2, 3]] * torch.tensor([-1.0, -1.0, 1.0, -1.0]))
+            - policy.actor(probe)[:, [1, 0]] * torch.tensor([-1.0, -1.0])
+        ).square().mean().item()
+    assert "mirror" in losses and losses["mirror"] > 0.0
+    assert asym_after < asym_before

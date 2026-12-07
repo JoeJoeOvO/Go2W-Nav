@@ -38,9 +38,20 @@ class PPO:
         decoder_cfg: dict | None = None,
         multi_gpu_cfg: dict | None = None,
     ) -> None:
-        if any((x is not None for x in (rnd_cfg, symmetry_cfg, decoder_cfg))):
+        if any((x is not None for x in (rnd_cfg, decoder_cfg))):
             raise ValueError("This runner supports only the three skills' MLP PPO configuration")
         self.device = device
+        self.symmetry_cfg = symmetry_cfg
+        if symmetry_cfg is not None:
+            self._mirror_obs_perm = torch.tensor(symmetry_cfg["mirror_obs_perm"], device=device, dtype=torch.long)
+            self._mirror_obs_sign = torch.tensor(symmetry_cfg["mirror_obs_sign"], device=device, dtype=torch.float32)
+            self._mirror_act_perm = torch.tensor(symmetry_cfg["mirror_act_perm"], device=device, dtype=torch.long)
+            self._mirror_act_sign = torch.tensor(symmetry_cfg["mirror_act_sign"], device=device, dtype=torch.float32)
+            self._mirror_loss_coef = float(symmetry_cfg.get("mirror_loss_coef", 0.5))
+            if self._mirror_loss_coef < 0.0:
+                raise ValueError("mirror_loss_coef must be non-negative")
+        else:
+            self._mirror_loss_coef = 0.0
         self.is_multi_gpu = multi_gpu_cfg is not None
         if multi_gpu_cfg is not None:
             self.gpu_global_rank = multi_gpu_cfg["global_rank"]
@@ -123,6 +134,7 @@ class PPO:
         mean_value_loss = 0
         mean_surrogate_loss = 0
         mean_entropy = 0
+        mean_mirror_loss = 0.0
         generator = self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
         for (
             obs_batch,
@@ -186,6 +198,17 @@ class PPO:
             else:
                 value_loss = (returns_batch - value_batch).pow(2).mean()
             loss = surrogate_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_batch.mean()
+            if self.symmetry_cfg is not None and self._mirror_loss_coef > 0.0:
+                actor_obs = self.policy.actor_obs_normalizer(self.policy.get_actor_obs(obs_batch)[:original_batch_size])
+                mirrored_obs = actor_obs[:, self._mirror_obs_perm] * self._mirror_obs_sign
+                if self.policy.state_dependent_std:
+                    mirrored_mu = self.policy.actor(mirrored_obs)[..., 0, :]
+                else:
+                    mirrored_mu = self.policy.actor(mirrored_obs)
+                expected_mirrored_mu = mu_batch[:, self._mirror_act_perm] * self._mirror_act_sign
+                mirror_loss = (mirrored_mu - expected_mirrored_mu).square().mean()
+                loss = loss + self._mirror_loss_coef * mirror_loss
+                mean_mirror_loss += mirror_loss.item()
             self.optimizer.zero_grad()
             loss.backward()
             if self.is_multi_gpu:
@@ -199,8 +222,11 @@ class PPO:
         mean_value_loss /= num_updates
         mean_surrogate_loss /= num_updates
         mean_entropy /= num_updates
+        mean_mirror_loss /= num_updates
         self.storage.clear()
         loss_dict = {"value": mean_value_loss, "surrogate": mean_surrogate_loss, "entropy": mean_entropy}
+        if self.symmetry_cfg is not None and self._mirror_loss_coef > 0.0:
+            loss_dict["mirror"] = mean_mirror_loss
         return loss_dict
 
     def broadcast_parameters(self) -> None:

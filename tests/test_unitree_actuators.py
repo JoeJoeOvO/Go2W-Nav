@@ -195,9 +195,24 @@ def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
     assert cfg.rewards.inactive_wheel_airborne.weight == -1.5
     assert cfg.rewards.inactive_leg_vel.weight == -0.05
     assert cfg.rewards.inactive_leg_action_rate.weight == -0.2
-    assert cfg.rewards.reference_attitude.weight == -10.0
-    assert cfg.rewards.reference_angular_velocity.weight == -2.5
-    assert cfg.rewards.straight_jump_leg_symmetry.weight == -0.5
+    assert cfg.commands.parkour.phase_in_jump_flag is False
+    assert cfg.commands.parkour.immediate_touchdown_pose_relax is True
+    assert cfg.commands.parkour.level_four_wheel_landing is True
+    assert cfg.commands.parkour.imitation_min_scale == 0.35
+    assert cfg.rewards.reference_attitude.weight == -16.0
+    assert cfg.rewards.reference_angular_velocity.weight == -3.0
+    assert cfg.rewards.straight_jump_leg_symmetry.weight == -1.2
+    assert cfg.rewards.four_wheel_coplanar.weight == -180.0
+    assert cfg.rewards.four_wheel_touchdown.weight == 12.0
+    assert cfg.rewards.partial_wheel_contact.weight == -10.0
+    assert cfg.rewards.ballistic_apex.weight == 18.0
+    assert cfg.rewards.ballistic_landing.weight == 28.0
+    assert cfg.rewards.wheel_landing_match.weight == 4.0
+    assert cfg.rewards.foot_hurdle_clearance.weight == -120.0
+    assert cfg.rewards.prelanding_level.weight == -14.0
+    assert cfg.rewards.action_smoothness.weight == -0.08
+    assert agent.algorithm.symmetry_cfg is not None
+    assert agent.algorithm.symmetry_cfg["mirror_loss_coef"] == 0.5
     assert cfg.rewards.soft_vel_margin.weight == -0.5
     assert cfg.rewards.soft_torque_margin.weight == -0.15
     assert cfg.rewards.contact_impact.weight == -1.5e-3
