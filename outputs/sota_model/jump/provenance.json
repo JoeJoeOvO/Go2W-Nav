@@ -1,8 +1,20 @@
 {
-  "source": "/home/joey/文档/ChatGPT/Barrier Policy Optimization/Go2W-Nav/outputs/jump/20261204_35nm_4095/train/model_005000.pt",
-  "sha256": "92b04e84498ececfc9dc95346c45ae2e0fd573a4af6cb40a7131437081a4596c",
-  "updates": 5000,
-  "physics": "UnitreeActuatorCfg; calf35Nm_contact_friction0.50-1.25",
-  "restored_on": "2026-12-06",
-  "note": "Restored the local December 4 training checkpoint. This is not trained with the December 6 GoalGrid Jump update."
+  "source": "outputs/jump/20261207_realready_4096_4gpu_02/train/model_006000.pt",
+  "sha256": "0eb5624e85dd4d53a744c7dfd2c1bac606a3d08754959fa9206db76b18f2f578",
+  "task": "Go2W-Nav-Jump-v0",
+  "updates": 6000,
+  "world_size": 4,
+  "updated_on": "2026-12-07",
+  "physics": {
+    "actuator": "UnitreeActuator",
+    "calf_effort_limit_sim": 35.0,
+    "calf_velocity_limit_sim": 20.0,
+    "contact_friction_range": [
+      0.5,
+      1.25
+    ]
+  },
+  "training_stage": "goal_grid_real_ready",
+  "command_semantics_version": "4",
+  "training_config_sha256": "0b8ee9304718374f40cf3ab3e73bbc8ad09689777e01a52d8cb32b42c670cc7b"
 }

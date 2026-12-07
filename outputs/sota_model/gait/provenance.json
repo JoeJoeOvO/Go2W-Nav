@@ -1,8 +1,30 @@
 {
-  "source": "/home/joey/文档/ChatGPT/Barrier Policy Optimization/Go2W-Nav/outputs/gait/20261204_35nm_4096/model_005000.pt",
-  "sha256": "ed8252cfd03dffdbed6ab976208b07246e34029e3bb25258c90259d55e629fc2",
+  "source": "outputs/gait/20261207_vx3_vy1_4096_4gpu_01/train/model_005000.pt",
+  "sha256": "17e63fa90614e320960e1d81e4d755f56c79ffe6e0751a0c0f82a833111f57ac",
+  "task": "Go2W-Nav-Gait-v0",
   "updates": 5000,
-  "physics": "UnitreeActuatorCfg; calf35Nm_contact_friction0.50-1.25",
-  "restored_on": "2026-12-06",
-  "note": "Restored the local December 4 training checkpoint. This is not trained with the December 6 GoalGrid Jump update."
+  "world_size": 4,
+  "updated_on": "2026-12-07",
+  "physics": {
+    "actuator": "UnitreeActuator",
+    "calf_effort_limit_sim": 35.0,
+    "calf_velocity_limit_sim": 20.0,
+    "contact_friction_range": [
+      0.5,
+      1.25
+    ]
+  },
+  "training_stage": null,
+  "command_semantics_version": null,
+  "training_config_sha256": "d8b36f07bdf01b4f47dafee2a22db678e13f3b9c8104612a3d98201137046012",
+  "velocity_commands": {
+    "vx": [
+      -3.0,
+      3.0
+    ],
+    "vy": [
+      -1.0,
+      1.0
+    ]
+  }
 }
