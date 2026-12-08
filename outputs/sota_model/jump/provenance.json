@@ -1,10 +1,10 @@
 {
-  "source": "outputs/jump/20261207_realready_4096_4gpu_02/train/model_006000.pt",
-  "sha256": "0eb5624e85dd4d53a744c7dfd2c1bac606a3d08754959fa9206db76b18f2f578",
+  "source": "outputs/unitree_real_v2/jump/run10/model_006000.pt",
+  "sha256": "7a40200f6e7cd3804b7b797494e9d0c744f838f87bb4c747e7e510e292414fa9",
   "task": "Go2W-Nav-Jump-v0",
   "updates": 6000,
-  "world_size": 4,
-  "updated_on": "2026-12-07",
+  "world_size": 1,
+  "updated_on": "2026-12-08",
   "physics": {
     "actuator": "UnitreeActuator",
     "calf_effort_limit_sim": 35.0,
@@ -16,5 +16,5 @@
   },
   "training_stage": "goal_grid_real_ready",
   "command_semantics_version": "4",
-  "training_config_sha256": "0b8ee9304718374f40cf3ab3e73bbc8ad09689777e01a52d8cb32b42c670cc7b"
+  "training_config_sha256": "f11b82ad3d64f2ffb41a7023a3de771d0961849fac779288fcb259f2caf18fbd"
 }

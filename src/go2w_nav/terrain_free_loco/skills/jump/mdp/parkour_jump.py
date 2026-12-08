@@ -1099,14 +1099,14 @@ def parkour_reward(env, kind):
         return (term.completion_ready & term.task_success).float() * torch.where(term.reset_mode <= 2, 1.0, 1.0 / 6.0)
     if kind == "joint_position":
         if getattr(term.cfg, "level_four_wheel_landing", False):
-            descent_or_land = term.rolling_motion & (
-                term.touchdown_seen | (term.reference_time > term.bank.times[term.motion_ids, 1] + 0.04)
+            t_apex = term.bank.times[term.motion_ids, 1]
+            w_land = torch.where(
+                term.touchdown_seen,
+                torch.ones_like(t_apex),
+                ((term.reference_time - (t_apex + 0.04)) / 0.08).clamp(0.0, 1.0),
             )
-            target_q = torch.where(
-                descent_or_land[:, None],
-                robot.data.default_joint_pos[:, term.leg_ids],
-                ref["joint_position"],
-            )
+            w_land = torch.where(term.rolling_motion, w_land, torch.zeros_like(w_land))[:, None]
+            target_q = (1.0 - w_land) * ref["joint_position"] + w_land * robot.data.default_joint_pos[:, term.leg_ids]
             err = (robot.data.joint_pos[:, term.leg_ids] - target_q).square().mean(-1)
         else:
             err = (robot.data.joint_pos[:, term.leg_ids] - ref["joint_position"]).square().mean(-1)
@@ -1147,16 +1147,25 @@ def parkour_reward(env, kind):
         ref_att_err = 1 - dot.square().clamp(0, 1)
         if getattr(term.cfg, "level_four_wheel_landing", False):
             pg = robot.data.projected_gravity_b
-            pushoff = term.reference_time <= term.bank.times[term.motion_ids, 0] + 0.04
-            gx_err = torch.where(pushoff, (pg[:, 0].abs() - 0.14).clamp_min(0.0).square(), pg[:, 0].square())
-            level_err = gx_err + pg[:, 1].square()
+            t_apex = term.bank.times[term.motion_ids, 1]
+            w_level = torch.where(
+                term.touchdown_seen,
+                torch.ones_like(t_apex),
+                ((term.reference_time - t_apex) / 0.08).clamp(0.0, 1.0),
+            )
+            pitch_err = w_level * pg[:, 0].square() + (1.0 - w_level) * (0.35 * ref_att_err)
+            level_err = pitch_err + pg[:, 1].square()
             return active * torch.where(term.rolling_motion, level_err, ref_att_err)
         return active * ref_att_err
     if kind == "angular_velocity":
         if getattr(term.cfg, "level_four_wheel_landing", False):
             ang_b = robot.data.root_ang_vel_b
-            post_apex = term.reference_time >= term.bank.times[term.motion_ids, 1]
-            wy_err = torch.where(post_apex, ang_b[:, 1].square(), 0.25 * (robot.data.root_ang_vel_w[:, 1] - ref["omega"][:, 1]).square())
+            landed_or_due = term.touchdown_seen | (term.reference_time >= term.bank.times[term.motion_ids, 2])
+            wy_err = torch.where(
+                landed_or_due,
+                ang_b[:, 1].square(),
+                0.15 * (robot.data.root_ang_vel_w[:, 1] - ref["omega"][:, 1]).square(),
+            )
             level_omega = ang_b[:, 0].square() + wy_err + ang_b[:, 2].square()
             ref_omega = (robot.data.root_ang_vel_w - ref["omega"]).square().sum(-1)
             return active * torch.where(term.rolling_motion, level_omega, ref_omega)
@@ -1343,18 +1352,21 @@ def parkour_reward(env, kind):
         ang_b = robot.data.root_ang_vel_b
         return straight_active * (ang_b[:, 0].square() + ang_b[:, 2].square())
     if kind == "four_wheel_coplanar":
-        descent_or_land = (
-            active
-            & term.rolling_motion
-            & (term.reference_time >= term.bank.times[term.motion_ids, 1])
+        t_apex = term.bank.times[term.motion_ids, 1]
+        w_cop = torch.where(
+            term.touchdown_seen,
+            torch.ones_like(t_apex),
+            ((term.reference_time - (t_apex + 0.04)) / 0.08).clamp(0.0, 1.0),
         )
+        gate = active & term.rolling_motion & (term.upward_takeoff | term.touchdown_seen)
         foot_z = robot.data.body_pos_w[:, term.foot_body_ids, 2] - env.scene.env_origins[:, None, 2]
         z_dev = foot_z - foot_z.mean(dim=-1, keepdim=True)
-        return descent_or_land * z_dev.square().sum(dim=-1)
+        return gate * w_cop * z_dev.square().sum(dim=-1)
     if kind == "four_wheel_touchdown":
         landing_phase = (
             active
             & term.rolling_motion
+            & term.upward_takeoff
             & (
                 term.touchdown_seen
                 | ((term.reference_time > term.bank.times[term.motion_ids, 1]) & term.contact_state.any(-1))
@@ -1365,6 +1377,7 @@ def parkour_reward(env, kind):
         landing_phase = (
             active
             & term.rolling_motion
+            & term.upward_takeoff
             & (
                 term.touchdown_seen
                 | ((term.reference_time > term.bank.times[term.motion_ids, 1]) & term.contact_state.any(-1))
