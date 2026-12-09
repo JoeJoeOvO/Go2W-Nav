@@ -18,6 +18,8 @@ class WTWCommandCfg(CommandTermCfg):
     lin_vel_x: tuple[float, float] = (-3.0, 3.0)
     lin_vel_y: tuple[float, float] = (-1.0, 1.0)
     ang_vel_z: tuple[float, float] = (-math.pi, math.pi)
+    rolling_yaw_rate_limit: float | None = None
+    """Optional collection-only rolling yaw limit; None preserves training behavior."""
     heading_command: bool = True
     heading: tuple[float, float] = (-math.pi, math.pi)
     rel_heading_envs: float = 0.8

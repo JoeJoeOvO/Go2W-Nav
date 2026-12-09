@@ -1,0 +1,39 @@
+"""Shared Climb data-collection and preview configuration.
+
+Imported after AppLauncher. Training/ordinary playback configs are untouched.
+"""
+from .spatial_selection import climb_window
+
+CLIMB_MARGIN_M = 0.6
+CLIMB_START_OFFSET_M = -1.0
+
+
+def climb_collection_config(num_envs, device, seed, max_episode_steps=600):
+    from go2w_nav.terrain_free_loco.tasks import configs
+
+    cfg, agent = configs('Go2W-Nav-Climb-v0', play=False)
+    cfg.seed = seed
+    cfg.sim.device = device
+    cfg.scene.num_envs = num_envs
+    cfg.episode_length_s = max_episode_steps * cfg.decimation * cfg.sim.dt
+    cfg.observations.policy.enable_corruption = False
+    cfg.observations.critic.enable_corruption = False
+    cfg.scene.terrain.terrain_generator.num_cols = 2
+    cfg.scene.terrain.max_init_terrain_level = 35
+    cfg.scene.terrain.terrain_generator.curriculum = False
+    cfg.curriculum.terrain_levels = None
+    # Nominal spawn was 1.5m from the front edge; move back another metre.
+    cfg.events.reset_base.params['pose_range'] = {
+        'x': (CLIMB_START_OFFSET_M, CLIMB_START_OFFSET_M),
+        'y': (0., 0.), 'yaw': (0., 0.)}
+    command = cfg.commands.base_velocity
+    command.debug_vis = False
+    command.resampling_time_range = (100., 100.)
+    for ranges in (command.ranges, command.limit_ranges):
+        ranges.lin_vel_x = (.5, 1.)
+        ranges.lin_vel_y = (0., 0.)
+        ranges.heading = (0., 0.)
+    platform = cfg.scene.terrain.terrain_generator.sub_terrains['high_platform']
+    bounds = climb_window(platform.platform_start_x, platform.platform_length,
+                          platform.spawn_x, CLIMB_MARGIN_M)
+    return cfg, agent, bounds

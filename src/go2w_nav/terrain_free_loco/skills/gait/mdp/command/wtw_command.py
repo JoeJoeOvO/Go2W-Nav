@@ -154,6 +154,9 @@ class WTWCommand(CommandTerm):
         )
         sample[:, 8] = self.cfg.gait_duration
         rolling = category == 0
+        if self.cfg.rolling_yaw_rate_limit is not None:
+            limit = self.cfg.rolling_yaw_rate_limit
+            sample[rolling, 2] = torch.empty(int(rolling.sum()), device=self.device).uniform_(-limit, limit)
         sample[rolling, 8] = 1
         sample[rolling, 9] = 0
         sample[standing, :3] = 0
@@ -200,6 +203,10 @@ class WTWCommand(CommandTerm):
             wrapped = torch.where((wrapped == -math.pi) & (error > 0), math.pi, wrapped)
             yaw_rate = torch.clamp(self.cfg.heading_control_stiffness * wrapped, *self.cfg.ang_vel_z)
             self._command[:, 2] = torch.where(self.is_heading_env, yaw_rate, self._command[:, 2])
+        if self.cfg.rolling_yaw_rate_limit is not None:
+            limit = self.cfg.rolling_yaw_rate_limit
+            rolling = self.category == 0
+            self._command[rolling, 2] = self._command[rolling, 2].clamp(-limit, limit)
         self._command[self.is_standing_env, :3] = 0
 
     def _refresh_targets(self):

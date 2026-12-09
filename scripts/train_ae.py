@@ -15,6 +15,8 @@ p.add_argument('--seed',type=int,default=42)
 p.add_argument('--epochs',type=int,default=100)
 p.add_argument('--batch-size',type=int,default=3072)
 p.add_argument('--metric-weight',type=float,default=.05)
+p.add_argument('--resume',type=Path,help='Warm-start model and metric scale; older checkpoints have no optimizer state')
+p.add_argument('--lr',type=float,default=1e-3)
 a=p.parse_args()
 if a.latent_dim<1 or a.batch_size%3 or a.batch_size<6 or a.epochs<1 or a.metric_weight<0:p.error('Invalid hyperparameters')
 a.output.mkdir(parents=True,exist_ok=False)
@@ -37,8 +39,18 @@ mean=torch.stack([x.double().mean(0) for x in train]).mean(0)
 second=torch.stack([x.double().square().mean(0) for x in train]).mean(0)
 scale=(second-mean.square()).clamp_min(0).sqrt().clamp_min(1e-3)
 model=ActionAutoencoder(mean,scale,latent_dim=a.latent_dim).to(a.device)
-optimizer=torch.optim.Adam(model.parameters(),lr=1e-3)
+source=None
+if a.resume:
+    source=torch.load(a.resume,map_location=a.device,weights_only=False)
+    assert source['latent_dim']==a.latent_dim
+    assert source['config']['checkpoint_hashes']=={s:m['checkpoint_sha256'] for s,m in manifests.items()}
+    assert torch.allclose(source['model']['mean'],model.mean) and torch.allclose(source['model']['scale'],model.scale)
+    model.load_state_dict(source['model'],strict=True)
+optimizer=torch.optim.Adam(model.parameters(),lr=a.lr)
 scheduler=torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer,mode='min',factor=.5,patience=8,min_lr=1e-5)
+if source is not None and 'optimizer' in source:
+    optimizer.load_state_dict(source['optimizer'])
+    scheduler.load_state_dict(source['scheduler'])
 def sample():
     return torch.cat([x[torch.randint(len(x),(a.batch_size//3,),device=a.device)] for x in train])
 # Fixed scale from local pairs at initialization; no validation or test data used.
@@ -46,6 +58,7 @@ with torch.no_grad():
     raw=sample();x=(raw-model.mean)/model.scale;z=model.encode(raw);i,j=local_pairs(x)
     da=(x[i]-x[j]).norm(dim=-1)/4;dz=(z[i]-z[j]).norm(dim=-1)/math.sqrt(a.latent_dim)
     kappa=float((dz/(da+1e-8)).median().clamp(.02,.5))
+if source is not None:kappa=source['config']['kappa']
 config={**vars(a),'latent_dim':a.latent_dim,'kappa':kappa,'architecture':[16,128,64,a.latent_dim,64,128,16],
         'neighbors':4,'anchors':192,'sampling':'equal skill; empirical within-skill frequencies',
         'checkpoint_hashes':{s:m['checkpoint_sha256'] for s,m in manifests.items()},
@@ -69,6 +82,9 @@ def evaluate(split):
             result[s]['phase_mse']={str(int(p)):float(e[data[s]['phase_test']==p].square().mean()) for p in np.unique(data[s]['phase_test'])}
     return result
 best=math.inf;steps=math.ceil(sum(len(x) for x in train)/a.batch_size)
+if source is not None:
+    baseline=evaluate('val');best=sum(v['mse'] for v in baseline.values())/3
+    torch.save({'model':model.state_dict(),'latent_dim':a.latent_dim,'epoch':0,'validation_mse':best,'config':config},a.output/'best.pt')
 for epoch in range(1,a.epochs+1):
     tick=time.monotonic();model.train();totals=torch.zeros(3,device=a.device)
     for _ in range(steps):
@@ -86,7 +102,8 @@ for epoch in range(1,a.epochs+1):
     with (a.output/'metrics.jsonl').open('a') as f:f.write(json.dumps(record)+'\n')
     if score<best:
         best=score
-        torch.save({'model':model.state_dict(),'latent_dim':a.latent_dim,'epoch':epoch,'validation_mse':score,'config':config},a.output/'best.pt')
+        torch.save({'model':model.state_dict(),'latent_dim':a.latent_dim,'epoch':epoch,'validation_mse':score,'config':config,
+                    'optimizer':optimizer.state_dict(),'scheduler':scheduler.state_dict()},a.output/'best.pt')
     print(json.dumps({k:record[k] for k in ['epoch','val_mean_mse','seconds','elapsed_seconds']}),flush=True)
 state=torch.load(a.output/'best.pt',map_location=a.device,weights_only=False);model.load_state_dict(state['model'])
 report={'best_epoch':state['epoch'],'validation_mse':best,'test':evaluate('test'),'elapsed_seconds':time.monotonic()-start}

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import numpy as np
 import torch
+from .spatial_selection import climb_window, inside_window, jump_window
 
 TASKS = {k: f"Go2W-Nav-{k.title()}-v0" for k in ("gait", "climb", "jump")}
 
@@ -13,6 +14,7 @@ def sha256(path):
 
 
 def collect(args):
+    torch.set_num_threads(4)
     import gymnasium as gym
     from isaaclab.utils.io import dump_yaml
     from go2w_nav.terrain_free_loco.tasks import configs
@@ -24,7 +26,16 @@ def collect(args):
     task = TASKS[args.skill]
     # Training task sampling preserves the skill's command coverage and Jump's
     # reference-state recovery distribution. This is NOT a success benchmark.
-    cfg, agent = configs(task, play=False)
+    climb_bounds = None
+    if args.skill == 'climb':
+        from .climb_config import climb_collection_config, CLIMB_MARGIN_M
+        cfg, agent, climb_bounds = climb_collection_config(args.num_envs, args.device, args.seed)
+    elif args.skill == 'jump':
+        from .jump_config import jump_collection_config
+        cfg, agent = jump_collection_config(args.num_envs, args.device, args.seed)
+    else:
+        from .gait_config import gait_collection_config
+        cfg, agent = gait_collection_config(args.num_envs, args.device, args.seed)
     cfg.seed = args.seed
     cfg.sim.device = args.device
     cfg.scene.num_envs = args.num_envs
@@ -36,12 +47,14 @@ def collect(args):
     if args.skill == 'jump':
         # Datasets keep the nominal motion allocation; adaptive replay is a training-only device.
         cfg.commands.parkour.adaptive_flat_sampling = False
-    if args.skill == 'climb':
-        # Retain all 36 platform heights, reduce repeated columns only.
-        cfg.scene.terrain.terrain_generator.num_cols = 2
-        cfg.scene.terrain.max_init_terrain_level = 35
-        cfg.scene.terrain.terrain_generator.curriculum = False
-        cfg.curriculum.terrain_levels = None
+        if args.trajectories:
+            from .trajectory_rules import jump_success, no_reference_failure
+            cfg.terminations.task_succeeded.func = jump_success
+            cfg.terminations.task_failed.func = no_reference_failure
+    # Bound allocations for this small local collection batch; physics parameters unchanged.
+    if args.num_envs <= 64:
+        cfg.sim.physx.gpu_max_rigid_contact_count = 2**20
+        cfg.sim.physx.gpu_max_rigid_patch_count = 2**17
     from go2w_nav.common.skill_components.unitree_actuators import UnitreeActuatorCfg, UnitreeActuator
     for name, motor in cfg.scene.robot.actuators.items():
         if not isinstance(motor, UnitreeActuatorCfg) or (motor.min_delay, motor.max_delay) != (1, 4):
@@ -96,7 +109,28 @@ def collect(args):
         split_note='Fixed environment streams: 70% train, 15% validation, remainder test; no episode crosses splits',
         phase_labels={'0':'other/approach', '1':'jump active before air', '2':'jump airborne', '3':'jump after touchdown', '4':'rolling-only'},
         samples=0, shards=[], complete=False)
+    if args.skill == 'gait':
+        manifest['command_sampling'] = 'Sample on reset and every 300 control steps; heading control disabled; rolling yaw limit +/-0.5rad/s'
+        manifest['max_episode_steps'] = 600
+        manifest['command_interval_steps'] = 300
+    if climb_bounds is not None:
+        manifest['spatial_selection'] = dict(
+            coordinate='pre-action root_position.x relative to scene.env_origins',
+            bounds_m=list(climb_bounds), margin_m=CLIMB_MARGIN_M, inclusive=True,
+            max_episode_steps=600, start_offset_m=-1.0,
+            note='Every control step inside window; no samples outside; not a success filter')
+    if args.skill == 'jump':
+        manifest['jump_reset_note'] = 'Play-style gray plane; ground starts only; continuous random goals; reference-line trigger; no locomotion-only slots'
+        manifest['jump_target_ranges'] = dict(height=cfg.commands.parkour.continuous_target_height_range,
+            x=cfg.commands.parkour.continuous_target_x_range, y=cfg.commands.parkour.continuous_target_y_range)
+        manifest['spatial_selection'] = dict(coordinate='pre-action root_position.x relative to scene.env_origins',
+            start='takeoff reference line - 0.2m', end='commanded target x + 0.2m',
+            margin_m=0.2, inclusive=True, note='Position filter only; not measured touchdown or success')
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2))
+    if args.trajectories:
+        from .trajectory_collection import collect_trajectories
+        collect_trajectories(args, env, policy, manifest, output, climb_bounds)
+        return
     ids = torch.arange(env.num_envs, device=args.device)
     episode = torch.zeros_like(ids)
     age = torch.zeros_like(ids)
@@ -146,6 +180,11 @@ def collect(args):
                 joint_pos=cpu(robot.data.joint_pos), joint_vel=cpu(robot.data.joint_vel))
             if args.skill == 'climb':
                 record['terrain_level'] = cpu(base.scene.terrain.terrain_levels)
+            jump_selected = None
+            if args.skill == 'jump':
+                record['target_descriptor'] = cpu(command.target_descriptor)
+                jump_selected = inside_window(record['root_position'][:, 0],
+                    jump_window(command.cfg.front_leg_takeoff_line_x, record['target_descriptor'][:, 1]))
             obs, reward, done, extra = env.step(actions)
             record['reward'] = cpu(reward)
             record['terminated'] = cpu(base.termination_manager.terminated)
@@ -153,7 +192,14 @@ def collect(args):
             for key, array in record.items():
                 if np.issubdtype(array.dtype, np.floating) and not np.isfinite(array).all():
                     raise ValueError(f'Nonfinite {key}')
-            batches.append(record)
+            # Select using the PRE-step position: env.step may already reset a
+            # terminated robot or move its environment origin via curriculum.
+            selected = (inside_window(record['root_position'][:, 0], climb_bounds)
+                        if climb_bounds is not None else np.ones(env.num_envs, dtype=bool))
+            if jump_selected is not None:
+                selected = jump_selected
+            if selected.any():
+                batches.append({key: array[selected] for key, array in record.items()})
             age += 1
             for i in done.nonzero().flatten().tolist():
                 episodes.append(dict(env_id=i, episode_id=int(episode[i]), length=int(age[i]),

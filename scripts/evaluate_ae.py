@@ -5,14 +5,23 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from isaaclab.app import AppLauncher
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--skill',choices=['gait','climb','jump'],required=True)
-p.add_argument('--mode',choices=['original','ae'],required=True)
+p.add_argument('--mode',choices=['original','ae','flow'],required=True)
 p.add_argument('--ae',type=Path,required=True)
 p.add_argument('--checkpoint',type=Path,required=True)
 p.add_argument('--output',type=Path,required=True)
+p.add_argument('--flow',type=Path)
+p.add_argument('--noise-std',type=float,default=0.)
+p.add_argument('--flow-coordinate-bound',type=float,default=0.,help='0 disables clipping; positive bound clips Gaussian coordinates after noise')
+p.add_argument('--record-flow',action='store_true',help='Save per-step Gaussian coordinates and active-episode mask')
 p.add_argument('--seed',type=int,default=31415)
 p.add_argument('--num-envs',type=int,default=64)
 AppLauncher.add_app_launcher_args(p);a=p.parse_args()
 if a.output.exists():p.error('Output exists')
+if a.mode=='flow' and a.flow is None:p.error('--flow is required for flow mode')
+if a.noise_std<0:p.error('--noise-std must be nonnegative')
+if a.mode!='flow' and a.noise_std!=0:p.error('Noise requires flow mode')
+if a.flow_coordinate_bound<0:p.error('Flow bound must be nonnegative')
+if a.mode!='flow' and (a.flow_coordinate_bound or a.record_flow):p.error('Flow options require flow mode')
 launcher=AppLauncher(a)
 try:
  import numpy as np
@@ -46,6 +55,11 @@ try:
  policy=ActorCritic(obs,state['cfg']['obs_groups'],env.num_actions,**pc).to(a.device)
  policy.load_state_dict(state['model_state_dict'],strict=True);policy.eval()
  ae,ae_state=load_autoencoder(a.ae,a.device)
+ if a.mode=='flow':
+  from go2w_nav.terrain_free_loco.latent_flow import load_flow
+  flow,flow_state=load_flow(a.flow,a.device)
+  assert flow_state['config']['ae_sha256']==hashlib.sha256(a.ae.read_bytes()).hexdigest()
+ noise_rng=torch.Generator(device=a.device).manual_seed(a.seed+100000)
  assert ae_state['config']['checkpoint_hashes'][a.skill]==hashlib.sha256(a.checkpoint.read_bytes()).hexdigest()
  # Ensure actual action mapping matches the mapping used to collect AE data.
  interface=[]
@@ -63,6 +77,7 @@ try:
  n=env.num_envs;active=torch.ones(n,dtype=torch.bool,device=a.device)
  sums={k:torch.zeros(n,device=a.device) for k in ['return','steps','action_mse','leg_error_sq','wheel_error_sq','power','vx_error_sq','yaw_error_sq','height_error_sq','roll_error_sq','pitch_error_sq']}
  crossed=torch.zeros_like(active);deviated=torch.zeros_like(active)
+ flow_history=[]
  records=[];snap={};original_compute=base.termination_manager.compute
  def capture():
   done=original_compute()
@@ -76,6 +91,15 @@ try:
  with torch.inference_mode():
   for step in range(base.max_episode_length+2):
    raw=policy.act_inference(obs);reconstructed,z=ae(raw)
+   if a.mode=='flow':
+    w=flow(z)[0]
+    noise=torch.randn(w.shape,device=a.device,generator=noise_rng)
+    proposed=w+a.noise_std*noise
+    executed=proposed.clamp(-a.flow_coordinate_bound,a.flow_coordinate_bound) if a.flow_coordinate_bound else proposed
+    if a.record_flow:
+     phase=command.active.long()+((command.active & command.air_seen & ~command.touchdown_seen).long()) if a.skill=='jump' else torch.zeros(n,dtype=torch.long,device=a.device)
+     flow_history.append({k:v.detach().cpu().numpy().copy() for k,v in dict(base=w,proposed=proposed,executed=executed,active=active,phase=phase).items()})
+    reconstructed=ae.decode(flow.inverse(executed))
    if not torch.isfinite(reconstructed).all():raise ValueError('Nonfinite AE actions')
    err=reconstructed-raw
    sums['action_mse']+=((err/ae.scale).square().mean(-1))*active
@@ -108,8 +132,9 @@ try:
    active[finished]=False
    if not active.any():break
  if active.any():raise ValueError('Not all initial episodes completed')
- result={'skill':a.skill,'mode':a.mode,'seed':a.seed,'ae_sha256':hashlib.sha256(a.ae.read_bytes()).hexdigest(),'episodes':records,
+ result={'skill':a.skill,'mode':a.mode,'seed':a.seed,'noise_std':a.noise_std,'flow_coordinate_bound':a.flow_coordinate_bound,'noise_schedule':'independent every control step; separate RNG','flow_path':str(a.flow),'ae_sha256':hashlib.sha256(a.ae.read_bytes()).hexdigest(),'episodes':records,
          'notes':'One initial episode per environment; same seeds and initial states checked separately. Gait commands held fixed; Climb crossing is a geometric proxy, not a validated benchmark.'}
+ if flow_history:np.savez_compressed(a.output/'flow_coordinates.npz',**{k:np.stack([x[k] for x in flow_history]) for k in flow_history[0]})
  (a.output/'results.json').write_text(json.dumps(result,indent=2,allow_nan=False))
  print('AE_EVAL_OK',a.skill,a.mode,len(records),flush=True);env.close()
 except Exception:
