@@ -1,7 +1,25 @@
 {
-  "source": "outputs/climb/20261204_35nm_4096_resume/model_005000.pt",
-  "sha256": "fedb03cfb3d7fc0db6a73216a09b9b97716a051ea9cf987f3855787887399f4b",
-  "updates": 5000,
-  "physics": "UnitreeActuatorCfg; calf35Nm_contact_friction0.50-1.25",
-  "restored_on": "2026-12-06"
+  "source": "outputs/unitree_real_v2/climb/run04/model_004500.pt",
+  "sha256": "c0bed4147e1aef6ccdb878c46a24262282e26f5bf8e1042cd9eab1bf5ad0195d",
+  "task": "Go2W-Nav-Climb-v0",
+  "updates": 4500,
+  "world_size": 1,
+  "updated_on": "2026-12-09",
+  "physics": {
+    "actuator": "UnitreeActuator",
+    "calf_effort_limit_sim": 35.0,
+    "calf_velocity_limit_sim": 20.0,
+    "terrain_base_friction": 0.8,
+    "robot_friction_range": [
+      0.5,
+      1.25
+    ],
+    "contact_friction_range": [
+      0.4,
+      1.0
+    ]
+  },
+  "training_stage": "mixed_rough75_highplatform25_reg2x",
+  "pretrain_checkpoint": "outputs/unitree_real_v2/climb/pretrain01/model_005000.pt",
+  "training_config_sha256": "eab41d7287625cde2c79645ea2cad5b565d1cd41d42de5968ef20593e76ea270"
 }

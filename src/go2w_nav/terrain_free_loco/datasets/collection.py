@@ -37,10 +37,10 @@ def collect(args):
         # Datasets keep the nominal motion allocation; adaptive replay is a training-only device.
         cfg.commands.parkour.adaptive_flat_sampling = False
     if args.skill == 'climb':
-        # Retain all 36 platform heights, reduce repeated columns only.
-        cfg.scene.terrain.terrain_generator.num_cols = 2
+        # Retain all 36 difficulty levels across the 75% Rough / 25% HighPlatform column layout.
+        cfg.scene.terrain.terrain_generator.num_cols = 40
         cfg.scene.terrain.max_init_terrain_level = 35
-        cfg.scene.terrain.terrain_generator.curriculum = False
+        cfg.scene.terrain.terrain_generator.curriculum = True
         cfg.curriculum.terrain_levels = None
     from go2w_nav.common.skill_components.unitree_actuators import UnitreeActuatorCfg, UnitreeActuator
     for name, motor in cfg.scene.robot.actuators.items():
