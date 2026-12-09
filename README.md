@@ -47,7 +47,7 @@ python -m pip install matplotlib scikit-learn scipy
 | 技能 | 检查点 | 训练配置 |
 | --- | --- | --- |
 | Gait | `outputs/sota_model/gait/model_005000.pt` | 5000 轮，vx ±3 m/s、vy ±1 m/s，包含姿态控制 |
-| Climb | `outputs/sota_model/climb/model_005000.pt` | Rough 预训练后进行高台训练，高台阶段 5000 轮 |
+| Climb | `outputs/sota_model/climb/model_004500.pt` | Rough 预训练后进行 75% Rough / 25% 高台混合训练，4500 轮 |
 | Jump | `outputs/sota_model/jump/model_006000.pt` | GoalGrid，6000 轮，命令版本 4 |
 
 三个模型均使用 Unitree 执行器，小腿标称力矩限制 35 Nm、速度限制 20 rad/s。AE、Flow 和 Planner 检查点及动作数据集需按下述流程生成。
@@ -56,7 +56,7 @@ python -m pip install matplotlib scikit-learn scipy
 
 ```bash
 python scripts/play_gait.py --checkpoint outputs/sota_model/gait/model_005000.pt --device cuda:0
-python scripts/play_climb.py --checkpoint outputs/sota_model/climb/model_005000.pt --device cuda:0
+python scripts/play_climb.py --checkpoint outputs/sota_model/climb/model_004500.pt --device cuda:0
 python scripts/play_jump.py --checkpoint outputs/sota_model/jump/model_006000.pt --device cuda:0
 ```
 
@@ -160,7 +160,9 @@ tensorboard --logdir outputs/gait
 ```bash
 for skill in gait climb jump; do
   checkpoint="outputs/sota_model/${skill}/model_005000.pt"
-  if [ "$skill" = jump ]; then
+  if [ "$skill" = climb ]; then
+    checkpoint="outputs/sota_model/climb/model_004500.pt"
+  elif [ "$skill" = jump ]; then
     checkpoint="outputs/sota_model/jump/model_006000.pt"
   fi
   python scripts/collect_skill_actions.py \

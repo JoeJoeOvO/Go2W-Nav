@@ -2,6 +2,8 @@
 
 Imported after AppLauncher. Training/ordinary playback configs are untouched.
 """
+import copy
+
 from .spatial_selection import climb_window
 
 CLIMB_MARGIN_M = 0.6
@@ -11,7 +13,14 @@ CLIMB_START_OFFSET_M = -1.0
 def climb_collection_config(num_envs, device, seed, max_episode_steps=600):
     from go2w_nav.terrain_free_loco.tasks import configs
 
+    from go2w_nav.terrain_free_loco.skills.climb.envs.high_platform_env_cfg import (
+        GO2W_HIGH_PLATFORM_TERRAIN_CFG,
+    )
+
     cfg, agent = configs('Go2W-Nav-Climb-v0', play=False)
+    # Successful-trajectory quotas and spatial windows describe platform tiles only.
+    # Keep this collection profile independent of the mixed Rough/platform training terrain.
+    cfg.scene.terrain.terrain_generator = copy.deepcopy(GO2W_HIGH_PLATFORM_TERRAIN_CFG)
     cfg.seed = seed
     cfg.sim.device = device
     cfg.scene.num_envs = num_envs

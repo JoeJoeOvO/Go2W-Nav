@@ -195,9 +195,24 @@ def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
     assert cfg.rewards.inactive_wheel_airborne.weight == -1.5
     assert cfg.rewards.inactive_leg_vel.weight == -0.05
     assert cfg.rewards.inactive_leg_action_rate.weight == -0.2
-    assert cfg.rewards.reference_attitude.weight == -10.0
-    assert cfg.rewards.reference_angular_velocity.weight == -2.5
-    assert cfg.rewards.straight_jump_leg_symmetry.weight == -0.5
+    assert cfg.commands.parkour.phase_in_jump_flag is False
+    assert cfg.commands.parkour.immediate_touchdown_pose_relax is True
+    assert cfg.commands.parkour.level_four_wheel_landing is True
+    assert cfg.commands.parkour.imitation_min_scale == 0.35
+    assert cfg.rewards.reference_attitude.weight == -16.0
+    assert cfg.rewards.reference_angular_velocity.weight == -3.0
+    assert cfg.rewards.straight_jump_leg_symmetry.weight == -1.2
+    assert cfg.rewards.four_wheel_coplanar.weight == -180.0
+    assert cfg.rewards.four_wheel_touchdown.weight == 12.0
+    assert cfg.rewards.partial_wheel_contact.weight == -10.0
+    assert cfg.rewards.ballistic_apex.weight == 18.0
+    assert cfg.rewards.ballistic_landing.weight == 28.0
+    assert cfg.rewards.wheel_landing_match.weight == 4.0
+    assert cfg.rewards.foot_hurdle_clearance.weight == -120.0
+    assert cfg.rewards.prelanding_level.weight == -14.0
+    assert cfg.rewards.action_smoothness.weight == -0.08
+    assert agent.algorithm.symmetry_cfg is not None
+    assert agent.algorithm.symmetry_cfg["mirror_loss_coef"] == 0.5
     assert cfg.rewards.soft_vel_margin.weight == -0.5
     assert cfg.rewards.soft_torque_margin.weight == -0.15
     assert cfg.rewards.contact_impact.weight == -1.5e-3
@@ -208,3 +223,78 @@ def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
     assert agent.max_iterations == 6000
     assert agent.policy.noise_std_type == "log"
     assert agent.algorithm.entropy_coef == 0.002
+
+
+def test_climb_cfg_retains_mixed_rough_locomotion_with_reg2x_and_unitree_actuators():
+    from types import SimpleNamespace
+    import math
+    import torch
+
+    _, UnitreeActuatorCfg = _import_isaaclab_actuators()
+    from go2w_nav.terrain_free_loco.skills.climb.envs.high_platform_env_cfg import (
+        HighPlatformMixedVelocityCommand,
+        high_platform_env_mask,
+        reset_mixed_platform_root,
+    )
+    from go2w_nav.terrain_free_loco.tasks import configs
+
+    cfg, agent = configs("Go2W-Nav-Climb-v0", play=False)
+    tgen = cfg.scene.terrain.terrain_generator
+    assert tgen.num_rows == 36 and tgen.num_cols == 40
+    assert tgen.curriculum is True
+    assert "high_platform" in tgen.sub_terrains
+    weights = [sub.proportion for sub in tgen.sub_terrains.values()]
+    assert math.isclose(tgen.sub_terrains["high_platform"].proportion / sum(weights), 0.25, rel_tol=1e-6)
+
+    fake_env = SimpleNamespace(
+        num_envs=40,
+        device="cpu",
+        scene=SimpleNamespace(
+            terrain=SimpleNamespace(
+                cfg=cfg.scene.terrain,
+                terrain_types=torch.arange(40, dtype=torch.long),
+            )
+        ),
+    )
+    mask = high_platform_env_mask(fake_env)
+    assert int(mask.sum().item()) == 10
+    assert int((~mask).sum().item()) == 30
+
+    assert cfg.episode_length_s == 20.0
+    assert cfg.scene.robot.spawn.articulation_props.enabled_self_collisions is True
+    for act in cfg.scene.robot.actuators.values():
+        assert isinstance(act, UnitreeActuatorCfg)
+        assert (act.min_delay, act.max_delay) == (1, 4)
+
+    cmd = cfg.commands.base_velocity
+    assert cmd.class_type is HighPlatformMixedVelocityCommand
+    assert cmd.rel_standing_envs == 0.25
+    assert cmd.ranges.lin_vel_x == (-1.5, 1.5)
+    assert cmd.ranges.lin_vel_y == (-0.4, 0.4)
+    assert cmd.ranges.ang_vel_z == (-1.0, 1.0)
+    assert cmd.platform_command.ranges.lin_vel_x == (0.5, 1.0)
+    assert cmd.platform_command.ranges.lin_vel_y == (0.0, 0.0)
+    assert cmd.platform_command.ranges.heading == (0.0, 0.0)
+    assert cfg.events.reset_base.func is reset_mixed_platform_root
+    assert cfg.events.reset_base.params["pose_range"]["yaw"] == (-3.14, 3.14)
+
+    assert cfg.scene.terrain.physics_material.static_friction == 0.8
+    assert cfg.scene.terrain.physics_material.dynamic_friction == 0.8
+    assert cfg.sim.physics_material.static_friction == 0.8
+    assert cfg.sim.physics_material.dynamic_friction == 0.8
+    assert cfg.rewards.torques.weight == -1.0e-3
+    assert cfg.rewards.action_rate.weight == -0.02
+    assert cfg.rewards.action_smoothness.weight == -0.004
+    assert cfg.rewards.feet_stumble.weight == -0.1
+    assert not hasattr(cfg.rewards, "wheel_overlift")
+    assert cfg.rewards.calf_joint_pos_penalty.params["high_terrain_penalty_scale"] == 0.1
+    assert "platform_uniform_level_prob" not in cfg.events.reset_base.params
+    assert agent.max_iterations == 5000
+
+    pre_cfg, _ = configs("Go2W-Nav-Climb-Pretrain-v0", play=False)
+    assert pre_cfg.scene.terrain.physics_material.static_friction == 0.8
+    assert pre_cfg.scene.terrain.physics_material.dynamic_friction == 0.8
+
+    play_cfg, _ = configs("Go2W-Nav-Climb-v0", play=True)
+    assert "high_platform_sequence" in play_cfg.scene.terrain.terrain_generator.sub_terrains
+    assert play_cfg.commands.base_velocity.class_type is not HighPlatformMixedVelocityCommand

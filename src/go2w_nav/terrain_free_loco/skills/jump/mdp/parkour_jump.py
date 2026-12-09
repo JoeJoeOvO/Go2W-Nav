@@ -168,6 +168,8 @@ class ParkourJumpCommand(CommandTerm):
             ("trigger_y_tolerance", 0.12, True),
             ("latched_stable_duration", 0.25, True),
             ("early_rolling_exit_delay_after_landing", 0.30, False),
+            ("phase_horizon_s", 1.10, True),
+            ("imitation_min_scale", 1.0, True),
         ):
             value = getattr(cfg, name, default)
             if not math.isfinite(value) or (value <= 0 if positive else value < 0):
@@ -286,6 +288,8 @@ class ParkourJumpCommand(CommandTerm):
         self.trigger_speed = torch.full_like(self.reference_time, float("nan"))
         self.trigger_front_leg_x = torch.full_like(self.reference_time, float("nan"))
         self.launch_height = self.bank.states["position"][self.motion_ids, 0, 2].clone()
+        self.launch_foot_z = torch.full((self.num_envs,), 0.086, device=self.device)
+        self.imitation_scale = 1.0
         self.peak_height = self.reference_time.clone()
         self.flight_peak_height = self.reference_time.clone()
         self.reset_mode = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
@@ -348,10 +352,16 @@ class ParkourJumpCommand(CommandTerm):
                 ),
                 -1,
             )
+        if mode == "fixed" and getattr(self.cfg, "phase_in_jump_flag", False):
+            horizon = max(float(getattr(self.cfg, "phase_horizon_s", 1.10)), 0.1)
+            rem_phase = (1.0 - 0.95 * (self.reference_time / horizon)).clamp(0.05, 1.0)
+            jump_flag = self.active.float() * rem_phase
+        else:
+            jump_flag = self.active.float()
         return torch.cat(
             (
                 vel_cmd,
-                self.active.float()[:, None],
+                jump_flag[:, None],
                 self.target_descriptor[:, :1] * has_goal[:, None],
                 landing * has_goal[:, None],
             ),
@@ -454,6 +464,7 @@ class ParkourJumpCommand(CommandTerm):
         self._rolling_exit_resampled[ids] = False
         self.reset_mode[ids] = self._env._parkour_reset_mode[ids]
         self.launch_height[ids] = self.bank.states["position"][self.motion_ids[ids], 0, 2]
+        self.launch_foot_z[ids] = 0.086
         local_z = self.robot.data.root_pos_w[ids, 2] - self._env.scene.env_origins[ids, 2]
         self.peak_height[ids] = (local_z - self.launch_height[ids]).clamp_min(0)
         self.flight_peak_height[ids] = 0
@@ -510,6 +521,14 @@ class ParkourJumpCommand(CommandTerm):
         if step == self._last_step:
             return
         self._last_step = step
+        start_s = int(getattr(self.cfg, "imitation_anneal_start_steps", 0))
+        end_s = int(getattr(self.cfg, "imitation_anneal_end_steps", 0))
+        min_scale = float(getattr(self.cfg, "imitation_min_scale", 1.0))
+        if end_s > start_s and min_scale < 1.0:
+            prog = min(max((step - start_s) / float(end_s - start_s), 0.0), 1.0)
+            self.imitation_scale = 1.0 - prog * (1.0 - min_scale)
+        else:
+            self.imitation_scale = 1.0
         self._sample = None
         self.touchdown_event.zero_()
         self.exit_time[self.rolling_exit] += self._env.step_dt
@@ -553,6 +572,11 @@ class ParkourJumpCommand(CommandTerm):
         self.trigger_speed[ready] = self.robot.data.root_lin_vel_b[ready, 0]
         self.trigger_front_leg_x[ready] = front_leg_x[ready]
         self.launch_height[ready] = local[ready, 2]
+        if ready.any():
+            foot_z_ready = (
+                self.robot.data.body_pos_w[ready][:, self.foot_body_ids, 2] - self._env.scene.env_origins[ready, None, 2]
+            )
+            self.launch_foot_z[ready] = foot_z_ready.mean(dim=-1)
         self.peak_height[ready] = 0
         self.flight_peak_height[ready] = 0
         self.reference_time[ready] = 0
@@ -738,9 +762,14 @@ class ParkourJumpCommand(CommandTerm):
         if not len(ids):
             return
         stop_prob = getattr(self.cfg, "rolling_exit_stop_prob", 0.0)
-        self.vel_command_b[ids, 0] = torch.empty(len(ids), device=self.device).uniform_(0.0, 1.2)
-        self.vel_command_b[ids, 1] = 0.0
-        self.vel_command_b[ids, 2] = torch.empty(len(ids), device=self.device).uniform_(-0.5, 0.5)
+        if getattr(self.cfg, "level_four_wheel_landing", False):
+            self.vel_command_b[ids, 0] = torch.empty(len(ids), device=self.device).uniform_(-0.4, 1.4)
+            self.vel_command_b[ids, 1] = torch.empty(len(ids), device=self.device).uniform_(-0.25, 0.25)
+            self.vel_command_b[ids, 2] = torch.empty(len(ids), device=self.device).uniform_(-0.6, 0.6)
+        else:
+            self.vel_command_b[ids, 0] = torch.empty(len(ids), device=self.device).uniform_(0.0, 1.2)
+            self.vel_command_b[ids, 1] = 0.0
+            self.vel_command_b[ids, 2] = torch.empty(len(ids), device=self.device).uniform_(-0.5, 0.5)
         stop = torch.rand(len(ids), device=self.device) < stop_prob
         self.is_standing_env[ids] = stop
         if stop.any():
@@ -903,6 +932,13 @@ class ParkourJumpCommandCfg(CommandTermCfg):
     latched_stable_duration: float = 0.25
     early_rolling_exit_on_stable: bool = False
     early_rolling_exit_delay_after_landing: float = 0.30
+    phase_in_jump_flag: bool = False
+    phase_horizon_s: float = 1.10
+    imitation_anneal_start_steps: int = 0
+    imitation_anneal_end_steps: int = 0
+    imitation_min_scale: float = 1.0
+    immediate_touchdown_pose_relax: bool = False
+    level_four_wheel_landing: bool = False
     adaptive_flat_sampling: bool = False
     adaptive_sampling_mix: float = 0.5
     adaptive_sampling_ema: float = 0.01
@@ -1051,27 +1087,48 @@ def parkour_reward(env, kind):
     active = term.active | term.finished & ~(term.rolling_exit & (term.exit_time > 0))
     local = robot.data.root_pos_w - env.scene.env_origins
     ascent = active & (term.reference_time <= term.bank.times[term.motion_ids, 1])
-    pose_weight = torch.where(term.reference_time > term.bank.times[term.motion_ids, 2] + 0.25, 0.25, 1.0)
+    if getattr(term.cfg, "immediate_touchdown_pose_relax", False):
+        relaxed = term.touchdown_seen | (term.reference_time > term.bank.times[term.motion_ids, 2])
+    else:
+        relaxed = term.reference_time > term.bank.times[term.motion_ids, 2] + 0.25
+    pose_weight = torch.where(relaxed, 0.25, 1.0)
+    imit_scale = float(getattr(term, "imitation_scale", 1.0))
     if kind == "alive":
         return torch.ones(env.num_envs, device=env.device)
     if kind == "success":
         return (term.completion_ready & term.task_success).float() * torch.where(term.reset_mode <= 2, 1.0, 1.0 / 6.0)
     if kind == "joint_position":
-        err = (robot.data.joint_pos[:, term.leg_ids] - ref["joint_position"]).square().mean(-1)
-        return active * pose_weight * torch.exp(-err / math.radians(15) ** 2)
+        if getattr(term.cfg, "level_four_wheel_landing", False):
+            t_apex = term.bank.times[term.motion_ids, 1]
+            w_land = torch.where(
+                term.touchdown_seen,
+                torch.ones_like(t_apex),
+                ((term.reference_time - (t_apex + 0.04)) / 0.08).clamp(0.0, 1.0),
+            )
+            w_land = torch.where(term.rolling_motion, w_land, torch.zeros_like(w_land))[:, None]
+            target_q = (1.0 - w_land) * ref["joint_position"] + w_land * robot.data.default_joint_pos[:, term.leg_ids]
+            err = (robot.data.joint_pos[:, term.leg_ids] - target_q).square().mean(-1)
+        else:
+            err = (robot.data.joint_pos[:, term.leg_ids] - ref["joint_position"]).square().mean(-1)
+        return imit_scale * active * pose_weight * torch.exp(-err / math.radians(15) ** 2)
     if kind == "joint_velocity":
+        if getattr(term.cfg, "level_four_wheel_landing", False):
+            post_apex = term.rolling_motion & (term.reference_time > term.bank.times[term.motion_ids, 1] + 0.04)
+            jw = torch.where(post_apex, 0.20 * pose_weight, pose_weight)
+        else:
+            jw = pose_weight
         err = (robot.data.joint_vel[:, term.leg_ids] - ref["joint_velocity"]).square().mean(-1)
-        return active * pose_weight * torch.exp(-err / 9.0)
+        return imit_scale * active * jw * torch.exp(-err / 9.0)
     if kind == "base_position":
         err = ((local - ref["position"]) / local.new_tensor([0.15, 0.12, 0.08])).square().mean(-1)
-        return active * torch.exp(-err)
+        return imit_scale * active * torch.exp(-err)
     if kind == "base_velocity":
         target = ref["velocity"].clone()
         gain = getattr(term.cfg, "reference_xy_feedback_gain", 0.0)
         if gain:
             limit = getattr(term.cfg, "reference_xy_feedback_limit", 0.75)
             target[:, :2] += (gain * (ref["position"][:, :2] - local[:, :2])).clamp(-limit, limit)
-        return active * torch.exp(-(robot.data.root_lin_vel_w - target).square().sum(-1) / 0.75**2)
+        return imit_scale * active * torch.exp(-(robot.data.root_lin_vel_w - target).square().sum(-1) / 0.75**2)
     if kind == "landing_lead_error":
         time_left = (term.bank.times[term.motion_ids, 2] - term.reference_time).clamp_min(0)
         position_error = local[:, :2] - ref["position"][:, :2]
@@ -1087,16 +1144,46 @@ def parkour_reward(env, kind):
         return error * torch.where(term.reset_mode <= 2, 1.0, 1.0 / 6.0)
     if kind == "attitude":
         dot = (robot.data.root_quat_w * ref["quaternion"]).sum(-1)
-        return active * (1 - dot.square().clamp(0, 1))
+        ref_att_err = 1 - dot.square().clamp(0, 1)
+        if getattr(term.cfg, "level_four_wheel_landing", False):
+            pg = robot.data.projected_gravity_b
+            t_apex = term.bank.times[term.motion_ids, 1]
+            w_level = torch.where(
+                term.touchdown_seen,
+                torch.ones_like(t_apex),
+                ((term.reference_time - t_apex) / 0.08).clamp(0.0, 1.0),
+            )
+            pitch_err = w_level * pg[:, 0].square() + (1.0 - w_level) * (0.35 * ref_att_err)
+            level_err = pitch_err + pg[:, 1].square()
+            return active * torch.where(term.rolling_motion, level_err, ref_att_err)
+        return active * ref_att_err
     if kind == "angular_velocity":
+        if getattr(term.cfg, "level_four_wheel_landing", False):
+            ang_b = robot.data.root_ang_vel_b
+            landed_or_due = term.touchdown_seen | (term.reference_time >= term.bank.times[term.motion_ids, 2])
+            wy_err = torch.where(
+                landed_or_due,
+                ang_b[:, 1].square(),
+                0.15 * (robot.data.root_ang_vel_w[:, 1] - ref["omega"][:, 1]).square(),
+            )
+            level_omega = ang_b[:, 0].square() + wy_err + ang_b[:, 2].square()
+            ref_omega = (robot.data.root_ang_vel_w - ref["omega"]).square().sum(-1)
+            return active * torch.where(term.rolling_motion, level_omega, ref_omega)
         return active * (robot.data.root_ang_vel_w - ref["omega"]).square().sum(-1)
     if kind == "upward_velocity":
         return ascent * torch.minimum(robot.data.root_lin_vel_w[:, 2].clamp_min(0), ref["velocity"][:, 2].clamp_min(0))
     if kind == "height_error":
-        return active * (local[:, 2] - ref["position"][:, 2]).square()
+        return imit_scale * active * (local[:, 2] - ref["position"][:, 2]).square()
     if kind == "height_tanh":
         return ascent * (1 - torch.tanh((local[:, 2] - ref["position"][:, 2]).abs() / 0.05))
     if kind == "contacts":
+        if getattr(term.cfg, "level_four_wheel_landing", False):
+            ref_c = ref["contacts"].bool()
+            want_4w = term.rolling_motion & (
+                term.touchdown_seen | (term.reference_time >= term.bank.times[term.motion_ids, 2])
+            )
+            target_c = torch.where(want_4w[:, None], torch.ones_like(ref_c), ref_c)
+            return active * (term.contact_state == target_c).float().mean(-1)
         return active * (term.contact_state == ref["contacts"].bool()).float().mean(-1)
     if kind == "airborne":
         return active * term.upward_takeoff * ~ref["contacts"].bool().any(-1) * ~term.contact_state.any(-1)
@@ -1206,4 +1293,96 @@ def parkour_reward(env, kind):
     if kind == "soft_torque_margin":
         torque = robot.data.applied_torque[:, term.all_joint_ids].abs()
         return (torque - term.soft_torque_limits).clamp_min(0.0).square().sum(-1)
+    if kind == "ballistic_apex":
+        main_air = active & term.upward_takeoff & ~term.touchdown_seen & ~term.contact_state.any(-1)
+        vz_pos = robot.data.root_lin_vel_w[:, 2].clamp_min(0.0)
+        cur_h = (local[:, 2] - term.launch_height).clamp_min(0.0)
+        pred_apex = torch.maximum(term.flight_peak_height, cur_h + vz_pos.square() / (2.0 * 9.81))
+        target_h = term.target_descriptor[:, 0]
+        return main_air * torch.exp(-((pred_apex - target_h) / 0.045).square())
+    if kind == "ballistic_landing":
+        main_air = active & term.upward_takeoff & ~term.touchdown_seen & ~term.contact_state.any(-1)
+        vz = robot.data.root_lin_vel_w[:, 2]
+        dz = (local[:, 2] - term.launch_height).clamp_min(0.0)
+        disc = (vz.square() + 2.0 * 9.81 * dz).clamp_min(0.0)
+        t_rem = ((vz + torch.sqrt(disc)) / 9.81).clamp(0.0, 1.0)
+        pred_xy = local[:, :2] + t_rem[:, None] * robot.data.root_lin_vel_w[:, :2]
+        err_xy = (pred_xy - term.target_descriptor[:, 1:]).norm(dim=-1)
+        return main_air * torch.exp(-(err_xy / 0.11).square())
+    if kind == "phase_wheel_velocity":
+        airborne = ~term.contact_state
+        descent = active & (term.reference_time > term.bank.times[term.motion_ids, 1])
+        omega_match = (robot.data.root_lin_vel_b[:, 0] / 0.086).clamp(-18.0, 20.0)
+        omega_target = torch.where(descent, omega_match, torch.zeros_like(omega_match))
+        wheel_vel = robot.data.joint_vel[:, term.wheel_ids]
+        return ((wheel_vel - omega_target[:, None]).square() * airborne.float()).mean(dim=-1)
+    if kind == "wheel_landing_match":
+        descent_air = (
+            active
+            & term.upward_takeoff
+            & ~term.touchdown_seen
+            & ~term.contact_state.any(-1)
+            & (term.reference_time > term.bank.times[term.motion_ids, 1])
+        )
+        omega_match = (robot.data.root_lin_vel_b[:, 0] / 0.086).clamp(-18.0, 20.0)
+        wheel_vel = robot.data.joint_vel[:, term.wheel_ids]
+        err_sq = (wheel_vel - omega_match[:, None]).square().mean(dim=-1)
+        return descent_air * torch.exp(-err_sq / 16.0)
+    if kind == "foot_hurdle_clearance":
+        near_apex = (
+            active
+            & term.upward_takeoff
+            & ~term.touchdown_seen
+            & ((term.reference_time - term.bank.times[term.motion_ids, 1]).abs() <= 0.08)
+        )
+        foot_z = robot.data.body_pos_w[:, term.foot_body_ids, 2] - env.scene.env_origins[:, None, 2]
+        foot_lift = foot_z - term.launch_foot_z[:, None]
+        req_lift = (0.75 * term.target_descriptor[:, 0]).clamp(0.06, 0.18)[:, None]
+        deficit = (req_lift - foot_lift).clamp_min(0.0)
+        return near_apex * deficit.square().mean(dim=-1)
+    if kind == "prelanding_level":
+        pre_or_land = (
+            active
+            & term.rolling_motion
+            & (term.reference_time >= term.bank.times[term.motion_ids, 2] - 0.08)
+        )
+        return pre_or_land * robot.data.projected_gravity_b[:, :2].square().sum(-1)
+    if kind == "active_roll_yaw_rate":
+        straight_active = active & term.rolling_motion & (term.target_descriptor[:, 2].abs() < 0.03)
+        ang_b = robot.data.root_ang_vel_b
+        return straight_active * (ang_b[:, 0].square() + ang_b[:, 2].square())
+    if kind == "four_wheel_coplanar":
+        t_apex = term.bank.times[term.motion_ids, 1]
+        w_cop = torch.where(
+            term.touchdown_seen,
+            torch.ones_like(t_apex),
+            ((term.reference_time - (t_apex + 0.04)) / 0.08).clamp(0.0, 1.0),
+        )
+        gate = active & term.rolling_motion & (term.upward_takeoff | term.touchdown_seen)
+        foot_z = robot.data.body_pos_w[:, term.foot_body_ids, 2] - env.scene.env_origins[:, None, 2]
+        z_dev = foot_z - foot_z.mean(dim=-1, keepdim=True)
+        return gate * w_cop * z_dev.square().sum(dim=-1)
+    if kind == "four_wheel_touchdown":
+        landing_phase = (
+            active
+            & term.rolling_motion
+            & term.upward_takeoff
+            & (
+                term.touchdown_seen
+                | ((term.reference_time > term.bank.times[term.motion_ids, 1]) & term.contact_state.any(-1))
+            )
+        )
+        return landing_phase * term.contact_state.all(-1).float()
+    if kind == "partial_wheel_contact":
+        landing_phase = (
+            active
+            & term.rolling_motion
+            & term.upward_takeoff
+            & (
+                term.touchdown_seen
+                | ((term.reference_time > term.bank.times[term.motion_ids, 1]) & term.contact_state.any(-1))
+            )
+        )
+        missing_frac = (4.0 - term.contact_state.float().sum(-1)) / 4.0
+        return landing_phase * missing_frac
     raise ValueError(f"Unknown parkour reward: {kind}")

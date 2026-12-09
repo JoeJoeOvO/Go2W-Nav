@@ -71,6 +71,13 @@ class Go2WParkourGoalGridCommandsCfg(Go2WParkourCommandsCfg):
         latched_stable_duration=0.25,
         early_rolling_exit_on_stable=True,
         early_rolling_exit_delay_after_landing=0.30,
+        phase_in_jump_flag=False,
+        phase_horizon_s=1.10,
+        imitation_anneal_start_steps=800 * 24,
+        imitation_anneal_end_steps=3800 * 24,
+        imitation_min_scale=0.35,
+        immediate_touchdown_pose_relax=True,
+        level_four_wheel_landing=True,
         adaptive_flat_sampling=True,
         adaptive_sampling_mix=0.5,
         adaptive_sampling_ema=0.01,
@@ -162,15 +169,29 @@ class Go2WParkourGoalGridRewardsCfg(Go2WParkourRewardsCfg):
     inactive_leg_vel = reward("inactive_leg_vel", -0.05)
     inactive_leg_action_rate = reward("inactive_leg_action_rate", -0.2)
 
-    reference_attitude = reward("attitude", -10.0)
-    reference_angular_velocity = reward("angular_velocity", -2.5)
-    straight_jump_leg_symmetry = reward("active_straight_leg_symmetry", -0.5)
+    reference_attitude = reward("attitude", -16.0)
+    reference_angular_velocity = reward("angular_velocity", -3.0)
+    straight_jump_leg_symmetry = reward("active_straight_leg_symmetry", -1.2)
+    active_roll_yaw_rate = reward("active_roll_yaw_rate", -1.5)
+    prelanding_level = reward("prelanding_level", -14.0)
+    four_wheel_coplanar = reward("four_wheel_coplanar", -180.0)
+    four_wheel_touchdown = reward("four_wheel_touchdown", 12.0)
+    partial_wheel_contact = reward("partial_wheel_contact", -10.0)
+
+    ballistic_apex = reward("ballistic_apex", 18.0)
+    ballistic_landing = reward("ballistic_landing", 28.0)
+    foot_hurdle_clearance = reward("foot_hurdle_clearance", -120.0)
+
+    jump_wheel_velocity = None
+    phase_wheel_velocity = reward("phase_wheel_velocity", -0.003)
+    wheel_landing_match = reward("wheel_landing_match", 4.0)
 
     torques = Go2WParkourRewardsCfg().torques.replace(weight=-1.5e-3)
-    action_rate = Go2WParkourRewardsCfg().action_rate.replace(weight=-0.25)
-    action_smoothness = Go2WParkourRewardsCfg().action_smoothness.replace(weight=-0.025)
-    landing_vertical_velocity = reward("landing_vz", -6.0)
-    contact_impact = reward("contact_impact", -1.5e-3)
+    dof_acc = Go2WParkourRewardsCfg().dof_acc.replace(weight=-2.5e-7)
+    action_rate = Go2WParkourRewardsCfg().action_rate.replace(weight=-0.30)
+    action_smoothness = Go2WParkourRewardsCfg().action_smoothness.replace(weight=-0.08)
+    landing_vertical_velocity = reward("landing_vz", -8.0)
+    contact_impact = reward("contact_impact", -2.5e-3)
     soft_vel_margin = reward("soft_vel_margin", -0.5)
     soft_torque_margin = reward("soft_torque_margin", -0.15)
 

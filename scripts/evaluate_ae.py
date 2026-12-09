@@ -40,9 +40,9 @@ try:
   if hasattr(c,'debug_vis'):c.debug_vis=False
  if a.skill=='gait':cfg.commands.base_velocity.resampling_time_range=(100.,100.)
  if a.skill=='climb':
-  cfg.scene.terrain.terrain_generator.num_cols=2
+  cfg.scene.terrain.terrain_generator.num_cols=40
   cfg.scene.terrain.max_init_terrain_level=35
-  cfg.scene.terrain.terrain_generator.curriculum=False;cfg.curriculum.terrain_levels=None
+  cfg.scene.terrain.terrain_generator.curriculum=True;cfg.curriculum.terrain_levels=None
  from go2w_nav.common.skill_components.unitree_actuators import UnitreeActuatorCfg, UnitreeActuator
  for motor in cfg.scene.robot.actuators.values():
   if not isinstance(motor,UnitreeActuatorCfg) or (motor.min_delay,motor.max_delay)!=(1,4):raise ValueError('Evaluation requires UnitreeActuatorCfg delays 1..4')
@@ -123,7 +123,10 @@ try:
    for i in finished.nonzero().flatten().tolist():
     r={'env_id':i,**{k:float(v[i]) for k,v in sums.items()},'terminated':bool(base.termination_manager.terminated[i]),
        'termination_terms':{name:bool(base.termination_manager.get_term(name)[i]) for name in base.termination_manager.active_terms}}
-    if a.skill=='climb':r.update(platform_crossed_proxy=bool(crossed[i]&~deviated[i]),terrain_level=int(base.scene.terrain.terrain_levels[i]))
+    if a.skill=='climb':
+     from go2w_nav.terrain_free_loco.skills.climb.envs.high_platform_env_cfg import high_platform_env_mask
+     on_plat=bool(high_platform_env_mask(base)[i])
+     r.update(on_platform=on_plat,platform_crossed_proxy=bool(on_plat and crossed[i] and ~deviated[i]),terrain_level=int(base.scene.terrain.terrain_levels[i]))
     if a.skill=='jump':
      r.update({key:float(snap[key][i]) for key in ['flight_peak_height','reset_mode']})
      r.update({key:bool(snap[key][i]) for key in ['touchdown_seen','air_seen','task_success']})
