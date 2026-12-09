@@ -1,0 +1,10 @@
+{
+  "source_checkpoint": "outputs/latent_flow/20261209_empirical12_v1/best.pt",
+  "sha256": "de48e402612bf159a5a1d435b61e54d9fc0b5c9e2fc48f175894bb71b1fdfe62",
+  "latent_dim": 12,
+  "selection": "latest locally available run/checkpoint; AE and Flow use saved best checkpoint",
+  "copied_on": "2026-12-09",
+  "original_retained": true,
+  "epoch": 45,
+  "ae_sha256": "f4ca2b5c2ab282eda91b01b7cd325638e404b631e8cd8665728b98c32066d58c"
+}

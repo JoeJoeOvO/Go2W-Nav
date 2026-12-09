@@ -1,0 +1,11 @@
+{
+  "source_checkpoint": "outputs/data_analysis/planner12_6000_latent_20261209/checkpoint.pt",
+  "sha256": "4989b5a5d02e061cab56c82b6ed461a7f3c09642beba40ce9f44565842c11810",
+  "latent_dim": 12,
+  "selection": "latest locally available run/checkpoint; AE and Flow use saved best checkpoint",
+  "copied_on": "2026-12-09",
+  "original_retained": true,
+  "iteration": 6000,
+  "ae_sha256": "f4ca2b5c2ab282eda91b01b7cd325638e404b631e8cd8665728b98c32066d58c",
+  "flow_sha256": "de48e402612bf159a5a1d435b61e54d9fc0b5c9e2fc48f175894bb71b1fdfe62"
+}

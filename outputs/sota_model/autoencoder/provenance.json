@@ -1,0 +1,14 @@
+{
+  "source_checkpoint": "outputs/autoencoder/20261208_success_ae12_total2000_finish_v1/best.pt",
+  "sha256": "f4ca2b5c2ab282eda91b01b7cd325638e404b631e8cd8665728b98c32066d58c",
+  "latent_dim": 12,
+  "selection": "latest locally available run/checkpoint; AE and Flow use saved best checkpoint",
+  "copied_on": "2026-12-09",
+  "original_retained": true,
+  "epoch": 509,
+  "skill_checkpoint_hashes": {
+    "gait": "17e63fa90614e320960e1d81e4d755f56c79ffe6e0751a0c0f82a833111f57ac",
+    "climb": "fedb03cfb3d7fc0db6a73216a09b9b97716a051ea9cf987f3855787887399f4b",
+    "jump": "0eb5624e85dd4d53a744c7dfd2c1bac606a3d08754959fa9206db76b18f2f578"
+  }
+}
