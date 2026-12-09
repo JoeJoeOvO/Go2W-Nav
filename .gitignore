@@ -28,3 +28,7 @@ logs/
 !/scripts/train_planner.py
 !/scripts/play_planner.py
 !/scripts/evaluate_planner.py
+!/scripts/train_conditional_flow_score.py
+!/scripts/score_conditional_flow.py
+!/scripts/train_conditional_flow.py
+!/scripts/evaluate_conditional_flow.py

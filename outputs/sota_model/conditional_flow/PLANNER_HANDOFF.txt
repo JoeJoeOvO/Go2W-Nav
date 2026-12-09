@@ -1,0 +1,50 @@
+Conditional Flow 训练交接（2026-12-09）
+
+本轮只训练先验，未修改 Planner 或训练 Planner。无辅助评分 loss。
+
+模型：本目录 best.pt；使用 load_conditional_flow 读取。
+对应 AE：outputs/autoencoder/20261208_success_ae12_total2000_finish_v1/best.pt
+AE SHA256：f4ca2b5c2ab282eda91b01b7cd325638e404b631e8cd8665728b98c32066d58c
+控制时间间隔：0.02 秒。历史长度3，latent维度12。
+
+接口：
+from go2w_nav.terrain_free_loco.latent_flow.conditional import load_conditional_flow
+flow, metadata = load_conditional_flow(model_path, device)
+flow.eval().requires_grad_(False)
+# history.shape = [N, 3, 12], 从最旧到最新，传入原始 AE latent。
+# 不要在调用前自行标准化；模型内部处理条件归一化。
+# x.shape = [N,12]，为 Planner 的输出。
+w = 3 * torch.tanh(x / 3)
+z = flow.inverse(w, history)
+action = decoder.decode(z)
+history = torch.cat([history[:, 1:], z[:, None]], dim=1)
+
+正向接口 flow(z, history) -> (w, log_abs_det)。
+模型预处理：目标 atanh 后用训练目标统计标准化；历史 raw z 用训练历史统计标准化，随后直接展开36维进入每个 coupling 层。
+架构：8个仿射 coupling；每层两层128宽度SiLU网络；direct_history=True。
+原有历史编码器版本仍可通过相同 loader 加载；本模型 architecture 明确标识 direct_history=True。
+不需要 score_conditional_flow.py，当前模型没有评分惩罚校准项。
+
+训练数据：同轨迹、同机器人、同split、连续控制步的四帧窗口；每个连续片段前三帧只作为条件，从第四帧起计入目标loss。保持轨迹级原始train/val/test划分。
+采样按有效窗口实际比例；窗口和来源shard_id/target_step已缓存，config.json记录manifest哈希、AE哈希与数据统计。
+
+Reset：必须清空对应环境的历史。模型未定义历史不足时的行为，也未训练零历史或填充历史。启动前三帧由后续Planner实现明确处理；不得沿用上一episode历史。
+更新历史保存生成的z，不默认再做E(D(z))。后续若有动作裁剪/滤波，应单独评估条件与执行动作不一致的问题。
+模型冻结不等于整个Planner计算都可以无条件no_grad：是否保留通过映射的梯度由Planner算法决定。
+
+训练：300轮，最佳298轮，训练约144.8秒。训练目标为12维总条件负对数似然。
+测试：正确历史优于无条件；错误历史/倒序历史/仅打乱更早两帧明显变差。可逆往返误差<1e-6。
+
+重要限制：evaluation/report.json 的32步自回归测试从真实三帧启动，每步采样标准高斯w，未使用3*tanh限制，也没有状态反馈/Planner。与各技能训练latent最近邻的距离随步数增加，Jump尤其明显；生成序列个别latent出现浮点tanh饱和。该结果不等价于机器人失败率或受限Planner表现。初始化测试选用有32步连续目标的测试片段，可能偏向较长的jump片段。
+条件NLL提升仅说明学习到了历史相关性，不证明生成的闭环策略更好。后续需要Planner闭环与无条件版本对照。
+
+文件：
+config.json：数据与架构。
+metrics.jsonl：各轮loss、学习率。
+training_report.json：训练时间、最佳轮次与测试NLL。
+evaluation/report.json：历史消融、正反变换和自回归诊断。
+evaluation/training_and_rollout.png：loss和自回归偏移曲线。
+*_windows.npz：连续四帧原始AE latent，split及源shard_id/target_step。
+
+入口：scripts/train_conditional_flow.py、scripts/evaluate_conditional_flow.py。
+测试：tests/test_conditional_prior.py；旧接口兼容测试 tests/test_conditional_flow.py。

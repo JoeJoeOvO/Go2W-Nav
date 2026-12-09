@@ -1,0 +1,55 @@
+{
+  "ae_sha256": "f4ca2b5c2ab282eda91b01b7cd325638e404b631e8cd8665728b98c32066d58c",
+  "ae_path": "/home/joey/\u6587\u6863/ChatGPT/Barrier Policy Optimization/Go2W-Nav/outputs/autoencoder/20261208_success_ae12_total2000_finish_v1/best.pt",
+  "data": "/home/joey/\u6587\u6863/ChatGPT/Barrier Policy Optimization/Go2W-Nav/outputs/action_datasets/20261208_success12_v1/formal",
+  "audit": {
+    "gait": {
+      "frames": 300000,
+      "trajectories": 500,
+      "excluded_gap_windows": 0,
+      "windows": {
+        "0": 205965,
+        "1": 44775,
+        "2": 47760
+      },
+      "manifest_sha256": "f256106b901623f11cc827ae86b3d1aa156b38b8ddcfa2eb4927f579a9a3bfc9"
+    },
+    "climb": {
+      "frames": 202594,
+      "trajectories": 1000,
+      "excluded_gap_windows": 0,
+      "windows": {
+        "0": 136602,
+        "1": 30892,
+        "2": 32100
+      },
+      "manifest_sha256": "5bf5a1b85a0afd4d59020a026962d41f7571c54ea8bfe8226cef9d3b706c02f9"
+    },
+    "jump": {
+      "frames": 42418,
+      "trajectories": 1000,
+      "excluded_gap_windows": 0,
+      "windows": {
+        "0": 27407,
+        "1": 5786,
+        "2": 6225
+      },
+      "manifest_sha256": "dfa56acb67685d8f21972afac2cf4683acd2f57efc7e1121af52ffbb682c1449"
+    }
+  },
+  "step_dt": 0.02,
+  "sampling": "empirical windows, once per epoch",
+  "batch_size": 3072,
+  "seed": 42,
+  "epochs": 300,
+  "patience": 30,
+  "target_preprocessing": "atanh then train target mean/std",
+  "history_preprocessing": "raw AE latent standardized with train-history mean/std; oldest first",
+  "objective": "conditional NLL summed over 12 dimensions, no auxiliary loss",
+  "architecture": {
+    "history_length": 3,
+    "layers": 8,
+    "hidden": 128,
+    "direct_history": true
+  }
+}

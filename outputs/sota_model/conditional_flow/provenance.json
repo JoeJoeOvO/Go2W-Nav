@@ -1,0 +1,14 @@
+{
+  "source_directory": "/home/joey/\u6587\u6863/ChatGPT/Barrier Policy Optimization/Go2W-Nav/outputs/conditional_flow/20261209_history3_empirical12_v1",
+  "model_sha256": "281680af9f8151b008b7bc4e5e8d58217dd5bbc68244307188b0112ef03c80d3",
+  "ae_sha256": "f4ca2b5c2ab282eda91b01b7cd325638e404b631e8cd8665728b98c32066d58c",
+  "best_epoch": 298,
+  "copied_files": [
+    "best.pt",
+    "config.json",
+    "training_report.json",
+    "PLANNER_HANDOFF.txt"
+  ],
+  "date": "2026-12-09",
+  "original_outputs_preserved": true
+}
