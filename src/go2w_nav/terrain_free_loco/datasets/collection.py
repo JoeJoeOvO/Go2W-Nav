@@ -35,7 +35,14 @@ def collect(args):
         cfg, agent = jump_collection_config(args.num_envs, args.device, args.seed)
     else:
         from .gait_config import gait_collection_config
-        cfg, agent = gait_collection_config(args.num_envs, args.device, args.seed)
+        cfg, agent = gait_collection_config(args.num_envs, args.device, args.seed, max_episode_steps=3000 if getattr(args,'gait_grid',False) else 600)
+        if getattr(args,'gait_grid',False):
+            from .gait_grid import ROLLING_YAW_LIMIT
+            cfg.commands.base_velocity.resampling_time_range=(1e9,1e9)
+            cfg.commands.base_velocity.rolling_yaw_rate_limit=ROLLING_YAW_LIMIT
+    if getattr(args, 'gait_approach', False):
+        from .skill_handoff import handoff_config
+        cfg, agent, handoff_line = handoff_config(args.skill, args.num_envs, args.device, args.seed)
     cfg.seed = args.seed
     cfg.sim.device = args.device
     cfg.scene.num_envs = args.num_envs
@@ -127,9 +134,33 @@ def collect(args):
             start='takeoff reference line - 0.2m', end='commanded target x + 0.2m',
             margin_m=0.2, inclusive=True, note='Position filter only; not measured touchdown or success')
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2))
+    if getattr(args,'gait_grid',False):
+        from .grid_collection import collect_grid
+        collect_grid(args,env,policy,manifest,output)
+        return
     if args.trajectories:
         from .trajectory_collection import collect_trajectories
-        collect_trajectories(args, env, policy, manifest, output, climb_bounds)
+        handoff = None
+        if getattr(args, 'gait_approach', False):
+            from .skill_handoff import SkillHandoff, gait_observations
+            gs = torch.load(args.gait_checkpoint, map_location='cpu', weights_only=False)
+            if gs['task'] != TASKS['gait'] or gs['cfg'].get('clip_actions') != clip:
+                raise ValueError('Gait checkpoint task/clipping mismatch')
+            pc = dict(gs['cfg']['policy']); pc.pop('class_name')
+            gp = ActorCritic(gait_observations(obs), gs['cfg']['obs_groups'], env.num_actions, **pc).to(args.device)
+            gp.load_state_dict(gs['model_state_dict'], strict=True)
+            gp.eval().requires_grad_(False)
+            handoff = SkillHandoff(env, args.skill, handoff_line, gp, policy)
+            manifest['handoff'] = dict(root_x_line=handoff_line, approach_gait='rolling/trot/bound, balanced attempts', body_height_range=list(cfg.commands.gait_velocity.body_height),
+                gait_checkpoint=str(args.gait_checkpoint), gait_checkpoint_sha256=sha256(args.gait_checkpoint),
+                record_start_x=handoff_line-.6, controller_id={'0':'approach_gait','1':args.skill,'2':'departure_gait'},
+                departure='climb: back+0.3m and grounded upright; jump: airborne then grounded upright; independent uniform gait and height; record departure for 0.5s then terminate',
+                note='Continuous same-episode actions; preserve crossing windows for conditional Flow')
+            manifest['spatial_selection'].update(start=handoff_line-.6,
+                note='Retain 0.6m before takeover, followed by specialist segment; episode_step identifies any gaps')
+            if climb_bounds is not None:
+                manifest['spatial_selection']['bounds_m'] = [handoff_line-.6, climb_bounds[1]]
+        collect_trajectories(args, env, policy, manifest, output, climb_bounds, handoff=handoff)
         return
     ids = torch.arange(env.num_envs, device=args.device)
     episode = torch.zeros_like(ids)

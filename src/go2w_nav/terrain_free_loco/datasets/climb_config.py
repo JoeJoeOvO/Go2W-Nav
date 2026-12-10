@@ -29,7 +29,8 @@ def climb_collection_config(num_envs, device, seed, max_episode_steps=600):
     cfg.observations.critic.enable_corruption = False
     cfg.scene.terrain.terrain_generator.num_cols = 2
     cfg.scene.terrain.max_init_terrain_level = 35
-    cfg.scene.terrain.terrain_generator.curriculum = False
+    # Organize terrain rows by height; runtime terrain curriculum stays disabled.
+    cfg.scene.terrain.terrain_generator.curriculum = True
     cfg.curriculum.terrain_levels = None
     # Nominal spawn was 1.5m from the front edge; move back another metre.
     cfg.events.reset_base.params['pose_range'] = {
@@ -45,4 +46,12 @@ def climb_collection_config(num_envs, device, seed, max_episode_steps=600):
     platform = cfg.scene.terrain.terrain_generator.sub_terrains['high_platform']
     bounds = climb_window(platform.platform_start_x, platform.platform_length,
                           platform.spawn_x, CLIMB_MARGIN_M)
+    from isaaclab.managers import TerminationTermCfg
+    from .trajectory_rules import climb_success
+    front = platform.platform_start_x - platform.spawn_x
+    cfg.terminations.task_succeeded = TerminationTermCfg(func=climb_success, params=dict(
+        platform_front=front, platform_back=front+platform.platform_length,
+        platform_half_width=platform.platform_width/2, finish_x=bounds[1],
+        height_range=platform.platform_height_range, num_height_levels=platform.num_height_levels,
+        stable_seconds=.3))
     return cfg, agent, bounds

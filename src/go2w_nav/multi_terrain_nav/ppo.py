@@ -38,16 +38,33 @@ def terrain_statistics(episodes, group_by=('terrain',)):
     return result
 
 
+def task_statistics(episodes):
+    """Count complete curriculum tasks, never intermediate goal successes."""
+    result = {}
+    for ep in episodes:
+        if 'task_complete' not in ep or not ep.get('episode_end', False):
+            continue
+        row = result.setdefault(ep['terrain'],dict(tasks=0,successes=0,failures=0,timeouts=0))
+        row['tasks'] += 1
+        row['successes'] += int(ep['task_complete'])
+        row['failures'] += int(ep['failure'])
+        row['timeouts'] += int(ep['timeout'])
+    for row in result.values():
+        row['success_rate'] = row['successes']/row['tasks']
+    return result
+
+
 class PlannerPPO:
     def __init__(self, env, output, ae_checkpoint, ae_sha256):
         self.env, self.cfg, self.output = env, env.config, output
         self.latent_dim = int(ae_checkpoint.get("latent_dim", 16))
-        self.policy = LatentActorCritic(self.latent_dim, 3*self.latent_dim if self.cfg.conditional_flow else 0).to(env.device)
+        self.policy = LatentActorCritic(self.latent_dim, 3*self.latent_dim if self.cfg.conditional_flow else 0, self.cfg.state_dependent_std).to(env.device)
         if self.cfg.action_mapping == "flow":
             torch.nn.init.zeros_(self.policy.actor.weight)
             torch.nn.init.zeros_(self.policy.actor.bias)
             with torch.no_grad():
-                self.policy.log_std.zero_()
+                if not self.cfg.state_dependent_std:
+                    self.policy.log_std.zero_()
         if multi.active():
             for tensor in self.policy.state_dict().values():
                 torch.distributed.broadcast(tensor, src=0)
@@ -83,6 +100,12 @@ class PlannerPPO:
             state = artifact['model']
             self.flow = ConditionalLatentFlow(*(state[k] for k in ['mean', 'std', 'history_mean', 'history_std']),
                 **artifact['architecture']).to(self.env.device)
+            if 'planner_initial_history' not in artifact:
+                with torch.no_grad():
+                    neutral = self.env.decoder.encode(torch.zeros(1,16,device=self.env.device))
+                artifact = dict(artifact, planner_initial_history=neutral.repeat(3,1).cpu(),
+                                planner_history_initialization='new AE encoded zero action, repeated; no physical warmup')
+                self.flow_artifact = artifact
             initial = artifact['planner_initial_history'].to(self.env.device)
             if initial.shape != (3, self.latent_dim) or not torch.isfinite(initial).all():
                 raise ValueError('Invalid initial latent history')
@@ -96,6 +119,8 @@ class PlannerPPO:
 
     def flow_coordinates(self, raw):
         raw = raw.float()
+        if self.cfg.flow_activation == 'identity':
+            return raw
         bound = self.cfg.flow_bound
         if self.cfg.flow_activation == 'gaussian_weighted':
             # Clamp only the numerically underflowed tails to avoid inf * 0.
@@ -209,6 +234,7 @@ class PlannerPPO:
         rows = {k: [] for k in ('raw', 'logprob', 'value', 'next_value', 'reward', 'terminated', 'done')}
         episodes = []
         regularization = {}
+        reward_components = {}
 
         flow_stats = torch.zeros(6, device=dev)
         for t in range(h):
@@ -231,6 +257,8 @@ class PlannerPPO:
             rows['terminated'].append(terminated)
             rows['done'].append(done)
             episodes.extend(info)
+            for name, component in getattr(env, 'reward_components', {}).items():
+                reward_components[name] = reward_components.get(name,0.)+component
             for name, cost in getattr(env, 'reward_terms', {}).items():
                 regularization[name] = regularization.get(name, 0.) + cost
 
@@ -260,6 +288,7 @@ class PlannerPPO:
         self.flow_metrics = dict(zip(('flow_w_second_moment', 'flow_w_abs_gt3_fraction',
             'flow_z_saturation_fraction', 'flow_policy_std_mean', 'flow_raw_second_moment',
             'flow_w_abs_gt2p9_fraction'), (flow_stats/h).tolist())) if self.flow is not None else {}
+        self.collection_reward_components = {k:float(v/h) for k,v in reward_components.items()}
         self.collection_regularization = {k: float(v / h) for k, v in regularization.items()}
         data = {k: torch.stack(v) for k, v in rows.items() if v}
         data['occ_uid'] = occ_uid
@@ -327,10 +356,8 @@ class PlannerPPO:
                     with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=self.use_bf16):
                         vis = self.policy.visual(occ_mb)
                         vis_rep = vis[local_map]
-                        mean, value = self.policy.forward_tensors(proprio[t_idx], goal[t_idx], vis_rep)
-                    mean = mean.float()
-                    value = value.float()
-                    distribution = Normal(mean, self.policy.log_std.clamp(-5, 1).exp().float())
+                        distribution, value = self.policy.distribution_tensors(proprio[t_idx], goal[t_idx], vis_rep)
+                    mean = distribution.mean
                     logprob = distribution.log_prob(raw_all[t_idx]).sum(-1)
                     logratio = logprob - logprob_all[t_idx]
                     ratio = logratio.exp()
@@ -386,6 +413,8 @@ class PlannerPPO:
             cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
             flow=self.flow_artifact, flow_sha256=self.flow_sha256,
             action_interface=self.env.interface, format_version=1, latent_support=self.support_artifact)
+        if self.env.goal_tasks is not None:
+            checkpoint['goal_curriculum'] = {k:getattr(self.env.goal_tasks,k).cpu() for k in self.env.goal_tasks.fields}
         temporary = path.with_suffix('.tmp')
         torch.save(checkpoint, temporary)
         temporary.replace(path)
@@ -402,6 +431,9 @@ class PlannerPPO:
         self.iteration, self.samples = checkpoint['iteration'], checkpoint['samples']
         for key, field in [('terrain_levels', 'level'), ('curriculum_episodes', 'episodes'), ('curriculum_wins', 'wins')]:
             getattr(self.env, field).copy_(checkpoint[key].to(self.env.device))
+        if self.env.goal_tasks is not None:
+            for k in self.env.goal_tasks.fields:
+                getattr(self.env.goal_tasks,k).copy_(checkpoint['goal_curriculum'][k].to(self.env.device))
         torch.set_rng_state(checkpoint['torch_rng'].cpu())
         if checkpoint['cuda_rng'] is not None and torch.cuda.is_available():
             torch.cuda.set_rng_state_all([s.cpu() for s in checkpoint['cuda_rng']])
@@ -438,9 +470,16 @@ class PlannerPPO:
             metrics.update(iteration=self.iteration, samples=self.samples, seconds=time.monotonic()-start,
                 rank=self.cfg.rank, local_samples=self.cfg.horizon*self.cfg.num_envs,
                 mean_step_reward=float(data['reward'].mean()), episodes=len(episodes), per_terrain=terrain_statistics(episodes),
+                per_terrain_task=task_statistics(episodes),
+                navigation_stage_counts=(torch.bincount(self.env.goal_tasks.stage,minlength=5).tolist() if self.env.goal_tasks is not None else []),
+                collision_failures=sum(ep.get('collision_failure',False) for ep in episodes),
+                boundary_violations=sum(ep.get('boundary_violation',False) for ep in episodes),
                 terrain_level_counts=torch.bincount(self.env.level, minlength=6).tolist(),
                 per_terrain_level=terrain_statistics(episodes, ('terrain', 'level')),
                 per_goal_type=terrain_statistics(episodes, ('terrain', 'goal_type', 'cross_terrain')),
+                per_navigation_stage=terrain_statistics(episodes, ('navigation_stage', 'terrain')),
+                completed_tasks=sum(ep.get('task_complete',False) for ep in episodes),
+                reward_components=self.collection_reward_components,
                 regularization_costs=self.collection_regularization)
             with (self.output / 'metrics.jsonl').open('a') as f:
                 f.write(json.dumps(metrics) + '\n')

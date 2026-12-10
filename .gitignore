@@ -37,3 +37,5 @@ logs/
 !/outputs/video/planner_20261210_162319.mp4
 !/outputs/video/planner_20261210_162953.mp4
 !/outputs/video/planner_20261210_164430.mp4
+
+!/scripts/play_skill_handoff.py

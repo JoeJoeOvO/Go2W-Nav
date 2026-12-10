@@ -50,6 +50,15 @@ class SurfaceGoalSampler:
                     xy[tile, lo:hi, 1] = (torch.rand(hi-lo, device=self.device) * 2-1) * 1.25
                     kind[tile, lo:hi] = label
                 kind[tile, 256:] = 5
+        # Reserve supported far-side landing patches for sequenced obstacle tasks.
+        for tile in range(n):
+            family = tile % 9
+            if getattr(self.cfg, "goal_curriculum", False) and family in (6, 7, 8):
+                lo, hi = (1., 3.) if family == 7 else ((-.3, 2.5) if family == 8 else (-.8, 2.))
+                xy[tile, 320:352, 0] = lo + torch.rand(32, device=self.device)*(hi-lo)
+                xy[tile, 320:352, 1] = (torch.rand(32, device=self.device)*2-1)*.6
+                xy[tile, 352:384, 0] = -5.+torch.rand(32, device=self.device)*2.2
+                xy[tile, 352:384, 1] = (torch.rand(32, device=self.device)*2-1)*.6
         pos = self.centers[:, None, :].expand(-1, count, -1).clone()
         pos[..., :2] += xy
         offsets = pos.new_tensor([[0, 0], [.20, .12], [.20, -.12], [-.20, .12], [-.20, -.12]])

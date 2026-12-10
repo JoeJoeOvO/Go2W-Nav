@@ -3,6 +3,17 @@ from dataclasses import dataclass
 
 @dataclass
 class PlannerConfig:
+    state_dependent_std: bool = False  # False keeps old checkpoints loadable.
+    goal_curriculum: bool = False
+    collision_reset: bool = False
+    exempt_platform_contacts: bool = False
+    local_navigation_only: bool = False
+    platform_base_contact_only: bool = False
+    navigation_initial_stage: int = 0
+    navigation_stage_trials: int = 32
+    collision_force: float = 30.0
+    collision_hard_force: float = 150.0
+    collision_duration: float = 0.06
     single_robot_playback: bool = False
     # Old checkpoints explicitly select version 1 when loaded.
     navigation_version: int = 2
@@ -13,12 +24,12 @@ class PlannerConfig:
     goal_max_distance: float = 28.0
     goal_height_tolerance: float = 0.15
     tilt_limit_degrees: float = 35.0
-    tilt_weight: float = 0.5
-    angular_velocity_weight: float = 0.01
+    tilt_weight: float = 0.0
+    angular_velocity_weight: float = 0.0
     joint_limit_weight: float = 1.0
-    joint_acceleration_weight: float = 1e-7
-    hip_deviation_weight: float = 0.1
-    undesired_contact_weight: float = 0.5
+    joint_acceleration_weight: float = 0.0
+    hip_deviation_weight: float = 0.0
+    undesired_contact_weight: float = 0.0
     num_envs: int = 36
     seed: int = 42
     total_envs: int = 0
@@ -33,13 +44,13 @@ class PlannerConfig:
     episode_seconds: float = 30.0
     success_radius: float = 0.5
     success_hold_seconds: float = 0.2
-    progress_weight: float = 0.5
+    progress_weight: float = 1.0
     success_bonus: float = 20.0
     failure_penalty: float = 5.0
     time_cost_per_second: float = 0.2
-    smoothness_weight: float = 0.002
-    load_weight: float = 0.01
-    collision_weight: float = 0.2
+    smoothness_weight: float = 0.0
+    load_weight: float = 0.0
+    collision_weight: float = 0.0
     horizon: int = 24
     epochs: int = 4
     batch_size: int = 128
@@ -59,9 +70,23 @@ class PlannerConfig:
     latent_support_path: str = ""
 
     def validate(self):
+        if self.platform_base_contact_only and not (self.local_navigation_only and self.goal_curriculum and self.collision_reset):
+            raise ValueError('Platform base-only collision requires local curriculum and collision reset')
+        if self.exempt_platform_contacts and not self.collision_reset:
+            raise ValueError("Platform contact exemption requires collision reset")
+        if self.goal_curriculum and self.navigation_version != 2:
+            raise ValueError('Goal curriculum requires navigation version 2')
+        if self.local_navigation_only and (not self.goal_curriculum or self.navigation_initial_stage > 2):
+            raise ValueError('Local-only navigation requires curriculum starting at stage 0..2')
+        if not 0 <= self.navigation_initial_stage <= 4 or self.navigation_stage_trials < 8:
+            raise ValueError('Invalid navigation curriculum stage/window')
+        if not 0 < self.collision_force < self.collision_hard_force or self.collision_duration <= 0:
+            raise ValueError('Invalid collision thresholds')
+        if self.flow_activation == 'identity' and (self.action_mapping != 'flow' or self.flow_bound != 0):
+            raise ValueError('Identity requires Flow mapping and flow_bound=0')
         if self.conditional_flow and self.action_mapping != "flow":
             raise ValueError("Conditional Flow requires flow mapping")
-        if self.flow_activation not in ("tanh", "gaussian_weighted"):
+        if self.flow_activation not in ("identity", "tanh", "gaussian_weighted"):
             raise ValueError("Unknown Flow activation")
         if not 0 < self.flow_gaussian_scale < float("inf"):
             raise ValueError("Gaussian scale must be finite and positive")

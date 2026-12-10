@@ -24,10 +24,22 @@ class NavigationEnv:
         self.config, self.decoder = config, decoder
         scene = Go2WSceneCfg(num_envs=config.num_envs, env_spacing=2.0)
         scene.height_scanner = None
+        if config.collision_reset:
+            scene.lazy_sensor_update = False  # Populate contact history at every 5 ms physics step.
         scene.terrain.terrain_type = 'generator'
         scene.terrain.terrain_generator = nine_terrain_cfg(seed=config.seed, shuffle=True)
         scene.terrain.max_init_terrain_level = 0
+        if config.exempt_platform_contacts:
+            from .terrains.platform_contacts import PlatformContactTerrainImporter
+            from isaaclab.sensors import ContactSensorCfg
+            scene.terrain.class_type = PlatformContactTerrainImporter
+            names = ['base','Head_upper','Head_lower']+[f'{leg}_{part}' for leg in ('FL','FR','RL','RR') for part in ('hip','thigh','calf')]
+            for name in names:
+                setattr(scene,'filtered_'+name,ContactSensorCfg(
+                    prim_path='{ENV_REGEX_NS}/Robot/'+name,update_period=.005,history_length=4,
+                    filter_prim_paths_expr=['/World/ground/platform_contacts/mesh','/World/ground/other_contacts/mesh']))
         scene.contact_forces.update_period = 0.005
+        scene.contact_forces.history_length = 4
         for motor in scene.robot.actuators.values():
             if not isinstance(motor, UnitreeActuatorCfg) or (motor.min_delay, motor.max_delay) != (1, 4):
                 raise ValueError('All motors must use UnitreeActuatorCfg with delays 1..4')
@@ -89,10 +101,24 @@ class NavigationEnv:
         faces = np.asarray(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, 3)
         self.mesh = convert_to_warp_mesh(vertices, faces, str(self.device))
         self.goal_sampler = None
+        self.goal_tasks = None
+        self.collision_ids = [i for i, name in enumerate(self.contact.body_names) if not name.endswith('_foot')]
+        self.collision_base_mask = torch.tensor([self.contact.body_names[i]=='base' for i in self.collision_ids],device=self.device)
+        self.collision_steps = torch.zeros(n,len(self.collision_ids),device=self.device,dtype=torch.long)
+        self.filtered_contacts = ([self.env.scene['filtered_'+self.contact.body_names[i]] for i in self.collision_ids]
+                                  if config.exempt_platform_contacts else [])
+        self.task_complete = torch.zeros(n,device=self.device,dtype=torch.bool)
+        if config.collision_reset:
+            if not self.collision_ids:
+                raise RuntimeError('No non-foot collision bodies found')
+            print('COLLISION_RESET_BODIES', [self.contact.body_names[i] for i in self.collision_ids], flush=True)
         if config.navigation_version == 2:
             def cast(starts, directions):
                 return raycast_mesh(starts, directions, self.mesh, max_dist=50)[0]
             self.goal_sampler = SurfaceGoalSampler(self.terrain.terrain_origins, cast, config)
+        if config.goal_curriculum:
+            from .goal_curriculum import GoalCurriculum
+            self.goal_tasks = GoalCurriculum(self.goal_sampler, n, config)
         self.reset(self.ids)
 
     def _validate_interface(self, expected):
@@ -119,7 +145,9 @@ class NavigationEnv:
 
     def _sample_goals(self, ids):
         if self.goal_sampler is not None:
-            values = self.goal_sampler.sample(self.robot.data.root_pos_w[ids], self.level[ids])
+            values = (self.goal_tasks.sample(self.robot.data.root_pos_w[ids], self.level[ids], ids)
+                      if self.goal_tasks is not None else
+                      self.goal_sampler.sample(self.robot.data.root_pos_w[ids], self.level[ids]))
             for field, value in zip(('goal', 'goal_tile', 'goal_kind', 'goal_support', 'source_tile'), values):
                 getattr(self, field)[ids] = value
             return
@@ -174,6 +202,16 @@ class NavigationEnv:
         state = self.robot.data.default_root_state[ids].clone()
         state[:, :3] += origins
         # Center on rough families; positive-X approach from side on gap/bar/platform.
+        if self.goal_tasks is not None:
+            self.goal_tasks.reset(ids, self.level[ids]*9+self.family[ids])
+            # Near-obstacle starts shorten early tasks without changing their meaning.
+            side = self.family[ids] >= 6
+            stage = self.goal_tasks.stage[ids]
+            edge = torch.where(self.family[ids] == 8, 5., 6.)
+            approach = state.new_tensor([1.2,2.,3.,4.5,4.5])[stage]
+            state[side, 0] = origins[side, 0] + edge[side]-1.5-approach[side]
+        self.collision_steps[ids] = 0
+        self.task_complete[ids] = False
         self.robot.write_root_pose_to_sim(state[:, :7], env_ids=ids)
         self.robot.write_root_velocity_to_sim(state[:, 7:], env_ids=ids)
         self.center[ids] = origins
@@ -246,27 +284,59 @@ class NavigationEnv:
             current_tile = self.goal_sampler.locate(d.root_pos_w)
             in_gap_pit = (current_tile % 9 == 6) & (floor < -.5)
             minimum_floor = torch.where(in_gap_pit, torch.zeros_like(floor), minimum_floor)
-        failure = (d.projected_gravity_b[:, 2] > -.3) | out_of_bounds | (d.root_pos_w[:, 2] < minimum_floor - .6)
-        failure |= ~torch.isfinite(d.root_state_w).all(-1)
+        tilt_failure = d.projected_gravity_b[:, 2] > -.3
+        fall_failure = d.root_pos_w[:, 2] < minimum_floor - .6
+        invalid_state = ~torch.isfinite(d.root_state_w).all(-1)
+        failure = tilt_failure | out_of_bounds | fall_failure | invalid_state
+        boundary_violation = torch.zeros_like(failure)
+        collision_failure = torch.zeros_like(failure)
+        if self.goal_tasks is not None:
+            boundary_violation = self.goal_tasks.violation(d.root_pos_w, self.ids)
+            failure |= boundary_violation
+        if cfg.collision_reset:
+            from .goal_curriculum import task_collision_outcomes
+            history = self.contact.data.net_forces_w_history[:,:,self.collision_ids]
+            if self.filtered_contacts:
+                total=torch.cat([sensor.data.net_forces_w_history for sensor in self.filtered_contacts],dim=2)
+                matrix=torch.cat([sensor.data.force_matrix_w_history for sensor in self.filtered_contacts],dim=2)
+                if matrix.shape[3]!=2:raise RuntimeError('Expected exactly platform/other contact filters')
+                from .goal_curriculum import without_platform_contacts
+                history=without_platform_contacts(total,matrix)
+                self.platform_contact_peak=float(matrix[:,:,:,0].norm(dim=-1).amax())
+                self.filtered_contact_peak=float(history.norm(dim=-1).amax())
+            platform = self.goal_tasks.anchor % 9 == 8 if self.goal_tasks is not None else self.family == 8
+            collision_failure, self.collision_steps, collision_hard, collision_sustained, collision_peak, collision_body_hit = task_collision_outcomes(
+                history,self.collision_steps,self.collision_base_mask,platform,cfg)
+            failure |= collision_failure
         success &= ~failure
-        terminated = failure if continuous else success | failure
+        terminated = failure.clone() if continuous else success | failure
         duration = cfg.continuous_episode_seconds if continuous else cfg.episode_seconds
         timeout = (self.steps >= round(duration / self.dt)) & ~terminated
         done = terminated | timeout
         segment_timeout = ((self.segment_steps >= round(cfg.goal_timeout_seconds/self.dt)) & ~success & ~failure
                            if continuous else timeout)
+        if self.goal_tasks is not None:
+            from .goal_curriculum import curriculum_outcomes
+            success, terminated, done, timeout, task_complete = curriculum_outcomes(
+                success,failure,timeout,segment_timeout,self.goals_completed,self.family,self.goal_tasks.stage)
+            self.task_complete.copy_(task_complete)
         segment_end = (success | segment_timeout | done) if continuous else done
         collision = (forces[:, self.base_ids] > 10.).any(-1).float()
         load = (d.applied_torque / d.joint_effort_limits.clamp_min(1.)).square().mean(-1)
         progress_distance = navigation_distance(self.goal, d.root_pos_w) if continuous else distance
-        reward = cfg.progress_weight * (old_distance - progress_distance) + cfg.success_bonus * success - cfg.failure_penalty * failure
-        reward -= cfg.time_cost_per_second * self.dt + cfg.smoothness_weight * change
-        reward -= self.dt * (cfg.load_weight * load + cfg.collision_weight * collision)
+        parts = dict(progress=cfg.progress_weight*(old_distance-progress_distance),
+                     success=cfg.success_bonus*success, failure=-cfg.failure_penalty*failure,
+                     time=torch.full_like(progress_distance,-cfg.time_cost_per_second*self.dt),
+                     smoothness=-cfg.smoothness_weight*change, load=-self.dt*cfg.load_weight*load,
+                     base_contact=-self.dt*cfg.collision_weight*collision)
+        reward = sum(parts.values())
         if continuous:
             costs = motion_costs(d, self.leg_ids, self.hip_ids, forces[:, self.undesired_ids], cfg)
             for cost in costs.values():
                 reward -= self.dt * cost
             self.reward_terms = {name: (self.dt*cost).mean().detach() for name, cost in costs.items()}
+            parts.update({name:-self.dt*cost for name,cost in costs.items()})
+        self.reward_components = {name:value.mean().detach() for name,value in parts.items()}
         if not torch.isfinite(reward).all():
             raise FloatingPointError('Nonfinite physics state/reward')
         self.episode_return += reward
@@ -292,12 +362,41 @@ class NavigationEnv:
                            source_terrain=NINE_FAMILIES[int(self.source_tile[i]) % 9],
                            goal=self.goal[i].tolist(), final_height_error=float((d.root_pos_w[i, 2]-self.goal[i, 2]).abs()),
                            episode_end=bool(done[i]), goals_completed=int(self.goals_completed[i]+success[i]))
+            for row in episodes:
+                i = row['env']
+                row['collision_failure'] = bool(collision_failure[i])
+                if self.filtered_contacts:
+                    row['platform_contact_peak'] = float(matrix[i,:,:,0].norm(dim=-1).amax())
+                    row['non_platform_contact_peak'] = float(history[i].norm(dim=-1).amax())
+                row['boundary_violation'] = bool(boundary_violation[i])
+                row['failure_reasons'] = [name for name,mask in [('collision',collision_failure),
+                    ('task_boundary',boundary_violation),('world_boundary',out_of_bounds),
+                    ('tilt',tilt_failure),('fall',fall_failure),('invalid_state',invalid_state)] if bool(mask[i])]
+                if cfg.collision_reset and collision_failure[i]:
+                    row['collision_peak_force'] = float(collision_peak[i])
+                    row['collision_hard'] = bool(collision_hard[i])
+                    row['collision_sustained'] = bool(collision_sustained[i])
+                    row['collision_bodies'] = [self.contact.body_names[j] for k,j in enumerate(self.collision_ids)
+                        if bool(collision_body_hit[i,k])]
+                    row['collision_rule'] = 'base_contact_gt1N' if cfg.platform_base_contact_only and bool(platform[i]) else 'nonfoot_hard_or_sustained'
+                if self.goal_tasks is not None:
+                    row['navigation_stage'] = int(self.goal_tasks.stage[i])
+                    row['task_phase'] = int(self.goal_tasks.phase[i])
+                    row['task_complete'] = bool(task_complete[i])
             self.goals_completed += success.long()
+            if self.goal_tasks is not None:
+                self.goal_tasks.advance(success)
             # Only comparable, same-family/current-level goals contribute to the spawn curriculum.
             eligible = segment_end & (self.goal_tile % 9 == self.family) & (self.goal_tile // 9 == self.level)
-            self.episodes[eligible] += 1
-            self.wins[eligible] += success[eligible].long()
-            continuing = self.ids[(success | segment_timeout) & ~failure]
+            if self.goal_tasks is not None:
+                # Count completed tasks, not easy intermediate subgoals, toward geometry promotion.
+                eligible = done
+                self.episodes[eligible] += 1
+                self.wins[eligible] += task_complete[eligible].long()
+            else:
+                self.episodes[eligible] += 1
+                self.wins[eligible] += success[eligible].long()
+            continuing = self.ids[(success | segment_timeout) & ~done]
             if len(continuing):
                 self._sample_goals(continuing)
                 self.segment_steps[continuing] = 0
@@ -312,6 +411,9 @@ class NavigationEnv:
         if not done.any():
             return
         ids = self.ids[done]
+        previous_stage = self.goal_tasks.stage.clone() if self.goal_tasks is not None else None
+        if self.goal_tasks is not None:
+            self.goal_tasks.update(ids, self.task_complete[ids], self.config.curriculum)
         if self.config.navigation_version == 1:
             self.episodes[ids] += 1
             self.wins[ids] += success[ids].long()
@@ -319,6 +421,10 @@ class NavigationEnv:
         if self.config.curriculum and len(update):
             ratio = self.wins[update].float() / self.episodes[update].clamp_min(1)
             delta = (ratio >= .75).long() - (ratio <= .25).long()
+            if self.goal_tasks is not None:
+                # Do not make geometry and navigation harder on the same reset.
+                delta = torch.where((previous_stage[update] != self.goal_tasks.stage[update]) |
+                                    (self.goal_tasks.stage[update] == 0), torch.zeros_like(delta), delta)
             self.level[update] = (self.level[update] + delta).clamp(0, 5)
         self.episodes[update] = 0
         self.wins[update] = 0

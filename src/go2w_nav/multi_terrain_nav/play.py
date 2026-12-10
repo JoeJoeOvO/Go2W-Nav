@@ -12,6 +12,7 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--navigation-version', type=int, choices=(1, 2), help='Explicit environment override for diagnostic replay')
     p.add_argument('--level', type=int, default=0)
+    p.add_argument('--training-preview', action='store_true', help='Keep training curriculum and sample the Gaussian policy; no optimizer updates')
     p.add_argument('--video', action='store_true', help='Record 1280x720 MP4 with a top-right trajectory inset at 25 fps')
     p.add_argument('--route-preferred-levels', nargs=9, type=int, choices=range(6), help='Preferred levels by family for connected routes; transit tiles may differ')
     p.add_argument('--route-min-tiles', type=int, default=0, help='Extend coverage route with additional connected visits')
@@ -30,6 +31,8 @@ def main():
         args.enable_cameras = True
     if args.all_terrains_route:
         args.continuous_route = True
+    if args.training_preview and args.continuous_route:
+        p.error('Training preview uses the real goal sampler, not a scripted route')
     if args.family_levels and args.continuous_route:
         p.error('--family-levels requires nine-robot playback')
     if args.headless and args.steps == 0:
@@ -58,7 +61,7 @@ def main():
         if args.navigation_version is not None:
             settings['navigation_version'] = args.navigation_version
         settings.update(num_envs=1 if args.continuous_route else 9, total_envs=1 if args.continuous_route else 9, world_size=1, rank=0, env_offset=3 if args.continuous_route else 0,
-                        seed=args.seed, initial_level=args.level, curriculum=False)
+                        seed=args.seed, initial_level=args.level, curriculum=settings.get('curriculum', True) if args.training_preview else False)
         if args.continuous_route:
             settings['continuous_episode_seconds'] = 3600. if args.all_terrains_route else 600.
             settings['single_robot_playback'] = True
@@ -215,7 +218,15 @@ def main():
         # Visual-only geometry: no collider and no inclusion in the terrain raycast mesh.
         goal_marker = VisualizationMarkers(VisualizationMarkersCfg(prim_path='/Visuals/PlannerGoal', markers={
             'goal': sim_utils.SphereCfg(radius=.16, visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.,1.,.1)))}))
+        support_marker = VisualizationMarkers(VisualizationMarkersCfg(prim_path='/Visuals/GoalSupport', markers={
+            'support': sim_utils.CylinderCfg(radius=.18, height=.02, visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.,.8,0.)))}))
+        height_marker = VisualizationMarkers(VisualizationMarkersCfg(prim_path='/Visuals/GoalHeight', markers={
+            'line': sim_utils.CuboidCfg(size=(1.,1.,1.), visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.,.8,0.)))}))
         trajectory = None
+        boundary_marker = None
+        if args.training_preview and env.goal_tasks is not None:
+            boundary_marker = VisualizationMarkers(VisualizationMarkersCfg(prim_path='/Visuals/TaskBoundary', markers={
+                'edge': sim_utils.CuboidCfg(size=(1.,1.,1.), visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.,.45,.05)))}))
         if args.all_terrains_route and (not args.headless or args.video):
             from .trajectory_view import TrajectoryView
             trajectory = TrajectoryView(env, args.output, route, show_window=not args.headless)
@@ -330,7 +341,7 @@ def main():
                     print('MANUAL_RESET_OK', flush=True)
                 previous_goal = env.goal[0].detach().cpu().numpy().copy() if trajectory is not None else None
                 dist, _ = runner.prediction(env.observe())
-                _, _, _, done, info, success = env.step(runner.map_latent(dist.mean))
+                _, _, _, done, info, success = env.step(runner.map_latent(dist.sample() if args.training_preview else dist.mean))
                 for row in info:
                     episodes.write(json.dumps(row)+'\n')
                     i = row['env']
@@ -364,6 +375,33 @@ def main():
                 if trajectory is not None and step % 5 == 0:
                     trajectory.draw(env.robot.data.root_pos_w[0].detach().cpu().numpy(), env.goal[0].detach().cpu().numpy())
                 goal_marker.visualize(translations=env.goal)
+                if env.goal_sampler is not None:
+                    ground = env.goal.clone()
+                    ground[:,2] = env.goal_support + .015
+                    support_marker.visualize(translations=ground)
+                    middle = (ground+env.goal)*.5
+                    line_scale = torch.full_like(middle,.025)
+                    line_scale[:,2] = (env.goal[:,2]-ground[:,2]).abs().clamp_min(.01)
+                    height_marker.visualize(translations=middle,scales=line_scale)
+                else:
+                    support_marker.set_visibility(False)
+                    height_marker.set_visibility(False)
+                if boundary_marker is not None:
+                    centers = env.goal_sampler.centers[env.goal_tasks.anchor].cpu().numpy()
+                    lines, scales = [], []
+                    for i, c in enumerate(centers):
+                        family = int(env.family[i])
+                        if int(env.goal_tasks.stage[i]) >= 3 and not (family>=6 and int(env.goal_tasks.phase[i])<2):
+                            continue
+                        width = ({6:1.5,7:1.35,8:.8}.get(family,7.5))
+                        z = float(env.terrain.env_origins[i,2])+.06
+                        for dx in (-7.5,7.5):
+                            lines.append([c[0]+dx,c[1],z]);scales.append([.04,width*2,.04])
+                        for dy in (-width,width):
+                            lines.append([c[0],c[1]+dy,z]);scales.append([15.,.04,.04])
+                    boundary_marker.set_visibility(bool(lines))
+                    if lines:
+                        boundary_marker.visualize(translations=np.array(lines),scales=np.array(scales))
                 index = 0 if args.continuous_route else ((args.focus + step // 500) % 9 if args.tour else args.focus)
                 if occ_marker is not None:
                     occ_key = (index, int(env.scan_version[index]))
@@ -411,7 +449,9 @@ def main():
                                       f'Goal timer: {int(env.segment_steps[index])*env.dt:.1f}/{cfg.goal_timeout_seconds:.0f}s | '
                                       f'Episode: {int(env.steps[index])*env.dt:.1f}/{cfg.continuous_episode_seconds:.0f}s\n'
                                       f'Resets: {reset_counts[index]} | {last_events[index]}\n'
-                                      'Green sphere: body-height target.\n'
+                                      + (f'Navigation stage: {int(env.goal_tasks.stage[index])} | Task phase: {int(env.goal_tasks.phase[index])}\n' if env.goal_tasks is not None else '')
+                                      + ('Training preview: Gaussian sampling, no updates. Orange: allowed region.\n' if args.training_preview else '')
+                                      + 'Green sphere: body-height target.\n'
                                       'Camera follows this robot; distant goals may be outside the view.'
                                       + (occ_status if occ_marker is not None else '')
                                       + ('\nRoute: '+route_label if args.continuous_route else ''))

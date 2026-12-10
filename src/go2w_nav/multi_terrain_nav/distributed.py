@@ -8,6 +8,17 @@ def partition(total, world, rank):
     return base + (rank < extra), rank * base + min(rank, extra)
 
 
+def environment_total(settings, world, num_envs=None, total_envs=None):
+    """Explicit CLI counts take precedence over counts stored in a checkpoint."""
+    if num_envs is not None and total_envs is not None:
+        raise ValueError('Choose total or per-rank environments')
+    total = (total_envs if total_envs is not None else num_envs * world
+             if num_envs is not None else settings.get('total_envs') or settings.get('num_envs', 36) * world)
+    if total < world:
+        raise ValueError('Need at least one environment per rank')
+    return total
+
+
 def active():
     return dist.is_initialized()
 

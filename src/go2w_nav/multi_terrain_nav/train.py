@@ -59,10 +59,10 @@ def main():
             from datetime import timedelta
             torch.cuda.set_device(int(os.environ['LOCAL_RANK']))
             torch.distributed.init_process_group('nccl', timeout=timedelta(minutes=30))
-        from .distributed import partition
+        from .distributed import partition, environment_total
         from .config import PlannerConfig
         from .environment import NavigationEnv
-        from .ppo import PlannerPPO, terrain_statistics
+        from .ppo import PlannerPPO, terrain_statistics, task_statistics
         from go2w_nav.terrain_free_loco.autoencoder.model import ActionAutoencoder, load_autoencoder
         saved = torch.load(args.resume, weights_only=False, map_location='cpu') if args.resume else None
         settings = saved['config'].copy() if saved else {}
@@ -75,7 +75,7 @@ def main():
                 settings[key] = getattr(args, key)
         if args.evaluate:
             settings.update(seed=args.eval_seed, initial_level=args.eval_level, curriculum=False)
-        total = args.total_envs or settings.get('total_envs') or settings.get('num_envs', 36) * world
+        total = environment_total(settings, world, args.num_envs, args.total_envs)
         local_envs, offset = partition(total, world, rank)
         settings.update(num_envs=local_envs, total_envs=total, world_size=world, rank=rank, env_offset=offset)
         config = PlannerConfig(**settings)
@@ -134,7 +134,7 @@ def main():
                     env.finish_episodes(done, success)
             (args.output / 'evaluation.json').write_text(json.dumps(episodes, indent=2))
             (args.output / 'evaluation_summary.json').write_text(json.dumps(dict(
-                per_terrain=terrain_statistics(episodes), steps=args.eval_steps,
+                per_terrain=terrain_statistics(episodes), per_terrain_task=task_statistics(episodes), steps=args.eval_steps,
                 unfinished_episode_steps=env.steps.tolist()), indent=2))
         else:
             runner.train(args.iterations, args.save_interval)

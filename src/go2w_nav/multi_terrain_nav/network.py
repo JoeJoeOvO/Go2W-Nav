@@ -63,27 +63,41 @@ class Mid360BevEncoder(nn.Module):
 
 
 class LatentActorCritic(nn.Module):
-    def __init__(self, latent_dim=16, history_dim=0):
+    def __init__(self, latent_dim=16, history_dim=0, state_dependent_std=False):
         super().__init__()
         self.visual = Mid360BevEncoder()
         self.state = nn.Sequential(nn.Linear(53 + history_dim, 128), nn.ELU(), nn.Linear(128, 64), nn.ELU())
         self.fusion = nn.Sequential(nn.Linear(192, 256), nn.ELU(), nn.Linear(256, 128), nn.ELU())
         self.actor = nn.Linear(128, latent_dim)
         self.critic = nn.Linear(128, 1)
-        self.log_std = nn.Parameter(torch.full((latent_dim,), -1.6094379))
+        self.state_dependent_std = state_dependent_std
+        if state_dependent_std:
+            self.std_head = nn.Linear(128, latent_dim)
+            nn.init.zeros_(self.std_head.weight)
+            nn.init.zeros_(self.std_head.bias)
+        else:
+            self.log_std = nn.Parameter(torch.full((latent_dim,), -1.6094379))
         nn.init.orthogonal_(self.actor.weight, gain=0.01)
         nn.init.zeros_(self.actor.bias)
 
-    def forward_tensors(self, proprio: torch.Tensor, goal: torch.Tensor, visual: torch.Tensor):
+    def features(self, proprio, goal, visual):
         state = self.state(torch.cat((proprio, goal), -1))
         x = self.fusion(torch.cat((visual, state), -1))
+        return x
+
+    def forward_tensors(self, proprio, goal, visual):
+        x = self.features(proprio, goal, visual)
         return self.actor(x), self.critic(x).squeeze(-1)
+
+    def distribution_tensors(self, proprio, goal, visual):
+        x = self.features(proprio, goal, visual)
+        log_std = self.std_head(x) if self.state_dependent_std else self.log_std
+        return Normal(self.actor(x).float(), log_std.float().clamp(-5, 1).exp()), self.critic(x).squeeze(-1).float()
 
     def forward(self, obs, visual=None):
         if visual is None:
             visual = self.visual(obs['occ'])
-        mean, value = self.forward_tensors(obs['proprio'], obs['goal'], visual)
-        return Normal(mean.float(), self.log_std.clamp(-5, 1).exp().float()), value.float()
+        return self.distribution_tensors(obs['proprio'], obs['goal'], visual)
 
     def sample(self, obs, visual=None, deterministic=False):
         distribution, value = self(obs, visual)
