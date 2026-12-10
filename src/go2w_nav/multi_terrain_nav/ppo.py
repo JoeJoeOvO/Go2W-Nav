@@ -42,7 +42,7 @@ class PlannerPPO:
     def __init__(self, env, output, ae_checkpoint, ae_sha256):
         self.env, self.cfg, self.output = env, env.config, output
         self.latent_dim = int(ae_checkpoint.get("latent_dim", 16))
-        self.policy = LatentActorCritic(self.latent_dim).to(env.device)
+        self.policy = LatentActorCritic(self.latent_dim, 3*self.latent_dim if self.cfg.conditional_flow else 0).to(env.device)
         if self.cfg.action_mapping == "flow":
             torch.nn.init.zeros_(self.policy.actor.weight)
             torch.nn.init.zeros_(self.policy.actor.bias)
@@ -76,8 +76,21 @@ class PlannerPPO:
         if artifact['config']['ae_sha256'] != self.ae_sha256 or artifact['latent_dim'] != self.latent_dim:
             raise ValueError('Flow/AE provenance or dimension mismatch')
         self.flow_artifact, self.flow_sha256 = artifact, sha256
-        self.flow = LatentFlow(artifact['model']['mean'], artifact['model']['std'],
-                              artifact['layers'], artifact['hidden']).to(self.env.device)
+        if self.cfg.conditional_flow:
+            from go2w_nav.terrain_free_loco.latent_flow.conditional import ConditionalLatentFlow
+            if artifact['architecture']['history_length'] != 3 or artifact['config']['step_dt'] != self.env.dt:
+                raise ValueError('Conditional history length or dt mismatch')
+            state = artifact['model']
+            self.flow = ConditionalLatentFlow(*(state[k] for k in ['mean', 'std', 'history_mean', 'history_std']),
+                **artifact['architecture']).to(self.env.device)
+            initial = artifact['planner_initial_history'].to(self.env.device)
+            if initial.shape != (3, self.latent_dim) or not torch.isfinite(initial).all():
+                raise ValueError('Invalid initial latent history')
+            self.env.initial_latent_history.copy_(initial)
+            self.env.latent_history[:] = initial
+        else:
+            self.flow = LatentFlow(artifact['model']['mean'], artifact['model']['std'],
+                                  artifact['layers'], artifact['hidden']).to(self.env.device)
         self.flow.load_state_dict(artifact['model'])
         self.flow.eval().requires_grad_(False)
 
@@ -95,7 +108,8 @@ class PlannerPPO:
             return raw.tanh()
         if self.flow is None:
             raise RuntimeError('Flow not configured')
-        z = self.flow.inverse(self.flow_coordinates(raw))
+        z = (self.flow.inverse(self.flow_coordinates(raw), self.env.latent_history)
+             if self.cfg.conditional_flow else self.flow.inverse(self.flow_coordinates(raw)))
         if not torch.isfinite(z).all():
             raise FloatingPointError('Nonfinite inverse Flow output')
         return z

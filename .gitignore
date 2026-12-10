@@ -30,3 +30,10 @@ logs/
 !/scripts/evaluate_planner.py
 !/scripts/train_conditional_flow.py
 !/scripts/evaluate_conditional_flow.py
+
+# Publish the three recorded Planner demonstrations.
+!/outputs/video/
+/outputs/video/*
+!/outputs/video/planner_20261210_162319.mp4
+!/outputs/video/planner_20261210_162953.mp4
+!/outputs/video/planner_20261210_164430.mp4

@@ -108,7 +108,7 @@ def main():
         (args.output / 'config.json').write_text(json.dumps(asdict(config), indent=2))
         from isaaclab.utils.io import dump_yaml
         dump_yaml(str(args.output / 'environment.yaml'), env.env.cfg)
-        manifest = dict(flow_activation=config.flow_activation, flow_gaussian_scale=config.flow_gaussian_scale, action_mapping=config.action_mapping, flow_bound=config.flow_bound, flow_sha256=runner.flow_sha256, latent_dim=decoder.latent_dim, latent_support_weight=config.latent_support_weight,
+        manifest = dict(conditional_flow=config.conditional_flow, history_length=3 if config.conditional_flow else 0, flow_activation=config.flow_activation, flow_gaussian_scale=config.flow_gaussian_scale, action_mapping=config.action_mapping, flow_bound=config.flow_bound, flow_sha256=runner.flow_sha256, latent_dim=decoder.latent_dim, latent_support_weight=config.latent_support_weight,
             latent_support_tau=runner.support.tau.cpu().tolist() if runner.support is not None else None,
             ae_sha256=ae_hash, action_interface=env.interface, proprio_joint_velocity_order=
             [env.robot.joint_names[i] for i in env.velocity_ids], actuator_types=

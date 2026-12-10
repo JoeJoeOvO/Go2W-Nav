@@ -12,6 +12,10 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--navigation-version', type=int, choices=(1, 2), help='Explicit environment override for diagnostic replay')
     p.add_argument('--level', type=int, default=0)
+    p.add_argument('--video', action='store_true', help='Record 1280x720 MP4 with a top-right trajectory inset at 25 fps')
+    p.add_argument('--route-preferred-levels', nargs=9, type=int, choices=range(6), help='Preferred levels by family for connected routes; transit tiles may differ')
+    p.add_argument('--route-min-tiles', type=int, default=0, help='Extend coverage route with additional connected visits')
+    p.add_argument('--family-levels', nargs=9, type=int, choices=range(6), help='Per-family levels in NINE_FAMILIES order; nine-robot playback only')
     p.add_argument('--seed', type=int, default=1042)
     p.add_argument('--focus', type=int, default=0, choices=range(9))
     p.add_argument('--tour', action='store_true', help='Switch terrain camera every 10 seconds')
@@ -22,13 +26,18 @@ def main():
     p.add_argument('--steps', type=int, default=0, help='0: run until window closes')
     AppLauncher.add_app_launcher_args(p)
     args = p.parse_args()
+    if args.video:
+        args.enable_cameras = True
     if args.all_terrains_route:
         args.continuous_route = True
+    if args.family_levels and args.continuous_route:
+        p.error('--family-levels requires nine-robot playback')
     if args.headless and args.steps == 0:
         p.error('Headless playback requires a finite --steps')
     args.output.mkdir(parents=True, exist_ok=False)
     app = AppLauncher(args)
     env = None
+    video_writer = None
     try:
         import torch
         import numpy as np
@@ -60,6 +69,10 @@ def main():
         decoder.load_state_dict(state)
         decoder.eval().requires_grad_(False)
         env = NavigationEnv(cfg, decoder, ae, args.device)
+        if args.family_levels:
+            env.level[:] = torch.tensor(args.family_levels, device=args.device)[env.family]
+            env.reset(env.ids)
+            print('PLAYBACK_FAMILY_LEVELS', dict(zip(NINE_FAMILIES, args.family_levels)), flush=True)
         route_label = ''
         if args.continuous_route:
             if env.goal_sampler is None:
@@ -75,7 +88,26 @@ def main():
                     graph = bank.connections.cpu().numpy()
                     edge_cost = route_rng.uniform(.3, 5., graph.shape)
                     queue, best = [], {}
-                    for start in [args.level*9+f for f in sorted(allowed)]:
+                    preferred = args.route_preferred_levels
+                    starts = [(preferred[f] if preferred else args.level)*9+f for f in sorted(allowed)]
+                    def covers_families(start):
+                        seen, pending = {start}, [start]
+                        while pending:
+                            tile = pending.pop()
+                            for nxt in np.flatnonzero(graph[tile]).tolist():
+                                if nxt%9 in allowed and nxt not in seen:
+                                    seen.add(nxt)
+                                    pending.append(nxt)
+                        return {t%9 for t in seen} == allowed
+                    starts = [s for s in starts if covers_families(s)]
+                    if not starts:
+                        starts = [s for s in range(len(graph)) if s%9 in allowed and covers_families(s)]
+                    if not starts:
+                        raise RuntimeError('No connected component covers the requested terrain families')
+                    # Pick a fresh starting family instead of always optimizing toward the same start.
+                    if preferred:
+                        starts = [int(route_rng.choice(starts))]
+                    for start in starts:
                         state = (start, 1 << (start % 9))
                         initial_cost = float(route_rng.uniform(0, 15))
                         best[state] = initial_cost
@@ -92,13 +124,26 @@ def main():
                             if nxt % 9 not in allowed:
                                 continue
                             newmask = mask | (1 << (nxt % 9))
-                            newcost = cost + float(edge_cost[tile,nxt]) + 2 * (nxt // 9)
+                            difficulty_cost = (3 * abs(nxt//9-preferred[nxt%9]) if preferred else 2*(nxt//9))
+                            newcost = cost + float(edge_cost[tile,nxt]) + difficulty_cost
                             key = (nxt, newmask)
                             if newcost < best.get(key, float('inf')):
                                 best[key] = newcost
                                 heapq.heappush(queue, (newcost, nxt, newmask, path+[nxt]))
                     if route is None:
                         raise RuntimeError('No connected route covers the allowed families without excluded terrain')
+                    visits = np.bincount(route, minlength=len(graph))
+                    while len(route) < args.route_min_tiles:
+                        candidates = [n for n in np.flatnonzero(graph[route[-1]]).tolist() if n%9 in allowed]
+                        forward = [n for n in candidates if len(route)<2 or n!=route[-2]]
+                        candidates = forward or candidates
+                        if not candidates:
+                            break
+                        cost = np.array([abs(n//9-preferred[n%9]) if preferred else n//9 for n in candidates])
+                        weights = np.exp(-cost)/(1+visits[candidates])
+                        nxt = int(route_rng.choice(candidates, p=weights/weights.sum()))
+                        route.append(nxt)
+                        visits[nxt] += 1
                 else:
                     paths = [[args.level * 9 + family] for family in range(9)]
                     for _ in range(3):
@@ -127,6 +172,7 @@ def main():
                 env.source_tile[ids] = bank.locate(env.robot.data.root_pos_w[ids])
             env._sample_goals = route_goals
             env.family[:] = route[0] % 9
+            env.level[:] = route[0] // 9
             env.reset(env.ids)
             def save_route():
                 nonlocal route_label
@@ -170,9 +216,17 @@ def main():
         goal_marker = VisualizationMarkers(VisualizationMarkersCfg(prim_path='/Visuals/PlannerGoal', markers={
             'goal': sim_utils.SphereCfg(radius=.16, visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.,1.,.1)))}))
         trajectory = None
-        if args.all_terrains_route and not args.headless:
+        if args.all_terrains_route and (not args.headless or args.video):
             from .trajectory_view import TrajectoryView
-            trajectory = TrajectoryView(env, args.output, route)
+            trajectory = TrajectoryView(env, args.output, route, show_window=not args.headless)
+        if args.video:
+            import omni.replicator.core as rep
+            import imageio.v2 as imageio
+            from PIL import Image, ImageDraw
+            video_product = rep.create.render_product(env.env.cfg.viewer.cam_prim_path, (1280, 720))
+            video_rgb = rep.AnnotatorRegistry.get_annotator('rgb')
+            video_rgb.attach([video_product])
+            video_writer = imageio.get_writer(str(args.output/'replay.mp4'), fps=25, codec='libx264', quality=8)
         label = None
         occ_image = None
         if not args.headless:
@@ -332,14 +386,26 @@ def main():
                 # Track the robot every control frame, independently of goal distance.
                 # A fixed world orientation avoids abrupt camera spins during turns.
                 center = pos + np.array([0., 0., .25])
-                if not args.headless:
+                if not args.headless or args.video:
                     env.env.sim.set_camera_view(
                         (center + np.array([3., -4., 2.5])).tolist(), center.tolist())
+                if args.video and step % 2 == 0:
+                    env.env.sim.render()
+                    pixels = video_rgb.get_data()
+                    if pixels.size == 0:
+                        raise RuntimeError('Video renderer returned an empty frame')
+                    frame = Image.fromarray(pixels[:, :, :3]).convert('RGB')
+                    if trajectory is not None:
+                        trajectory.draw(pos, goal)
+                        inset = trajectory.image.convert('RGB').resize((288,288))
+                        frame.paste(inset, (976,16))
+                        ImageDraw.Draw(frame).rectangle((975,15,1264,304), outline='white', width=2)
+                    video_writer.append_data(np.asarray(frame))
                 if step % 5 == 0:
                     if label:
                         target = (f'{NINE_FAMILIES[int(env.goal_tile[index])%9]} / level {int(env.goal_tile[index])//9} / '
                                   f'{GOAL_TYPES[int(env.goal_kind[index])]}' if cfg.navigation_version == 2 else 'legacy target')
-                        label.text = (f'Latent {ae["latent_dim"]}D | Policy {checkpoint["iteration"]} | Task v{cfg.navigation_version} | Spawn: {NINE_FAMILIES[int(env.family[index])]} L{args.level}\n'
+                        label.text = (f'Latent {ae["latent_dim"]}D | Policy {checkpoint["iteration"]} | Task v{cfg.navigation_version} | Spawn: {NINE_FAMILIES[int(env.family[index])]} L{int(env.level[index])}\n'
                                       f'Goal #{goal_numbers[index]}: {target}\n'
                                       f'XYZ: {goal[0]:.2f}, {goal[1]:.2f}, {goal[2]:.2f} | 3D distance: {np.linalg.norm(goal-pos):.2f} m\n'
                                       f'Goal timer: {int(env.segment_steps[index])*env.dt:.1f}/{cfg.goal_timeout_seconds:.0f}s | '
@@ -358,6 +424,8 @@ def main():
         import traceback, os, sys
         traceback.print_exc();sys.stdout.flush();sys.stderr.flush();os._exit(1)
     finally:
+        if video_writer is not None:
+            video_writer.close()
         if env is not None:
             env.close()
         app.app.close()

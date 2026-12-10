@@ -51,6 +51,7 @@ class PlannerConfig:
     max_grad_norm: float = 1.0
     action_mapping: str = "direct"
     flow_path: str = ""
+    conditional_flow: bool = False
     flow_bound: float = 0.0  # 0: legacy unbounded; >0: bound*tanh(raw/bound)
     flow_activation: str = "tanh"
     flow_gaussian_scale: float = 1.0
@@ -58,6 +59,8 @@ class PlannerConfig:
     latent_support_path: str = ""
 
     def validate(self):
+        if self.conditional_flow and self.action_mapping != "flow":
+            raise ValueError("Conditional Flow requires flow mapping")
         if self.flow_activation not in ("tanh", "gaussian_weighted"):
             raise ValueError("Unknown Flow activation")
         if not 0 < self.flow_gaussian_scale < float("inf"):

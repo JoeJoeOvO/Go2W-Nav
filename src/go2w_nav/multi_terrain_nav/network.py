@@ -63,10 +63,10 @@ class Mid360BevEncoder(nn.Module):
 
 
 class LatentActorCritic(nn.Module):
-    def __init__(self, latent_dim=16):
+    def __init__(self, latent_dim=16, history_dim=0):
         super().__init__()
         self.visual = Mid360BevEncoder()
-        self.state = nn.Sequential(nn.Linear(53, 128), nn.ELU(), nn.Linear(128, 64), nn.ELU())
+        self.state = nn.Sequential(nn.Linear(53 + history_dim, 128), nn.ELU(), nn.Linear(128, 64), nn.ELU())
         self.fusion = nn.Sequential(nn.Linear(192, 256), nn.ELU(), nn.Linear(256, 128), nn.ELU())
         self.actor = nn.Linear(128, latent_dim)
         self.critic = nn.Linear(128, 1)

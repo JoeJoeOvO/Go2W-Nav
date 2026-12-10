@@ -1,0 +1,11 @@
+{
+  "source_checkpoint": "/home/xjj/Go2W-Nav/outputs/planner_server/20261209_conditional12_tanh3_4gpu_5000/train_to10000/rank0/checkpoint_007600.pt",
+  "sha256": "b21c73a3e2d08a5372740eda802592202175946182f25741c26620228f1f4479",
+  "iteration": 7600,
+  "synced_on": "2026-12-10",
+  "latent_dim": 12,
+  "conditional_flow": true,
+  "ae_sha256": "f4ca2b5c2ab282eda91b01b7cd325638e404b631e8cd8665728b98c32066d58c",
+  "flow_sha256": "01c2558f5ebfc62a2d63ff9685d4449972b0eaee1b3201eda824e6284c85a29b",
+  "note": "Checkpoint embeds AE and Conditional Flow, including planner_initial_history; Flow weights match conditional_flow/best.pt but artifact hash differs due to Planner metadata."
+}

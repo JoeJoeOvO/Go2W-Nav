@@ -63,6 +63,8 @@ class NavigationEnv:
         self.hold = torch.zeros_like(self.ids)
         self.scan_version = torch.zeros_like(self.ids)
         self.last_action = torch.zeros(n, 16, device=self.device)
+        self.latent_history = torch.zeros(n, 3, decoder.latent_dim, device=self.device)
+        self.initial_latent_history = torch.zeros(3, decoder.latent_dim, device=self.device)
         self.goal = torch.zeros(n, 3, device=self.device)
         self.center = torch.zeros(n, 3, device=self.device)
         self.episode_return = torch.zeros(n, device=self.device)
@@ -182,6 +184,7 @@ class NavigationEnv:
         self.goals_completed[ids] = 0
         self.hold[ids] = 0
         self.last_action[ids] = 0
+        self.latent_history[ids] = self.initial_latent_history
         self.episode_return[ids] = 0
         self.episode_energy[ids] = 0
         self.grid.reset(ids)
@@ -197,6 +200,8 @@ class NavigationEnv:
         goal = (goal / goal.new_tensor(scale)).clamp(-2., 2.)
         if proprio.shape[-1] != 50:
             raise ValueError(f'Expected 50 proprio dimensions, got {proprio.shape}')
+        if self.config.conditional_flow:
+            proprio = torch.cat((proprio, self.latent_history.flatten(1)), -1)
         return {'occ': self.occ, 'proprio': proprio, 'goal': goal}
 
     @torch.no_grad()
@@ -211,6 +216,8 @@ class NavigationEnv:
         change = ((action - self.last_action) / self.decoder.scale).square().mean(-1)
         self.env.step(action)
         self.last_action.copy_(action)
+        if self.config.conditional_flow:
+            self.latent_history.copy_(torch.cat((self.latent_history[:, 1:], latent[:, None]), 1))
         self.steps += 1
         self.segment_steps += 1
         self.global_step += 1

@@ -358,7 +358,7 @@ Go2W-Nav/
 └── pyproject.toml
 ```
 
-训练、数据采集和评估结果按项目写入 `outputs/`，除选定 SOTA 模型外不纳入版本管理。开发辅助脚本和历史实验不属于上述公开复现入口。
+训练、数据采集和评估结果按项目写入 `outputs/`，除选定 SOTA 模型和 `outputs/video/` 中的三个演示视频外不纳入版本管理。开发辅助脚本和历史实验不属于上述公开复现入口。
 
 ## 文档与来源
 
@@ -369,3 +369,17 @@ Go2W-Nav/
 - [验证记录](docs/validation.md)
 - [源码来源](docs/sources.json)
 - [第三方组件与许可证](third_party/README.md)
+
+
+## Conditional Flow Planner 模型与视频
+
+`outputs/sota_model/conditional flow planner/model_007600.pt` 为第 7600 轮、12 维 Conditional Flow Planner 检查点，包含回放所需的 AE、条件 Flow 和初始三帧 latent 历史。来源及哈希记录在同目录 `provenance.json`。
+
+```bash
+python scripts/play_planner.py \
+  --checkpoint "outputs/sota_model/conditional flow planner/model_007600.pt" \
+  --output outputs/visualizations/conditional_planner_play \
+  --all-terrains-route
+```
+
+三个录制视频位于 `outputs/video/`，通过 Git LFS 保存。安装 Git LFS 后，在仓库运行 `git lfs install` 和 `git lfs pull` 下载原视频。视频保留录制时的内容，不代表第 7600 轮检查点的重新评估。

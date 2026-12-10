@@ -6,7 +6,7 @@ import omni.ui as ui
 
 
 class TrajectoryView:
-    def __init__(self, env, output, route):
+    def __init__(self, env, output, route, show_window=True):
         self.centers = env.goal_sampler.centers.cpu().numpy()
         self.lo = self.centers[:, :2].min(0)-10
         self.hi = self.centers[:, :2].max(0)+10
@@ -20,13 +20,14 @@ class TrajectoryView:
         self.history = []
         self.visited = set()
         self.path = output/'trajectory.jsonl'
-        self.provider = ui.ByteImageProvider()
-        self.window = ui.Window('Global trajectory', width=480, height=480)
+        self.provider = ui.ByteImageProvider() if show_window else None
+        self.window = ui.Window('Global trajectory', width=480, height=480) if show_window else None
         self.reset_requested = False
-        with self.window.frame:
-            with ui.VStack(spacing=4):
-                ui.Button('Reset', height=28, clicked_fn=self.request_reset)
-                ui.ImageWithProvider(self.provider, fill_policy=ui.IwpFillPolicy.IWP_PRESERVE_ASPECT_FIT)
+        if self.window is not None:
+            with self.window.frame:
+                with ui.VStack(spacing=4):
+                    ui.Button('Reset', height=28, clicked_fn=self.request_reset)
+                    ui.ImageWithProvider(self.provider, fill_policy=ui.IwpFillPolicy.IWP_PRESERVE_ASPECT_FIT)
         self.background = Image.new('RGBA', self.size, (22,27,35,255))
         draw = ImageDraw.Draw(self.background)
         self.family_count = len({t % 9 for t in route})
@@ -77,4 +78,6 @@ class TrajectoryView:
         x,y=self.pixel(self.start);d.rectangle((x-5,y-5,x+5,y+5),fill=(70,255,80))
         x,y=self.pixel(goal);d.ellipse((x-7,y-7,x+7,y+7),outline=(255,240,30),width=3)
         x,y=self.pixel(pos);d.ellipse((x-4,y-4,x+4,y+4),fill='white')
-        self.provider.set_bytes_data(list(canvas.tobytes()),list(self.size))
+        self.image = canvas
+        if self.provider is not None:
+            self.provider.set_bytes_data(list(canvas.tobytes()),list(self.size))
