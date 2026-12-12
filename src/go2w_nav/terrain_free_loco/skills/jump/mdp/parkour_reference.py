@@ -9,6 +9,7 @@ import torch
 
 BANK_PATH = Path(__file__).with_name("reference_motions") / "go2w_parkour_bank.json.gz"
 GOAL_GRID_BANK_PATH = Path(__file__).with_name("reference_motions") / "go2w_parkour_goal_grid.json.gz"
+BASELINE_IDS = ("flat_h20_x40_y00", "flat_h20_x60_y00", "flat_h20_x60_yp15")
 FIELDS = (
     "position",
     "velocity",
@@ -26,8 +27,8 @@ def environment_layout(env_ids, locomotion_slots=0, motion_schedule=None, flat_m
     """Keep seven jump/three rolling slots while allowing any validated bank size."""
     if not isinstance(locomotion_slots, int) or not 0 <= locomotion_slots <= 3:
         raise ValueError("Expected zero to three flat locomotion slots")
-    schedule = tuple(range(7)) if motion_schedule is None else tuple(motion_schedule)
-    flat = (0, 1, 2) if flat_motion_ids is None else tuple(flat_motion_ids)
+    schedule = tuple(range(len(BASELINE_IDS))) if motion_schedule is None else tuple(motion_schedule)
+    flat = tuple(range(len(BASELINE_IDS))) if flat_motion_ids is None else tuple(flat_motion_ids)
     if not schedule or not flat or any((type(i) is not int or i < 0 for i in (*schedule, *flat))):
         raise ValueError("Motion schedules must contain nonnegative integer IDs")
     block = env_ids // (7 + locomotion_slots)
@@ -92,23 +93,19 @@ class ParkourReferenceBank:
         self.names = [e["id"] for e in self.entries]
         if len(set(self.names)) != len(self.names) or not self.names:
             raise ValueError("Motion names must be nonempty and unique")
-        if version == 1 and len(self.names) != 7:
-            raise ValueError("The baseline bank requires the seven selected motions")
+        if any(entry["replay"]["motion_mode"] != "parkour_leap" for entry in self.entries):
+            raise ValueError("Jump requires flat-ground parkour_leap references only")
+        if version == 1 and tuple(self.names) != BASELINE_IDS:
+            raise ValueError("The baseline bank requires the three selected flat motions")
         if version == 2:
             if payload.get("base_bank_sha256") != hashlib.sha256(BANK_PATH.read_bytes()).hexdigest():
                 raise ValueError("Goal-grid bank must preserve the retained baseline")
             with gzip.open(BANK_PATH, "rt") as stream:
                 baseline = json.load(stream)["entries"]
-            if self.entries[:7] != baseline or len(self.entries) <= 7:
-                raise ValueError("Goal-grid bank must retain every original entry unchanged")
-            if any(
-                (
-                    not entry["strict_accepted"]
-                    or not entry["replay"]["accepted"]
-                    or entry["replay"]["motion_mode"] != "parkour_leap"
-                    for entry in self.entries[7:]
-                )
-            ):
+            if tuple(e["id"] for e in baseline) != BASELINE_IDS or self.entries[:len(baseline)] != baseline:
+                raise ValueError("Goal-grid bank must retain the three flat baseline entries unchanged")
+            grid = self.entries[len(baseline):]
+            if not grid or any(not e["strict_accepted"] or not e["replay"]["accepted"] for e in grid):
                 raise ValueError("New grid motions require independently accepted flat-ground replays")
         self.motion_schedule = tuple(payload.get("motion_schedule", range(len(self.names))))
         if (

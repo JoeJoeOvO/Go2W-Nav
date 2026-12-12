@@ -50,6 +50,7 @@ try:
     from go2w_nav.common.rl.isaac_wrapper import RslRlVecEnvWrapper
     from go2w_nav.common.rl.modules import ActorCritic
     from go2w_nav.terrain_free_loco.tasks import configs
+    from go2w_nav.terrain_free_loco.evaluation.playback_endings import PlaybackEndings
 
     task = "Go2W-Nav-Climb-v0"
     sweep_mode = args.headless or args.sweep
@@ -141,12 +142,14 @@ try:
         stage = sim_utils.get_current_stage()
         if stage.GetPrimAtPath(platform_path).IsValid():
             sim_utils.delete_prim(platform_path, stage=stage)
+        terrain_material = environment.unwrapped.cfg.scene.terrain.physics_material
         platform_cfg = sim_utils.CuboidCfg(
             size=platform_size,
             collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
             physics_material=sim_utils.RigidBodyMaterialCfg(
-                static_friction=1.0,
-                dynamic_friction=1.0,
+                static_friction=terrain_material.static_friction,
+                dynamic_friction=terrain_material.dynamic_friction,
+                friction_combine_mode=terrain_material.friction_combine_mode,
                 restitution=0.0,
             ),
             visual_material=sim_utils.PreviewSurfaceCfg(
@@ -238,6 +241,7 @@ try:
 
         adapter = LatentRecorder(args.ae, args.checkpoint, "climb", args.device, args.record_latents)
 
+    endings = PlaybackEndings()
     control = None
     if not args.headless:
         import omni.ui as ui
@@ -248,9 +252,9 @@ try:
                 with ui.VStack(spacing=6):
                     title = ui.Label("Automatic climb sweep", height=32, word_wrap=True)
                     status = ui.Label("", height=42, word_wrap=True)
-                    actual_label = ui.Label("Actual: --", height=20)
+                    ending_label = ui.Label(endings.label(), height=42, word_wrap=True)
         else:
-            window = ui.Window("Climb Command Console", width=330, height=235)
+            window = ui.Window("Climb Command Console", width=330, height=285)
             control = {
                 "revision": 0,
                 "confirm_requested": False,
@@ -286,6 +290,7 @@ try:
                 with ui.VStack(spacing=4):
                     ui.Label("CLIMB", height=18, style={"font_size": 16})
                     status = ui.Label("Applied #0", height=24, word_wrap=True)
+                    ending_label = ui.Label(endings.label(), height=42, word_wrap=True)
                     ui.Separator(height=2)
                     field_specs = (
                         ("speed", "Linear vx (m/s)", args.initial_speed, train_speed_range),
@@ -343,7 +348,6 @@ try:
     step = 0
     episode_step = 0
     case = -1
-    terminations = 0
     docked = False
     applied_revision = 0
     current_speed = args.initial_speed
@@ -417,7 +421,8 @@ try:
             if adapter:
                 action = adapter(action, term.command, case if sweep_mode else applied_revision)
             obs, _, done, _ = env.step(action)
-            terminations += int(done.sum().item())
+            if endings.record(done, env.unwrapped.termination_manager) and not args.headless:
+                ending_label.text = endings.label()
 
             if not args.headless and step % 5 == 0:
                 robot = env.unwrapped.scene["robot"]
@@ -428,7 +433,6 @@ try:
                         f"ACT vx={velocity[0].item():+.2f} m/s   "
                         f"elapsed={episode_step * env.unwrapped.step_dt:.1f}/{args.seconds:.0f}s"
                     )
-                    actual_label.text = f"Terminations: {terminations}"
                 else:
                     actual_labels["speed"].text = f"Actual: {velocity[0].item():+.3f} m/s"
                     actual_labels["platform_height"].text = (
@@ -446,9 +450,9 @@ try:
             speeds=list(speed_cases) if sweep_mode else [current_speed],
             platform_height=None if sweep_mode else current_height,
             heading=0.0,
-            terminations=terminations,
+            **endings.metadata(),
         )
-    print(f"CLIMB_PLAY_OK steps={step} terminations={terminations}", flush=True)
+    print(f"CLIMB_PLAY_OK steps={step} {endings.summary()}", flush=True)
     env.close()
 except Exception:
     import os

@@ -177,7 +177,7 @@ def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
         assert act.min_delay == 1 and act.max_delay == 4
     assert cfg.commands.parkour.latch_stable_success is True
     assert cfg.scene.terrain.locomotion_tile_size == (28.0, 28.0)
-    assert cfg.scene.terrain.obstacle_repeat == 2
+    assert cfg.scene.terrain.obstacle_repeat == 1
     assert cfg.events.reset_base.params["ground_reference_pose"] is False
     assert cfg.events.reset_base.params["resample_flat_motion"] is True
     assert cfg.events.randomize_joint_default_pos is not None
@@ -210,14 +210,13 @@ def test_jump_cfg_hides_goal_before_active_and_enforces_default_posture():
     assert cfg.rewards.wheel_landing_match.weight == 4.0
     assert cfg.rewards.foot_hurdle_clearance.weight == -120.0
     assert cfg.rewards.prelanding_level.weight == -14.0
-    assert cfg.rewards.action_smoothness.weight == -0.08
     assert agent.algorithm.symmetry_cfg is not None
     assert agent.algorithm.symmetry_cfg["mirror_loss_coef"] == 0.5
     assert cfg.rewards.soft_vel_margin.weight == -0.5
     assert cfg.rewards.soft_torque_margin.weight == -0.15
-    assert cfg.rewards.contact_impact.weight == -1.5e-3
-    assert cfg.rewards.action_rate.weight == -0.25
-    assert cfg.rewards.action_smoothness.weight == -0.025
+    assert cfg.rewards.contact_impact.weight == -2.5e-3
+    assert cfg.rewards.action_rate.weight == -0.30
+    assert cfg.rewards.action_smoothness.weight == -0.08
     assert cfg.rewards.torques.weight == -1.5e-3
     assert cfg.episode_length_s == 12.0
     assert agent.max_iterations == 6000
@@ -278,10 +277,6 @@ def test_climb_cfg_retains_mixed_rough_locomotion_with_reg2x_and_unitree_actuato
     assert cfg.events.reset_base.func is reset_mixed_platform_root
     assert cfg.events.reset_base.params["pose_range"]["yaw"] == (-3.14, 3.14)
 
-    assert cfg.scene.terrain.physics_material.static_friction == 0.8
-    assert cfg.scene.terrain.physics_material.dynamic_friction == 0.8
-    assert cfg.sim.physics_material.static_friction == 0.8
-    assert cfg.sim.physics_material.dynamic_friction == 0.8
     assert cfg.rewards.torques.weight == -1.0e-3
     assert cfg.rewards.action_rate.weight == -0.02
     assert cfg.rewards.action_smoothness.weight == -0.004
@@ -291,10 +286,23 @@ def test_climb_cfg_retains_mixed_rough_locomotion_with_reg2x_and_unitree_actuato
     assert "platform_uniform_level_prob" not in cfg.events.reset_base.params
     assert agent.max_iterations == 5000
 
-    pre_cfg, _ = configs("Go2W-Nav-Climb-Pretrain-v0", play=False)
-    assert pre_cfg.scene.terrain.physics_material.static_friction == 0.8
-    assert pre_cfg.scene.terrain.physics_material.dynamic_friction == 0.8
-
     play_cfg, _ = configs("Go2W-Nav-Climb-v0", play=True)
     assert "high_platform_sequence" in play_cfg.scene.terrain.terrain_generator.sub_terrains
     assert play_cfg.commands.base_velocity.class_type is not HighPlatformMixedVelocityCommand
+
+
+@pytest.mark.parametrize("task", ["Gait", "Climb", "Jump", "Climb-Pretrain"])
+def test_skill_contact_friction_in_train_and_play(task):
+    _import_isaaclab_actuators()
+    from go2w_nav.terrain_free_loco.tasks import configs
+
+    for play in (False, True):
+        cfg, _ = configs(f"Go2W-Nav-{task}-v0", play=play)
+        for material in (cfg.scene.terrain.physics_material, cfg.sim.physics_material):
+            assert material.static_friction == material.dynamic_friction == 1.0
+            assert material.friction_combine_mode == "multiply"
+        if play:
+            assert cfg.events.physics_material is None
+        else:
+            params = cfg.events.physics_material.params
+            assert params["static_friction_range"] == params["dynamic_friction_range"] == (0.5, 1.25)

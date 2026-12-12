@@ -7,6 +7,7 @@ class Go2WRoughMLPPPORunnerCfg(BasePPORunnerCfg):
 
     def __post_init__(self) -> None:
         self.experiment_name = "go2w_nav_rough_mlp_v0"
+        self.max_iterations = 5000
         self.policy.noise_std_type = "log"
         self.algorithm.learning_rate = 0.0003
         self.algorithm.entropy_coef = 0.008

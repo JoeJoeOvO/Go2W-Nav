@@ -8,6 +8,7 @@ from isaaclab.managers import CommandTermCfg
 from isaaclab.markers import VisualizationMarkers
 from isaaclab.markers import VisualizationMarkersCfg
 from isaaclab.utils import configclass
+from go2w_nav.terrain_free_loco.skills.jump.mdp.curriculum import imitation_scale_at
 from go2w_nav.terrain_free_loco.skills.jump.mdp.parkour_reference import ParkourReferenceBank
 from go2w_nav.terrain_free_loco.skills.jump.mdp.parkour_reference import adaptive_flat_weights
 from go2w_nav.terrain_free_loco.skills.jump.mdp.parkour_reference import sample_reset_phases
@@ -521,14 +522,7 @@ class ParkourJumpCommand(CommandTerm):
         if step == self._last_step:
             return
         self._last_step = step
-        start_s = int(getattr(self.cfg, "imitation_anneal_start_steps", 0))
-        end_s = int(getattr(self.cfg, "imitation_anneal_end_steps", 0))
-        min_scale = float(getattr(self.cfg, "imitation_min_scale", 1.0))
-        if end_s > start_s and min_scale < 1.0:
-            prog = min(max((step - start_s) / float(end_s - start_s), 0.0), 1.0)
-            self.imitation_scale = 1.0 - prog * (1.0 - min_scale)
-        else:
-            self.imitation_scale = 1.0
+        self.imitation_scale = imitation_scale_at(self.cfg, step)
         self._sample = None
         self.touchdown_event.zero_()
         self.exit_time[self.rolling_exit] += self._env.step_dt

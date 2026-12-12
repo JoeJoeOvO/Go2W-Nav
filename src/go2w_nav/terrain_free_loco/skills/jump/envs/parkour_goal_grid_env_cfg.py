@@ -34,7 +34,6 @@ class Go2WParkourGoalGridSceneCfg(Go2WParkourSceneCfg):
         super().__post_init__()
         self.terrain.locomotion_slots = 3
         self.terrain.locomotion_tile_size = (28.0, 28.0)
-        self.terrain.obstacle_repeat = 2
 
 
 @configclass

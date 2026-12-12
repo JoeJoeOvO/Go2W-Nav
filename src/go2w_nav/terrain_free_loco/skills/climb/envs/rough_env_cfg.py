@@ -104,8 +104,6 @@ class Go2WRoughSceneCfg(Go2WSceneCfg):
         self.terrain.terrain_type = "generator"
         self.terrain.terrain_generator = GO2W_HIMLOCO_ROUGH_TERRAIN_CFG
         self.terrain.max_init_terrain_level = 5
-        self.terrain.physics_material.static_friction = 0.8
-        self.terrain.physics_material.dynamic_friction = 0.8
         self.contact_forces.history_length = 6
         self.height_scanner.mesh_prim_paths = ["/World/ground/terrain"]
 
@@ -354,5 +352,6 @@ class Go2WRoughPlayEnvCfg(Go2WRoughEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.scene.num_envs = 32
+        self.events.physics_material = None
         self.scene.terrain.terrain_generator.num_rows = 5
         self.scene.terrain.terrain_generator.num_cols = 5

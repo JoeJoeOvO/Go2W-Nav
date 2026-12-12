@@ -31,6 +31,7 @@ try:
         import omni.ui as ui
     from isaaclab.terrains import TerrainImporter
     from go2w_nav.terrain_free_loco.tasks import configs
+    from go2w_nav.terrain_free_loco.evaluation.playback_endings import PlaybackEndings
     from go2w_nav.common.rl.modules import ActorCritic
     from go2w_nav.common.rl.isaac_wrapper import RslRlVecEnvWrapper
 
@@ -133,6 +134,7 @@ try:
         adapter=LatentRecorder(args.ae,args.checkpoint,'gait',args.device,args.record_latents)
     elif args.record_latents:
         raise ValueError('--record-latents requires --ae')
+    endings = PlaybackEndings()
     control = None
     actual = None
     actual_labels = {}
@@ -144,9 +146,10 @@ try:
                 title=ui.Label('',height=45,word_wrap=True)
                 command=ui.Label('',height=90,word_wrap=True)
                 actual=ui.Label('',height=80,word_wrap=True)
+                ending_label = ui.Label(endings.label(), height=42, word_wrap=True)
                 ui.Label(f'{args.seconds} s per case; {len(cases)} cases.', word_wrap=True)
     elif not args.headless:
-        window = ui.Window('Gait Command Console', width=360, height=610)
+        window = ui.Window('Gait Command Console', width=360, height=660)
         control = {
             'gait': 'rolling',
             'revision': 0,
@@ -220,6 +223,7 @@ try:
                         button.set_clicked_fn(lambda name=gait: select_gait(name))
                         gait_buttons[gait] = button
                 status = ui.Label('Selected rolling', height=22, word_wrap=True)
+                ending_label = ui.Label(endings.label(), height=42, word_wrap=True)
                 ui.Separator(height=2)
                 for name, label, initial, bounds in field_specs:
                     with ui.VStack(height=39, spacing=0):
@@ -264,7 +268,7 @@ try:
             return True
         return False
 
-    step=0;case=-1;falls=0;docked=False
+    step=0;case=-1;docked=False
     steps_per_case=max(1,round(args.seconds/env.unwrapped.step_dt))
     applied_revision = -1
     last_valid_command = list(control['command']) if not sweep_mode else None
@@ -326,7 +330,9 @@ try:
             action=policy.act_inference(obs)
             if adapter:action=adapter(action,term.command,adapter_index)
             obs,_,done,_=env.step(action)
-            falls+=int(done.sum().item())
+            ended = endings.record(done, env.unwrapped.termination_manager)
+            if ended and not args.headless:
+                ending_label.text = endings.label()
             if not sweep_mode:
                 contact_forces = term.sensor.data.net_forces_w[0, term.sensor_body_ids]
                 contacts = (contact_forces.norm(dim=-1) > 1.0).tolist()
@@ -358,7 +364,7 @@ try:
                     if measured_clearance == 0:
                         measured_clearance = cycle_clearance_peak
                 previous_phase = phase
-                if done.any():
+                if ended:
                     previous_contacts = None
                     last_touchdown_steps = [None] * 4
                     previous_phase = None
@@ -370,7 +376,7 @@ try:
                 v=data.root_lin_vel_b[0];w=data.root_ang_vel_b[0,2].item()
                 h=(data.root_pos_w[0,2]-env.unwrapped.scene.env_origins[0,2]).item()
                 if sweep_mode:
-                    actual.text=f'ACT vx/vy/yaw: {v[0].item():+.2f} / {v[1].item():+.2f} / {w:+.2f}\nheight={h:.3f}  roll/pitch={roll:+.1f} / {pitch:+.1f} deg\nEpisode terminations: {falls}'
+                    actual.text=f'ACT vx/vy/yaw: {v[0].item():+.2f} / {v[1].item():+.2f} / {w:+.2f}\nheight={h:.3f}  roll/pitch={roll:+.1f} / {pitch:+.1f} deg'
                 else:
                     values = {
                         'vx': v[0].item(), 'vy': v[1].item(), 'yaw': w, 'height': h,
@@ -385,8 +391,8 @@ try:
             if not args.headless:time.sleep(max(0,env.unwrapped.step_dt-(time.monotonic()-start)))
     if adapter:
         adapter.save(complete=sweep_mode and args.cycles>0 and step>=args.cycles*len(cases)*steps_per_case,
-                     cases=[{'name':n,'command':c} for n,c in cases] if sweep_mode else [],terminations=falls)
-    print(f'GAIT_PLAY_OK mode={"sweep" if sweep_mode else "console"} steps={step} terminations={falls}',flush=True)
+                     cases=[{'name':n,'command':c} for n,c in cases] if sweep_mode else [], **endings.metadata())
+    print(f'GAIT_PLAY_OK mode={"sweep" if sweep_mode else "console"} steps={step} {endings.summary()}',flush=True)
     env.close()
 except Exception:
     import traceback,os
