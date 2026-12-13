@@ -149,7 +149,7 @@ def test_robot_cfg_uses_unified_real_unitree_actuators_and_friction():
     for scene_cls, event_cls in ((CommonSceneCfg, CommonEventCfg), (ClimbSceneCfg, ClimbEventCfg)):
         pm = scene_cls().terrain.physics_material
         assert pm.friction_combine_mode == "multiply"
-        assert pm.static_friction == 1.0 and pm.dynamic_friction == 1.0
+        assert pm.static_friction == pm.dynamic_friction == 0.8
         ev = event_cls().physics_material.params
         assert ev["static_friction_range"] == (0.5, 1.25)
         assert ev["dynamic_friction_range"] == (0.5, 1.25)
@@ -299,10 +299,26 @@ def test_skill_contact_friction_in_train_and_play(task):
     for play in (False, True):
         cfg, _ = configs(f"Go2W-Nav-{task}-v0", play=play)
         for material in (cfg.scene.terrain.physics_material, cfg.sim.physics_material):
-            assert material.static_friction == material.dynamic_friction == 1.0
+            assert material.static_friction == material.dynamic_friction == 0.8
             assert material.friction_combine_mode == "multiply"
         if play:
             assert cfg.events.physics_material is None
         else:
             params = cfg.events.physics_material.params
             assert params["static_friction_range"] == params["dynamic_friction_range"] == (0.5, 1.25)
+
+
+@pytest.mark.parametrize("num_envs, curriculum", [(36, True), (9, False), (1, False)])
+def test_planner_randomizes_contact_friction_in_train_and_play(num_envs, curriculum):
+    _import_isaaclab_actuators()
+    from go2w_nav.multi_terrain_nav.config import PlannerConfig
+    from go2w_nav.multi_terrain_nav.environment import NavigationEnv
+
+    config = PlannerConfig(num_envs=num_envs, curriculum=curriculum, single_robot_playback=num_envs == 1)
+    planner = NavigationEnv._env_cfg(config, "cuda:0")
+    for material in (planner.scene.terrain.physics_material, planner.sim.physics_material):
+        assert material.static_friction == material.dynamic_friction == 0.8
+        assert material.friction_combine_mode == "multiply"
+    event = planner.events.physics_material
+    assert event.mode == "startup"
+    assert event.params["static_friction_range"] == event.params["dynamic_friction_range"] == (0.5, 1.25)

@@ -64,6 +64,10 @@ python scripts/play_planner.py \
 
 技能回放默认提供手动控制，添加 `--sweep --cycles 1` 可遍历指令。三个导航演示视频位于 `outputs/video/`。
 
+## 2026-12-13 技能训练结果
+
+[本批最终权重、配置和逐轮指标](artifacts/skills/20261213_2bfd667/README.md)包含 Gait、Rough 预训练、Climb 混训和 Jump 四个阶段。训练使用提交 `2bfd667`，地形摩擦系数为 **1.0**。当前代码的默认值已改为 **0.8**。上方 `outputs/sota_model/` 的发布基线保持不变。
+
 ## 1. 技能训练
 
 三个技能独立训练，Climb 分为 Rough 预训练和 Rough / 高台混合训练两阶段。
@@ -88,7 +92,7 @@ python scripts/train_skill.py \
   --seed 42 --headless --output outputs/jump/run01
 ```
 
-回放时将 `--checkpoint` 换为对应训练输出。技能使用 Unitree 执行器；各技能环境、奖励和随机化设置由各自配置定义。
+回放时将 `--checkpoint` 换为对应训练输出。各技能使用 Unitree 执行器。技能回放的名义接触摩擦固定为 0.64，Planner 回放与训练、评估一样，在环境启动时随机采样，名义接触摩擦范围为 [0.40, 1.00]。比较回放结果前请核对[接触摩擦配置](docs/training.md#技能与-planner-的接触摩擦)。
 
 ## 2. 采集动作
 

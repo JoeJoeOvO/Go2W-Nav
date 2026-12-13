@@ -19,9 +19,9 @@ from .regularization import motion_costs
 class NavigationEnv:
     dt = 0.02
 
-    def __init__(self, config, decoder, ae_metadata, device):
+    @staticmethod
+    def _env_cfg(config, device):
         config.validate()
-        self.config, self.decoder = config, decoder
         scene = Go2WSceneCfg(num_envs=config.num_envs, env_spacing=2.0)
         scene.height_scanner = None
         scene.terrain.terrain_type = 'generator'
@@ -41,6 +41,11 @@ class NavigationEnv:
         cfg.sim.physx.gpu_max_rigid_patch_count = max(10 * 2**15, config.num_envs * 128)
         # Single-GPU 8192 environments exceed the default collision scratch buffer.
         cfg.sim.physx.gpu_collision_stack_size = max(2**26, config.num_envs * 32768)
+        return cfg
+
+    def __init__(self, config, decoder, ae_metadata, device):
+        cfg = self._env_cfg(config, device)
+        self.config, self.decoder = config, decoder
         self.env = ManagerBasedEnv(cfg)
         self.device = self.env.device
         self.robot = self.env.scene['robot']

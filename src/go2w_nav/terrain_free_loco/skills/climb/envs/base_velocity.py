@@ -19,6 +19,7 @@ from isaaclab.sensors import patterns
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
+from go2w_nav.common.skill_components.envs import TERRAIN_FRICTION
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_rigid_body_material
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_rigid_body_mass
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import randomize_joint_parameters
@@ -77,8 +78,8 @@ class LocomotionSceneCfg(InteractiveSceneCfg):
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="multiply",
             restitution_combine_mode="multiply",
-            static_friction=1.0,
-            dynamic_friction=1.0,
+            static_friction=TERRAIN_FRICTION,
+            dynamic_friction=TERRAIN_FRICTION,
         ),
         visual_material=sim_utils.PreviewSurfaceCfg(
             diffuse_color=(0.45, 0.45, 0.45),
