@@ -27,12 +27,22 @@ def terrain_statistics(episodes, group_by=('terrain',)):
         row = result.setdefault(key, dict(episodes=0, successes=0, failures=0, timeouts=0,
             energy_j=0., seconds=0., final_distance=0.))
         row['episodes'] += 1
+        if 'outcome' in episode:
+            outcomes = row.setdefault('outcomes', {})
+            reason = episode['outcome']
+            outcomes[reason] = outcomes.get(reason, 0) + 1
+            row['arrivals'] = row.get('arrivals', 0) + int(episode['reached'])
+        if 'passage' in episode:
+            row['passages'] = row.get('passages', 0) + int(episode['passage'])
+            row['distance_extensions'] = row.get('distance_extensions', 0) + int(episode['distance_extended'])
         for key, source in [('successes', 'success'), ('failures', 'failure'), ('timeouts', 'timeout'),
                             ('energy_j', 'energy_j'), ('seconds', 'seconds'), ('final_distance', 'final_distance')]:
             row[key] += episode[source]
     for row in result.values():
         n = row['episodes']
         row['success_rate'] = row['successes'] / n
+        if 'arrivals' in row:
+            row['arrival_rate'] = row['arrivals'] / n
         for key in ('energy_j', 'seconds', 'final_distance'):
             row['mean_' + key] = row.pop(key) / n
     return result
@@ -68,7 +78,8 @@ class PlannerPPO:
             return
         import hashlib
         from pathlib import Path
-        from go2w_nav.terrain_free_loco.latent_flow.model import LatentFlow
+        if not self.cfg.conditional_flow:
+            raise ValueError('Unconditional Flow is no longer supported')
         if artifact is None:
             path = Path(self.cfg.flow_path)
             sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -76,21 +87,17 @@ class PlannerPPO:
         if artifact['config']['ae_sha256'] != self.ae_sha256 or artifact['latent_dim'] != self.latent_dim:
             raise ValueError('Flow/AE provenance or dimension mismatch')
         self.flow_artifact, self.flow_sha256 = artifact, sha256
-        if self.cfg.conditional_flow:
-            from go2w_nav.terrain_free_loco.latent_flow.conditional import ConditionalLatentFlow
-            if artifact['architecture']['history_length'] != 3 or artifact['config']['step_dt'] != self.env.dt:
-                raise ValueError('Conditional history length or dt mismatch')
-            state = artifact['model']
-            self.flow = ConditionalLatentFlow(*(state[k] for k in ['mean', 'std', 'history_mean', 'history_std']),
-                **artifact['architecture']).to(self.env.device)
-            initial = artifact['planner_initial_history'].to(self.env.device)
-            if initial.shape != (3, self.latent_dim) or not torch.isfinite(initial).all():
-                raise ValueError('Invalid initial latent history')
-            self.env.initial_latent_history.copy_(initial)
-            self.env.latent_history[:] = initial
-        else:
-            self.flow = LatentFlow(artifact['model']['mean'], artifact['model']['std'],
-                                  artifact['layers'], artifact['hidden']).to(self.env.device)
+        from go2w_nav.terrain_free_loco.latent_flow.conditional import ConditionalLatentFlow
+        if artifact['architecture']['history_length'] != 3 or artifact['config']['step_dt'] != self.env.dt:
+            raise ValueError('Conditional history length or dt mismatch')
+        state = artifact['model']
+        self.flow = ConditionalLatentFlow(*(state[k] for k in ['mean', 'std', 'history_mean', 'history_std']),
+            **artifact['architecture']).to(self.env.device)
+        initial = artifact['planner_initial_history'].to(self.env.device)
+        if initial.shape != (3, self.latent_dim) or not torch.isfinite(initial).all():
+            raise ValueError('Invalid initial latent history')
+        self.env.initial_latent_history.copy_(initial)
+        self.env.latent_history[:] = initial
         self.flow.load_state_dict(artifact['model'])
         self.flow.eval().requires_grad_(False)
 
@@ -108,8 +115,7 @@ class PlannerPPO:
             return raw.tanh()
         if self.flow is None:
             raise RuntimeError('Flow not configured')
-        z = (self.flow.inverse(self.flow_coordinates(raw), self.env.latent_history)
-             if self.cfg.conditional_flow else self.flow.inverse(self.flow_coordinates(raw)))
+        z = self.flow.inverse(self.flow_coordinates(raw), self.env.latent_history)
         if not torch.isfinite(z).all():
             raise FloatingPointError('Nonfinite inverse Flow output')
         return z
@@ -154,6 +160,12 @@ class PlannerPPO:
             self.versions[stale] = self.env.scan_version[stale]
         _, value = self.policy.forward_tensors(obs['proprio'][ids], obs['goal'][ids], self.visual[ids])
         return value.float()
+
+    @torch.no_grad()
+    def infer(self, obs, mode='mean'):
+        distribution, _ = self.prediction(obs)
+        raw = distribution.mean if mode == 'mean' else distribution.sample()
+        return self.map_latent(raw)
 
     def _choose_occ_storage(self, env):
         n = self.cfg.num_envs
@@ -209,6 +221,7 @@ class PlannerPPO:
         rows = {k: [] for k in ('raw', 'logprob', 'value', 'next_value', 'reward', 'terminated', 'done')}
         episodes = []
         regularization = {}
+        motion = {}
 
         flow_stats = torch.zeros(6, device=dev)
         for t in range(h):
@@ -233,6 +246,8 @@ class PlannerPPO:
             episodes.extend(info)
             for name, cost in getattr(env, 'reward_terms', {}).items():
                 regularization[name] = regularization.get(name, 0.) + cost
+            for name, value_mean in getattr(env, 'motion_metrics', {}).items():
+                motion[name] = motion.get(name, 0.) + value_mean
 
             if t == h - 1:
                 _, next_value = self.prediction(next_obs)
@@ -261,6 +276,7 @@ class PlannerPPO:
             'flow_z_saturation_fraction', 'flow_policy_std_mean', 'flow_raw_second_moment',
             'flow_w_abs_gt2p9_fraction'), (flow_stats/h).tolist())) if self.flow is not None else {}
         self.collection_regularization = {k: float(v / h) for k, v in regularization.items()}
+        self.collection_motion = {k: float(v / h) for k, v in motion.items()}
         data = {k: torch.stack(v) for k, v in rows.items() if v}
         data['occ_uid'] = occ_uid
         data['proprio'] = proprio_buf
@@ -326,8 +342,8 @@ class PlannerPPO:
                     occ_mb = unique_occ[u_ids.to(unique_occ.device)].to(dev, non_blocking=True)
                     with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=self.use_bf16):
                         vis = self.policy.visual(occ_mb)
-                        vis_rep = vis[local_map]
-                        mean, value = self.policy.forward_tensors(proprio[t_idx], goal[t_idx], vis_rep)
+                    # Use the same FP32 fusion and Normal parameters as collection.
+                    mean, value = self.policy.forward_tensors(proprio[t_idx], goal[t_idx], vis.float()[local_map])
                     mean = mean.float()
                     value = value.float()
                     distribution = Normal(mean, self.policy.log_std.clamp(-5, 1).exp().float())
@@ -381,6 +397,10 @@ class PlannerPPO:
         checkpoint = dict(policy=self.policy.state_dict(), optimizer=self.optimizer.state_dict(),
             iteration=self.iteration, samples=self.samples, config=asdict(self.cfg),
             autoencoder=self.ae_checkpoint, ae_sha256=self.ae_sha256,
+            course_attempts=self.env.course.attempt.cpu() if getattr(self.env, 'course', None) else None,
+            distance_state={name: getattr(self.env.course, name).cpu()
+                            for name in ('stage', 'stage_trials', 'stage_wins')}
+                           if getattr(self.env, 'course', None) else None,
             terrain_levels=self.env.level.cpu(), curriculum_episodes=self.env.episodes.cpu(),
             curriculum_wins=self.env.wins.cpu(), torch_rng=torch.get_rng_state(),
             cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
@@ -391,6 +411,8 @@ class PlannerPPO:
         temporary.replace(path)
 
     def restore(self, checkpoint):
+        if checkpoint.get('flow_sha256') != self.flow_sha256:
+            raise ValueError('Resume conditional prior hash mismatch')
         if checkpoint['ae_sha256'] != self.ae_sha256:
             raise ValueError('Resume decoder hash mismatch')
         saved_config = dict(checkpoint['config'])
@@ -402,6 +424,12 @@ class PlannerPPO:
         self.iteration, self.samples = checkpoint['iteration'], checkpoint['samples']
         for key, field in [('terrain_levels', 'level'), ('curriculum_episodes', 'episodes'), ('curriculum_wins', 'wins')]:
             getattr(self.env, field).copy_(checkpoint[key].to(self.env.device))
+        if checkpoint.get('course_attempts') is not None:
+            if not checkpoint.get('distance_state'):
+                raise ValueError('Cannot resume fixed-route single-terrain training as a continuous course')
+            self.env.course.attempt.copy_(checkpoint['course_attempts'])
+            for name in ('stage', 'stage_trials', 'stage_wins'):
+                getattr(self.env.course, name).copy_(checkpoint['distance_state'][name])
         torch.set_rng_state(checkpoint['torch_rng'].cpu())
         if checkpoint['cuda_rng'] is not None and torch.cuda.is_available():
             torch.cuda.set_rng_state_all([s.cpu() for s in checkpoint['cuda_rng']])
@@ -420,6 +448,9 @@ class PlannerPPO:
             if str(self.env.device).startswith('cuda'):
                 torch.cuda.reset_peak_memory_stats(self.env.device)
             start = time.monotonic()
+            if self.env.course:
+                self.env.course.level_counts.zero_()
+                self.env.course.stage_counts.zero_()
             data, episodes = self.collect()
             synchronize()
             collection_end = time.monotonic()
@@ -427,6 +458,11 @@ class PlannerPPO:
             synchronize()
             update_end = time.monotonic()
             metrics.update(self.flow_metrics)
+            if self.env.course:
+                metrics['motion_metrics'] = self.collection_motion
+                metrics['local_course_samples_by_level'] = {self.cfg.terrain: self.env.course.level_counts.tolist()}
+                metrics['local_course_samples_by_distance'] = self.env.course.stage_counts.tolist()
+                metrics['per_level_course'] = terrain_statistics(episodes, ('level', 'course'))
             metrics.update(collection_seconds=collection_end-start,
                            ppo_seconds=update_end-collection_end,
                            peak_torch_allocated_gib=torch.cuda.max_memory_allocated(self.env.device)/2**30

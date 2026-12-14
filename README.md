@@ -165,45 +165,21 @@ python scripts/evaluate_conditional_flow.py \
 
 `--draws 0` 跳过覆盖和采样预算评估。`--curves` 额外遍历各种子的阶段快照，复用相同验证历史和噪声，输出训练曲线及逐快照探索指标。此项耗时随快照数量增长。请保留完整训练目录。复评发布模型时，`--run` 指向 `outputs/conditional_flow/20261214_prior16`，`--checkpoint` 指向 `outputs/sota_model/conditional_flow/best.pt`，`--ae` 指向 `outputs/sota_model/autoencoder/best.pt`。
 
-当前 `best.pt` 已绑定 AE 的 SHA-256，内置三份零动作编码作为初始历史。评估输出 `interface.npz` 提供无界 w、逆变换、解码、历史滚动和重置样例。当前模型按[交接说明](outputs/sota_model/conditional_flow/PLANNER_HANDOFF.txt)直接加载。下节旧示例中从 `gait_windows.npz` 写入初始历史的步骤不适用于本流程。
+当前 `best.pt` 已绑定 AE 的 SHA-256，内置三份零动作编码作为初始历史。评估输出 `interface.npz` 提供无界 w、逆变换、解码、历史滚动和重置样例。当前模型按[交接说明](outputs/sota_model/conditional_flow/PLANNER_HANDOFF.txt)直接加载。
 
 ## 5. Planner 训练
 
-导航环境包含九类地形，支持连续三维目标和跨地形采样。以下以 Conditional Flow Planner 为例。
-
-先为条件先验设置一段来自训练数据的初始三帧历史，用于环境初始化和重置：
+第一阶段每类地形启动一份独立 PPO。新训练用 `--terrain` 或配置中的 `terrain` 指定地形。九种取值、任务判据与留出划分见 [Planner 说明](docs/planner.md)。请为每次训练分配新目录。以下以 Gap 为例，环境数和训练轮数仅作示例。
 
 ```bash
-python - <<'PY'
-from pathlib import Path
-import numpy as np
-import torch
-run = Path('outputs/conditional_flow/run01')
-state = torch.load(run / 'best.pt', map_location='cpu', weights_only=False)
-with np.load(run / 'gait_windows.npz') as data:
-    history = data['windows'][np.flatnonzero(data['split'] == 0)[0], :3].copy()
-state['planner_initial_history'] = torch.from_numpy(history)
-torch.save(state, run / 'planner_flow.pt')
-PY
-
-mkdir -p outputs/planner
-cat > outputs/planner/conditional_config.json <<'JSON'
-{
-  "action_mapping": "flow",
-  "conditional_flow": true,
-  "flow_path": "outputs/conditional_flow/run01/planner_flow.pt",
-  "flow_bound": 3.0
-}
-JSON
-
-python scripts/train_planner.py \
-  --ae outputs/autoencoder/run01/best.pt \
-  --config outputs/planner/conditional_config.json \
+python scripts/train_planner.py --terrain gap \
   --num-envs 1024 --iterations 10000 --horizon 24 --save-interval 100 \
-  --seed 42 --headless --output outputs/planner/conditional01
+  --seed 42 --headless --output outputs/planner/gap01
 ```
 
-对照训练：直接 latent Planner 不传 `--config`；无条件 Flow Planner 将 `conditional_flow` 设为 `false`，并将 `flow_path` 指向无条件 Flow 的 `best.pt`。
+该命令默认加载发布的 16 维 AE 和三帧 Conditional Flow，使用内置初始历史，冻结生成器，采样后直接令 `w=x`。场景中仅有 Gap，6×9 个地块按位置打乱，每档难度 9 块。每次物理重置在当前难度抽一块。成功后在同一块内从当前位置生成下一个三维目标，每段必须换到沟的另一格。地形难度和目标距离分别调整。不同地形从头训练，不互相续训。
+
+使用自训先验时，`--ae` 指向配套 AE，`--config` 指向包含 `flow_path` 的 JSON。该条件流须绑定 AE 哈希并含 `planner_initial_history`。直接潜变量对照使用 `{"action_mapping":"direct"}`。连续混训需显式指定 `--terrain mixed`，即使跨地形目标概率为零也仍为混训。
 
 ### 单服务器多卡
 
@@ -217,27 +193,29 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --standalone --nproc-per-node=4 \
 
 # 四卡 Conditional Flow Planner，总计 8192 个环境
 CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --standalone --nproc-per-node=4 \
-  scripts/train_planner.py --distributed \
-  --ae outputs/autoencoder/run01/best.pt \
-  --config outputs/planner/conditional_config.json \
+  scripts/train_planner.py --distributed --terrain gap \
   --total-envs 8192 --iterations 10000 --horizon 24 --save-interval 100 \
-  --seed 42 --headless --output outputs/planner/conditional_multigpu01
+  --seed 42 --headless --output outputs/planner/gap_multigpu01
 ```
 
 ### 回放、录制与评估
 
-```bash
-python scripts/play_planner.py \
-  --checkpoint outputs/planner/conditional01/last.pt \
-  --all-terrains-route --output outputs/planner/play01
+以下两个入口在同一验证场景使用均值动作。评测与回放继承检查点中的地形及先验。比较采样动作时分别指定 `--eval-mode sample`、`--mode sample`，保持种子、难度、划分和环境数相同。
 
-python scripts/evaluate_planner.py \
-  --resume outputs/planner/conditional01/last.pt \
-  --eval-level 0 --eval-seed 1042 --eval-steps 1500 --headless \
-  --output outputs/planner/eval01
+```bash
+python scripts/evaluate_planner.py --resume outputs/planner/gap01/last.pt \
+  --eval-level 2 --eval-course 3 --eval-split validation --eval-seed 1042 --eval-mode mean \
+  --num-envs 1 --eval-attempts 4 --eval-steps 6000 --headless \
+  --output outputs/planner/gap01_eval
+
+python scripts/play_planner.py --checkpoint outputs/planner/gap01/last.pt \
+  --level 2 --course 3 --split validation --seed 1042 --mode mean \
+  --output outputs/planner/gap01_play
 ```
 
-回放添加 `--video --steps 3000` 可录制视频。多卡训练使用 `rank0/last.pt` 等对应检查点。恢复 Planner 训练使用 `--resume`，恢复技能训练使用 `--checkpoint`。
+单地形评测的 `--eval-attempts` 按每环境结束的目标段计数，默认 1 段，示例取 4 段。`--eval-steps` 是总控制步上限。核对 `evaluation_summary.json` 的 `complete` 和 `missing_attempts` 后，分别比较稳定到点、目标段成功与实际越障。测试集用 `--eval-split test` 与独立种子。回放可添加 `--video --steps 3000`。跨地形路线仅供混训检查点使用。
+
+单卡续训用 `--resume <run>/last.pt` 并指定新输出目录，不再传 `--terrain` 或 `--config`。多卡续训用原卡数及包含各 rank 的运行根目录。单卡评测多卡模型可直接选 `rank0/last.pt`。
 
 ## 项目结构
 

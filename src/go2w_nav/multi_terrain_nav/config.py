@@ -1,12 +1,58 @@
 from dataclasses import dataclass
 
 
+ROUGH_FAMILIES = ('pyramid_stairs','pyramid_stairs_inv','boxes','random_rough','hf_pyramid_slope','hf_pyramid_slope_inv')
+NINE_FAMILIES = ROUGH_FAMILIES + ('gap','low_pass','high_platform')
+SIDE_FAMILIES = NINE_FAMILIES[-3:]
+
+
+PRIOR_PATH = "outputs/sota_model/conditional_flow/best.pt"
+
+# Only fresh single-terrain runs opt in. Older checkpoints and the mixed
+# control keep their original rewards and time-limit semantics.
+COURSE_DEFAULTS = dict(
+    progress_weight=2., success_bonus=10., failure_penalty=10., time_cost_per_second=.1,
+    smoothness_weight=.001, tilt_weight=0., angular_velocity_weight=0.,
+    joint_acceleration_weight=0., hip_deviation_weight=0., undesired_contact_weight=.1,
+    stagnation_seconds=10., goal_timeout_penalty=5.,
+)
+
+
+def training_settings(settings, terrain):
+    """Resolve fresh-run defaults. Never apply fresh-run defaults to a checkpoint."""
+    settings = settings.copy()
+    if terrain is not None:
+        if 'terrain' in settings and settings['terrain'] != terrain:
+            raise ValueError('CLI and config disagree about terrain')
+        settings['terrain'] = terrain
+    if 'terrain' not in settings:
+        raise ValueError('Select --terrain explicitly (use mixed for continuous navigation)')
+    if settings['terrain'] == 'mixed':
+        settings['terrain'] = None
+    if settings['terrain'] is not None:
+        settings.setdefault('cross_terrain_probability', 0.)
+        for key, value in COURSE_DEFAULTS.items():
+            settings.setdefault(key, value)
+    if settings.setdefault('action_mapping', 'flow') == 'flow':
+        settings.setdefault('conditional_flow', True)
+        settings.setdefault('flow_path', PRIOR_PATH)
+    if settings.get('split', 'train') != 'train':
+        raise ValueError('Held-out tasks are evaluation only')
+    return settings
+
+
 @dataclass
 class PlannerConfig:
+    terrain: str | None = None
+    split: str = 'train'
     single_robot_playback: bool = False
     # Old checkpoints explicitly select version 1 when loaded.
     navigation_version: int = 2
     goal_timeout_seconds: float = 30.0
+    goal_timeout_penalty: float | None = None  # Legacy isolated tasks truncate on missed goals.
+    stagnation_seconds: float = 0.0  # Zero disables the progress timer.
+    stagnation_progress: float = 0.15
+    stagnation_penalty: float = 5.0
     continuous_episode_seconds: float = 120.0
     cross_terrain_probability: float = 0.25
     goal_min_distance: float = 1.0
@@ -29,6 +75,8 @@ class PlannerConfig:
     target_kl: float = 0.03
     sensor_batch_size: int = 512
     initial_level: int = 0
+    initial_course: int = 0
+    distance_curriculum: bool = True
     curriculum: bool = True
     episode_seconds: float = 30.0
     success_radius: float = 0.5
@@ -52,15 +100,40 @@ class PlannerConfig:
     action_mapping: str = "direct"
     flow_path: str = ""
     conditional_flow: bool = False
-    flow_bound: float = 0.0  # 0: legacy unbounded; >0: bound*tanh(raw/bound)
+    flow_bound: float = 0.0  # 0: unbounded; >0: bound*tanh(raw/bound)
     flow_activation: str = "tanh"
     flow_gaussian_scale: float = 1.0
     latent_support_weight: float = 0.0
     latent_support_path: str = ""
 
+    @property
+    def map_seed(self):
+        # Use independent geometry even when comparing splits with the same CLI seed.
+        if self.terrain is None:
+            return self.seed
+        return (self.seed + {'train': 0, 'validation': 1_000_000_007, 'test': 2_000_000_033}[self.split]) % 2**32
+
     def validate(self):
-        if self.conditional_flow and self.action_mapping != "flow":
-            raise ValueError("Conditional Flow requires flow mapping")
+        if self.split not in ('train', 'validation', 'test'):
+            raise ValueError('Unknown scene split')
+        if self.split != 'train' and self.curriculum:
+            raise ValueError('Held-out levels must stay fixed')
+        if self.terrain is not None:
+            if self.terrain not in NINE_FAMILIES or self.navigation_version != 2 or self.cross_terrain_probability:
+                raise ValueError('An isolated course requires a known family, v2 and zero cross-terrain probability')
+        elif self.stagnation_seconds or self.goal_timeout_penalty is not None:
+            raise ValueError('Stagnation and goal timeout penalties require an isolated course')
+        if self.stagnation_seconds != 0 and not .02 <= self.stagnation_seconds < float('inf'):
+            raise ValueError('Stagnation time must be zero or at least one control step')
+        if not 0 < self.stagnation_progress < float('inf'):
+            raise ValueError('Stagnation progress must be finite and positive')
+        if not 0 <= self.stagnation_penalty < float('inf') or (
+                self.goal_timeout_penalty is not None and not 0 <= self.goal_timeout_penalty < float('inf')):
+            raise ValueError('Task penalties must be finite and nonnegative')
+        if self.num_envs < 1 or self.success_hold_seconds < .02 or self.success_radius <= 0:
+            raise ValueError('Invalid environment count or arrival tolerance')
+        if self.conditional_flow != (self.action_mapping == "flow"):
+            raise ValueError("Only conditional Flow and direct latent mappings are supported")
         if self.flow_activation not in ("tanh", "gaussian_weighted"):
             raise ValueError("Unknown Flow activation")
         if not 0 < self.flow_gaussian_scale < float("inf"):
@@ -90,9 +163,11 @@ class PlannerConfig:
             raise ValueError('Regularization weights must be nonnegative')
         if self.single_robot_playback and (self.num_envs != 1 or self.world_size != 1 or self.curriculum):
             raise ValueError('Single robot playback requires one environment, one device and no curriculum')
-        if self.num_envs < 9 and not self.single_robot_playback:
+        if self.terrain is None and self.num_envs < 9 and not self.single_robot_playback:
             raise ValueError('Each rank needs at least nine environments')
         if not 0 <= self.initial_level <= 5:
             raise ValueError('initial_level must be 0..5')
+        if self.initial_course not in range(5):
+            raise ValueError('initial_course must be 0..4')
         if min(self.horizon, self.epochs, self.batch_size, self.episode_seconds, self.minibatches, self.sensor_batch_size) <= 0:
             raise ValueError('Training sizes and episode duration must be positive')

@@ -1,4 +1,4 @@
-"""Deterministic latent Planner playback with visible navigation goals."""
+"""Latent Planner playback with visible navigation goals."""
 import argparse
 import json
 import time
@@ -12,10 +12,13 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--navigation-version', type=int, choices=(1, 2), help='Explicit environment override for diagnostic replay')
     p.add_argument('--level', type=int, default=0)
+    p.add_argument('--course', type=int, choices=range(5), default=3, help='Isolated navigation distance stage')
     p.add_argument('--video', action='store_true', help='Record 1280x720 MP4 with a top-right trajectory inset at 25 fps')
     p.add_argument('--route-preferred-levels', nargs=9, type=int, choices=range(6), help='Preferred levels by family for connected routes; transit tiles may differ')
     p.add_argument('--route-min-tiles', type=int, default=0, help='Extend coverage route with additional connected visits')
     p.add_argument('--family-levels', nargs=9, type=int, choices=range(6), help='Per-family levels in NINE_FAMILIES order; nine-robot playback only')
+    p.add_argument('--mode', choices=('mean', 'sample'), default='mean')
+    p.add_argument('--split', choices=('train', 'validation', 'test'), default='validation')
     p.add_argument('--seed', type=int, default=1042)
     p.add_argument('--focus', type=int, default=0, choices=range(9))
     p.add_argument('--tour', action='store_true', help='Switch terrain camera every 10 seconds')
@@ -50,6 +53,9 @@ def main():
         from .goals import GOAL_TYPES
         from go2w_nav.terrain_free_loco.autoencoder.model import ActionAutoencoder
         torch.set_num_threads(4)
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
         torch.manual_seed(args.seed)
         np.random.seed(args.seed)
         checkpoint = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
@@ -62,6 +68,11 @@ def main():
         if args.continuous_route:
             settings['continuous_episode_seconds'] = 3600. if args.all_terrains_route else 600.
             settings['single_robot_playback'] = True
+        if settings.get('terrain'):
+            if args.continuous_route or args.family_levels or args.tour or args.focus:
+                raise ValueError('Isolated checkpoints replay one robot on their own course')
+            settings.update(num_envs=1, total_envs=1, single_robot_playback=True, split=args.split,
+                            initial_course=args.course)
         cfg = PlannerConfig(**settings)
         ae = checkpoint['autoencoder']
         state = ae['model']
@@ -281,9 +292,12 @@ def main():
                     if len(cells):
                         occ_image.visualize(translations=local+occ_offset)
         meta = dict(checkpoint=str(args.checkpoint.resolve()), iteration=checkpoint['iteration'],
+                    terrain=cfg.terrain, split=cfg.split, action_mode=args.mode, flow_sha256=runner.flow_sha256,
                     samples=checkpoint['samples'], level=args.level, seed=args.seed,
                     navigation_version=cfg.navigation_version, ae_sha256=checkpoint['ae_sha256'], actuator_types={k:type(v).__name__ for k,v in env.robot.actuators.items()},
                     goal_marker='green sphere: base-height target')
+        if env.course:
+            meta.update(map_seed=cfg.map_seed, tiles=env.course.manifest(), course=cfg.initial_course)
         (args.output/'playback.json').write_text(json.dumps(meta,indent=2))
         docked = False
         step = 0
@@ -329,16 +343,16 @@ def main():
                     last_events[0] = 'MANUAL RESET: new randomized route'
                     print('MANUAL_RESET_OK', flush=True)
                 previous_goal = env.goal[0].detach().cpu().numpy().copy() if trajectory is not None else None
-                dist, _ = runner.prediction(env.observe())
-                _, _, _, done, info, success = env.step(runner.map_latent(dist.mean))
+                _, _, _, done, info, success = env.step(runner.infer(env.observe(), args.mode))
                 for row in info:
-                    episodes.write(json.dumps(row)+'\n')
+                    episodes.write(json.dumps(dict(row, action_mode=args.mode, end_step=step+1))+'\n')
                     i = row['env']
                     reason = 'SUCCESS' if row['success'] else ('FAILURE' if row['failure'] else 'TIMEOUT')
+                    reason = row.get('outcome', reason).upper()
                     reset = bool(done[i])
                     action = 'RESET TO SPAWN' if reset else 'NEXT GOAL (NO RESET)'
                     last_events[i] = f'{reason}: {action} at {step*env.dt:.1f}s'
-                    goal_numbers[i] += 1
+                    goal_numbers[i] = 1 if reset else goal_numbers[i]+1
                     reset_counts[i] += int(reset)
                     print(f'NAV_EVENT env={i} {last_events[i]}', flush=True)
                 if info:
@@ -405,6 +419,10 @@ def main():
                     if label:
                         target = (f'{NINE_FAMILIES[int(env.goal_tile[index])%9]} / level {int(env.goal_tile[index])//9} / '
                                   f'{GOAL_TYPES[int(env.goal_kind[index])]}' if cfg.navigation_version == 2 else 'legacy target')
+                        if env.course:
+                            tile = env.course.tiles[int(env.course.tile[index])]
+                            target = (f'{cfg.terrain} L{tile.level} C{int(env.course.stage[index])} '
+                                      f'slot {tile.slot} / {GOAL_TYPES[int(env.goal_kind[index])]}')
                         label.text = (f'Latent {ae["latent_dim"]}D | Policy {checkpoint["iteration"]} | Task v{cfg.navigation_version} | Spawn: {NINE_FAMILIES[int(env.family[index])]} L{int(env.level[index])}\n'
                                       f'Goal #{goal_numbers[index]}: {target}\n'
                                       f'XYZ: {goal[0]:.2f}, {goal[1]:.2f}, {goal[2]:.2f} | 3D distance: {np.linalg.norm(goal-pos):.2f} m\n'
