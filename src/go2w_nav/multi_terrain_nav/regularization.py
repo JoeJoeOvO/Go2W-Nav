@@ -1,6 +1,15 @@
-"""Dimensionless/body regularizers; weights are per second."""
+"""Action differences are per control step. Body regularizers are per second."""
 import math
 import torch
+
+
+def action_differences(action, previous, previous_delta, scale, steps):
+    """Measure decoded commands. steps counts prior commands since physical reset."""
+    delta = (action - previous) / scale
+    first = delta.square().mean(-1)
+    second = (delta - previous_delta).square().mean(-1)
+    # A second difference requires three real commands, even after a partial reset.
+    return delta, first, torch.where(steps >= 2, second, 0.)
 
 
 def motion_costs(data, leg_ids, hip_ids, contact_forces, cfg, metrics=None):

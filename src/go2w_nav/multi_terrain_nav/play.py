@@ -27,6 +27,7 @@ def main():
     p.add_argument('--route-families', nargs='+', default=['random_rough', 'hf_pyramid_slope', 'hf_pyramid_slope_inv', 'gap', 'boxes', 'low_pass', 'high_platform'], help='Terrain families allowed in coverage route, including intermediate tiles')
     p.add_argument('--show-occ', action='store_true', help='Overlay occupied input voxel centers for the followed robot')
     p.add_argument('--steps', type=int, default=0, help='0: run until window closes')
+    p.add_argument('--success-hold-steps', type=int, help='Override checkpoint arrival hold in control steps')
     AppLauncher.add_app_launcher_args(p)
     args = p.parse_args()
     if args.video:
@@ -37,6 +38,8 @@ def main():
         p.error('--family-levels requires nine-robot playback')
     if args.headless and args.steps == 0:
         p.error('Headless playback requires a finite --steps')
+    if args.success_hold_steps is not None and args.success_hold_steps < 1:
+        p.error('--success-hold-steps must be positive')
     args.output.mkdir(parents=True, exist_ok=False)
     app = AppLauncher(args)
     env = None
@@ -60,6 +63,8 @@ def main():
         np.random.seed(args.seed)
         checkpoint = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
         settings = checkpoint['config'].copy()
+        if args.success_hold_steps is not None:
+            settings['success_hold_seconds'] = args.success_hold_steps * NavigationEnv.dt
         settings.setdefault('navigation_version', 1)
         if args.navigation_version is not None:
             settings['navigation_version'] = args.navigation_version
@@ -292,6 +297,7 @@ def main():
                     if len(cells):
                         occ_image.visualize(translations=local+occ_offset)
         meta = dict(checkpoint=str(args.checkpoint.resolve()), iteration=checkpoint['iteration'],
+                    success_hold_steps=round(cfg.success_hold_seconds / env.dt),
                     terrain=cfg.terrain, split=cfg.split, action_mode=args.mode, flow_sha256=runner.flow_sha256,
                     samples=checkpoint['samples'], level=args.level, seed=args.seed,
                     navigation_version=cfg.navigation_version, ae_sha256=checkpoint['ae_sha256'], actuator_types={k:type(v).__name__ for k,v in env.robot.actuators.items()},

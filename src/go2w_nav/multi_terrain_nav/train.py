@@ -33,12 +33,15 @@ def main():
     p.add_argument('--eval-seed', type=int, default=1042)
     p.add_argument('--eval-level', type=int, default=2)
     p.add_argument('--eval-steps', type=int, default=1500)
+    p.add_argument('--success-hold-steps', type=int, help='Evaluation only: override checkpoint arrival hold in control steps')
     AppLauncher.add_app_launcher_args(p)
     args = p.parse_args()
     if args.iterations < 1 or args.save_interval < 1:
         p.error('iterations and save-interval must be positive')
     if args.evaluate and not args.resume:
         p.error('--evaluate requires --resume')
+    if args.success_hold_steps is not None and (not args.evaluate or args.success_hold_steps < 1):
+        p.error('--success-hold-steps requires evaluation and a positive step count')
     if args.resume and (args.terrain or args.config):
         p.error('Resume and evaluation inherit the checkpoint task and prior. Do not pass --terrain or --config')
     if args.eval_attempts < 1 or args.eval_steps < 1:
@@ -90,6 +93,8 @@ def main():
         if args.evaluate:
             settings.update(seed=args.eval_seed, initial_level=args.eval_level, curriculum=False,
                             split=args.eval_split if settings.get('terrain') else 'train')
+            if args.success_hold_steps is not None:
+                settings['success_hold_seconds'] = args.success_hold_steps * NavigationEnv.dt
             if settings.get('terrain'):
                 settings['initial_course'] = args.eval_course
         if args.total_envs is not None:
@@ -147,7 +152,8 @@ def main():
             ae_sha256=ae_hash, action_interface=env.interface, proprio_joint_velocity_order=
             [env.robot.joint_names[i] for i in env.velocity_ids], actuator_types=
             {k: type(v).__name__ for k, v in env.robot.actuators.items()},
-            control_hz=50, lidar_hz=10, occ_shape=list(env.occ.shape[1:]), device=str(env.device),
+            control_hz=50, lidar_hz=10, success_hold_steps=round(config.success_hold_seconds / env.dt),
+            occ_shape=list(env.occ.shape[1:]), device=str(env.device),
             torch=torch.__version__, numpy=np.__version__, code_sha256={
                 str(p.relative_to(Path(__file__).parent)): hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(__file__).parent.rglob('*.py')},
             resume=str(args.resume) if args.resume else None,

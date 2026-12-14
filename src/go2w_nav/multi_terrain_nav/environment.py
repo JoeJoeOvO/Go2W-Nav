@@ -14,7 +14,7 @@ from .pointcloud_occupancy import SlidingWindowPointCloudGrid
 from .course import ObstacleCourse, assign_families
 from .geometry import yaw_rotate
 from .goals import SurfaceGoalSampler, GOAL_TYPES, navigation_distance
-from .regularization import motion_costs
+from .regularization import action_differences, motion_costs
 
 
 class NavigationEnv:
@@ -70,6 +70,7 @@ class NavigationEnv:
         self.hold = torch.zeros_like(self.ids)
         self.scan_version = torch.zeros_like(self.ids)
         self.last_action = torch.zeros(n, 16, device=self.device)
+        self.last_action_delta = torch.zeros_like(self.last_action)
         self.latent_history = torch.zeros(n, 3, decoder.latent_dim, device=self.device)
         self.initial_latent_history = torch.zeros(3, decoder.latent_dim, device=self.device)
         self.goal = torch.zeros(n, 3, device=self.device)
@@ -219,6 +220,7 @@ class NavigationEnv:
         self.goals_completed[ids] = 0
         self.hold[ids] = 0
         self.last_action[ids] = 0
+        self.last_action_delta[ids] = 0
         self.latent_history[ids] = self.initial_latent_history
         self.episode_return[ids] = 0
         self.episode_energy[ids] = 0
@@ -248,9 +250,11 @@ class NavigationEnv:
         action = self.decoder.decode(latent)
         if not torch.isfinite(action).all():
             raise FloatingPointError('Nonfinite decoder action')
-        change = ((action - self.last_action) / self.decoder.scale).square().mean(-1)
+        delta, change, second = action_differences(
+            action, self.last_action, self.last_action_delta, self.decoder.scale, self.steps)
         self.env.step(action)
         self.last_action.copy_(action)
+        self.last_action_delta.copy_(delta)
         if self.config.conditional_flow:
             self.latent_history.copy_(torch.cat((self.latent_history[:, 1:], latent[:, None]), 1))
         self.steps += 1
@@ -313,14 +317,23 @@ class NavigationEnv:
         load = (d.applied_torque / d.joint_effort_limits.clamp_min(1.)).square().mean(-1)
         progress_distance = navigation_distance(self.goal, d.root_pos_w) if continuous and not self.course else distance
         reward = cfg.progress_weight * (old_distance - progress_distance) + cfg.success_bonus * success - penalty
-        reward -= cfg.time_cost_per_second * self.dt + cfg.smoothness_weight * change
-        reward -= self.dt * (cfg.load_weight * load + cfg.collision_weight * collision)
+        smoothness_cost = cfg.smoothness_weight * change
+        second_cost = cfg.second_difference_weight * second
+        load_cost = cfg.load_weight * load
+        collision_cost = cfg.collision_weight * collision
+        reward -= cfg.time_cost_per_second * self.dt + smoothness_cost + second_cost
+        reward -= self.dt * (load_cost + collision_cost)
         if continuous:
             costs = motion_costs(d, self.leg_ids, self.hip_ids, forces[:, self.undesired_ids], cfg,
                                  metrics=self.motion_metrics if self.course else None)
             for cost in costs.values():
                 reward -= self.dt * cost
             self.reward_terms = {name: (self.dt*cost).mean().detach() for name, cost in costs.items()}
+            if self.course:
+                self.motion_metrics.update(smoothness=change.mean(), second_difference=second.mean(),
+                                           load=load.mean(), collision=collision.mean())
+                self.reward_terms.update(smoothness=smoothness_cost.mean(), second_difference=second_cost.mean(),
+                                         load=self.dt * load_cost.mean(), collision=self.dt * collision_cost.mean())
         if not torch.isfinite(reward).all():
             raise FloatingPointError('Nonfinite physics state/reward')
         self.episode_return += reward

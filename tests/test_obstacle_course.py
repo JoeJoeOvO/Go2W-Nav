@@ -6,6 +6,7 @@ import torch
 from go2w_nav.multi_terrain_nav.config import NINE_FAMILIES, PlannerConfig, training_settings
 from go2w_nav.multi_terrain_nav.course import ObstacleCourse, assign_families
 from go2w_nav.multi_terrain_nav.ppo import terrain_statistics
+from go2w_nav.multi_terrain_nav.regularization import action_differences
 from go2w_nav.multi_terrain_nav.terrains.layout import course_layout
 
 
@@ -119,6 +120,21 @@ def test_distance_and_alternation_from_actual_pose(name):
         position[:, 0] += .01
 
 
+def test_five_consecutive_control_steps_required_on_new_courses():
+    for name in NINE_FAMILIES:
+        assert isolated(name).success_hold_seconds == .10
+    assert isolated('mixed').success_hold_seconds == .20
+    assert isolated('gap', success_hold_seconds=.20).success_hold_seconds == .20
+    course = build(isolated('gap', num_envs=1))
+    steps = round(course.cfg.success_hold_seconds / .02)
+    true = torch.tensor([True])
+    for i in range(10):
+        # Lose support after four ticks. Only the next five count.
+        supported = true if i != 4 else ~true
+        won = course.score(true, true, supported, ~true, steps)
+        assert won.item() == (i == 9)
+
+
 def test_course_counters_are_independent_and_partial():
     course = build(isolated('gap', num_envs=3, initial_course=1))
     ids = torch.arange(3)
@@ -138,18 +154,41 @@ def test_fresh_course_reward_defaults_and_overrides():
         assert (cfg.progress_weight, cfg.success_bonus, cfg.failure_penalty, cfg.time_cost_per_second) == (2, 10, 10, .1)
         assert (cfg.stagnation_seconds, cfg.stagnation_progress, cfg.stagnation_penalty,
                 cfg.goal_timeout_penalty) == (10, .15, 5, 5)
-        assert (cfg.smoothness_weight, cfg.load_weight, cfg.collision_weight,
-                cfg.joint_limit_weight, cfg.undesired_contact_weight) == (.001, .01, .2, 1., .1)
+        assert (cfg.smoothness_weight, cfg.second_difference_weight) == (.01, .005)
+        assert (cfg.load_weight, cfg.collision_weight,
+                cfg.joint_limit_weight, cfg.undesired_contact_weight) == (.05, 1., 1., .5)
         assert (cfg.tilt_weight, cfg.angular_velocity_weight, cfg.joint_acceleration_weight,
-                cfg.hip_deviation_weight) == (0, 0, 0, 0)
+                cfg.hip_deviation_weight, cfg.tilt_limit_degrees) == (.5, .01, 1e-6, 0, 35)
     assert isolated('gap', progress_weight=3.).progress_weight == 3.
+    assert isolated('gap', second_difference_weight=0.).second_difference_weight == 0.
+    assert PlannerConfig(terrain='gap', cross_terrain_probability=0.).second_difference_weight == 0.
     mixed = isolated('mixed')
+    assert (mixed.smoothness_weight, mixed.second_difference_weight) == (.002, 0.)
     assert mixed.stagnation_seconds == 0 and mixed.goal_timeout_penalty is None
     assert (mixed.progress_weight, mixed.failure_penalty, mixed.tilt_weight) == (.5, 5., .5)
     for changes in [dict(stagnation_seconds=-1), dict(stagnation_progress=0),
-                    dict(stagnation_penalty=-.1), dict(goal_timeout_penalty=-.1)]:
+                    dict(stagnation_penalty=-.1), dict(goal_timeout_penalty=-.1),
+                    dict(second_difference_weight=-.01), dict(smoothness_weight=float('nan'))]:
         with pytest.raises(ValueError):
             isolated('gap', **changes)
+
+
+def test_decoded_action_differences_normalize_and_mask_partial_resets():
+    scale = torch.tensor([2., .5])
+    previous = torch.zeros(2, 2)
+    delta = torch.zeros_like(previous)
+    steps = torch.zeros(2, dtype=torch.long)
+    for i in range(5):
+        if i == 2:
+            # Only the first robot physically restarts. The second keeps moving.
+            previous[0] = delta[0] = 0
+            steps[0] = 0
+        action = torch.tensor([[2. * ((i+1) % 2), 0.], [0., .5 * (i+1)]])
+        delta, first, second = action_differences(action, previous, delta, scale, steps)
+        torch.testing.assert_close(first, torch.tensor([.5, .5]))
+        torch.testing.assert_close(second, torch.tensor([2. if i == 4 else 0., 0.]))
+        previous = action
+        steps += 1
 
 
 def test_stagnation_uses_new_records_and_resets_per_goal_and_robot():

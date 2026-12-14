@@ -12,9 +12,10 @@ PRIOR_PATH = "outputs/sota_model/conditional_flow/best.pt"
 # control keep their original rewards and time-limit semantics.
 COURSE_DEFAULTS = dict(
     progress_weight=2., success_bonus=10., failure_penalty=10., time_cost_per_second=.1,
-    smoothness_weight=.001, tilt_weight=0., angular_velocity_weight=0.,
-    joint_acceleration_weight=0., hip_deviation_weight=0., undesired_contact_weight=.1,
-    stagnation_seconds=10., goal_timeout_penalty=5.,
+    smoothness_weight=.01, second_difference_weight=.005, load_weight=.05, collision_weight=1.,
+    tilt_weight=.5, angular_velocity_weight=.01, joint_acceleration_weight=1e-6,
+    hip_deviation_weight=0., undesired_contact_weight=.5,
+    stagnation_seconds=10., goal_timeout_penalty=5., success_hold_seconds=.10,
 )
 
 
@@ -86,6 +87,7 @@ class PlannerConfig:
     failure_penalty: float = 5.0
     time_cost_per_second: float = 0.2
     smoothness_weight: float = 0.002
+    second_difference_weight: float = 0.0  # Missing in older checkpoints.
     load_weight: float = 0.01
     collision_weight: float = 0.2
     horizon: int = 24
@@ -158,9 +160,12 @@ class PlannerConfig:
             raise ValueError('Goal and episode limits must be positive')
         if not 0 < self.tilt_limit_degrees < 90:
             raise ValueError('Invalid tilt tolerance')
-        if min(self.tilt_weight, self.angular_velocity_weight, self.joint_limit_weight,
-               self.joint_acceleration_weight, self.hip_deviation_weight, self.undesired_contact_weight) < 0:
-            raise ValueError('Regularization weights must be nonnegative')
+        weights = (self.smoothness_weight, self.second_difference_weight, self.load_weight,
+                   self.collision_weight, self.tilt_weight, self.angular_velocity_weight,
+                   self.joint_limit_weight, self.joint_acceleration_weight,
+                   self.hip_deviation_weight, self.undesired_contact_weight)
+        if not all(0 <= weight < float('inf') for weight in weights):
+            raise ValueError('Regularization weights must be finite and nonnegative')
         if self.single_robot_playback and (self.num_envs != 1 or self.world_size != 1 or self.curriculum):
             raise ValueError('Single robot playback requires one environment, one device and no curriculum')
         if self.terrain is None and self.num_envs < 9 and not self.single_robot_playback:
