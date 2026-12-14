@@ -32,6 +32,20 @@ def test_policy_uses_stored_history_and_old_policy_shape_compatible():
     assert new.state[0].weight.grad[:,50:86].abs().sum()>0
 
 
+def test_global_std_checkpoint_compatibility(tmp_path):
+    from go2w_nav.multi_terrain_nav.config import training_settings
+    settings = training_settings(dict(num_envs=2), 'random_rough')
+    assert settings.pop('state_dependent_std') is True
+    cfg = PlannerConfig(**settings)  # Old config without the new field.
+    env = SimpleNamespace(config=cfg, device='cpu', scan_version=torch.arange(2))
+    runner = PlannerPPO(env, tmp_path, {'latent_dim': 16}, 'hash')
+    assert 'log_std' in runner.policy.state_dict() and runner.policy.log_std_head is None
+    with torch.no_grad():
+        runner.policy.log_std.copy_(torch.linspace(-1, 0, 16))
+    dist, _ = runner.policy(dict(proprio=torch.randn(2, 98), goal=torch.randn(2, 3)), torch.randn(2, 128))
+    torch.testing.assert_close(dist.scale, runner.policy.log_std.exp().expand(2, 16))
+
+
 def test_published_prior16_pipeline_and_checkpoint(tmp_path):
     import hashlib
     import pytest
@@ -54,7 +68,10 @@ def test_published_prior16_pipeline_and_checkpoint(tmp_path):
     runner = PlannerPPO(env, tmp_path, metadata, hashlib.sha256(path.read_bytes()).hexdigest())
     runner.configure_flow()
     assert runner.policy.state[0].in_features == 101
-    assert runner.policy.actor.weight.eq(0).all() and runner.policy.log_std.eq(0).all()
+    assert cfg.state_dependent_std and 'log_std' not in runner.policy.state_dict()
+    obs = dict(proprio=torch.randn(2, 98), goal=torch.randn(2, 3))
+    initial, _ = runner.policy(obs, torch.randn(2, 128))
+    assert initial.mean.eq(0).all() and initial.scale.eq(1).all()
     assert all(not p.requires_grad for p in runner.flow.parameters())
     torch.testing.assert_close(env.initial_latent_history, ae.encode(torch.zeros(3, 16)))
     raw = torch.linspace(-6., 6., 32).view(2, 16)
@@ -93,6 +110,23 @@ def test_published_prior16_pipeline_and_checkpoint(tmp_path):
     torch.testing.assert_close(dist.log_prob(rollout['raw']).sum(-1), rollout['logprob'])
     replayed = runner.flow.inverse(rollout['raw'], rollout['proprio'][:, 50:].reshape(-1, 3, 16))
     torch.testing.assert_close(replayed, torch.cat(generated))
+
+    # After an update, vary H alone. Both heads must respond to the stored history.
+    assert runner.flow_metrics['flow_policy_std_across_envs'] == 0.
+    cfg.epochs = cfg.minibatches = 1
+    rollout['advantage'] = torch.linspace(-1., 1., len(rollout['raw']))
+    assert runner.update(rollout)['optimizer_steps'] == 1
+    state = torch.zeros(2, 98)
+    state[1, 50:] = torch.linspace(-1., 1., 48)
+    learned, _ = runner.policy(dict(proprio=state, goal=torch.zeros(2, 3)), torch.zeros(2, 128))
+    assert not torch.allclose(learned.mean[0], learned.mean[1])
+    assert not torch.allclose(learned.scale[0], learned.scale[1])
+    second, _ = runner.collect()
+    assert runner.flow_metrics['flow_policy_std_across_envs'] > 0.
+    dist, _ = runner.policy(dict(occ=second['unique_occ'][second['occ_uid']],
+                                 proprio=second['proprio'], goal=second['goal']))
+    torch.testing.assert_close(dist.log_prob(second['raw']).sum(-1), second['logprob'])
+    assert abs(runner.update(second)['approx_kl']) < 1e-6
 
     # The archive fixture is local only. The published pair is exercised even without it.
     fixture = root / 'outputs/conditional_flow/20261214_prior16/interface.npz'

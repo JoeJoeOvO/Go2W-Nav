@@ -36,6 +36,7 @@ def training_settings(settings, terrain):
             settings.setdefault(key, value)
     if settings.setdefault('action_mapping', 'flow') == 'flow':
         settings.setdefault('conditional_flow', True)
+        settings.setdefault('state_dependent_std', True)
         settings.setdefault('flow_path', PRIOR_PATH)
     if settings.get('split', 'train') != 'train':
         raise ValueError('Held-out tasks are evaluation only')
@@ -102,6 +103,7 @@ class PlannerConfig:
     action_mapping: str = "direct"
     flow_path: str = ""
     conditional_flow: bool = False
+    state_dependent_std: bool = False  # Legacy checkpoint configs omit this field.
     flow_bound: float = 0.0  # 0: unbounded; >0: bound*tanh(raw/bound)
     flow_activation: str = "tanh"
     flow_gaussian_scale: float = 1.0
@@ -136,6 +138,8 @@ class PlannerConfig:
             raise ValueError('Invalid environment count or arrival tolerance')
         if self.conditional_flow != (self.action_mapping == "flow"):
             raise ValueError("Only conditional Flow and direct latent mappings are supported")
+        if not isinstance(self.state_dependent_std, bool):
+            raise ValueError("state_dependent_std must be a boolean")
         if self.flow_activation not in ("tanh", "gaussian_weighted"):
             raise ValueError("Unknown Flow activation")
         if not 0 < self.flow_gaussian_scale < float("inf"):

@@ -19,10 +19,12 @@ Go2W-Nav 是基于 Isaac Lab 的宇树 Go2W 轮足机器人 Parkour 研究项目
 
 ### Planner 如何生成动作
 
-策略接收局部占据栅格、50 维本体状态、三维相对目标和最近三帧潜变量。每帧潜变量 z 为 16 维，三帧历史 H 共 48 维。
+策略接收局部占据栅格、50 维本体状态、三维相对目标和最近三帧潜变量。每帧潜变量 z 为 16 维，三帧历史 H 共 48 维。新建的条件流 Planner 默认用这些输入共同预测逐维均值和对数标准差，初始分布为 16 维标准高斯。旧检查点继续使用原有的全局标准差。
 
 ```text
-x      = PPO 策略采样值
+μ, log_std = Actor(OCC, proprio, goal, H)
+σ      = exp(clamp(log_std, -5, 1))
+x      = μ + σ * ε，ε 为独立标准高斯噪声
 z      = ConditionalFlow.inverse(x, H)
 action = AE.decode(z)
 H      = [H[1], H[2], z]

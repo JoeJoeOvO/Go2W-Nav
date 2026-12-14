@@ -297,6 +297,7 @@ def main():
                     if len(cells):
                         occ_image.visualize(translations=local+occ_offset)
         meta = dict(checkpoint=str(args.checkpoint.resolve()), iteration=checkpoint['iteration'],
+                    state_dependent_std=cfg.state_dependent_std,
                     success_hold_steps=round(cfg.success_hold_seconds / env.dt),
                     terrain=cfg.terrain, split=cfg.split, action_mode=args.mode, flow_sha256=runner.flow_sha256,
                     samples=checkpoint['samples'], level=args.level, seed=args.seed,

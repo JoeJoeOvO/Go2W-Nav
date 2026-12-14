@@ -3,7 +3,6 @@ import json
 import time
 from dataclasses import asdict
 import torch
-from torch.distributions import Normal
 from .network import LatentActorCritic
 from . import distributed as multi
 from .config import PlannerConfig
@@ -52,12 +51,14 @@ class PlannerPPO:
     def __init__(self, env, output, ae_checkpoint, ae_sha256):
         self.env, self.cfg, self.output = env, env.config, output
         self.latent_dim = int(ae_checkpoint.get("latent_dim", 16))
-        self.policy = LatentActorCritic(self.latent_dim, 3*self.latent_dim if self.cfg.conditional_flow else 0).to(env.device)
+        self.policy = LatentActorCritic(
+            self.latent_dim, 3*self.latent_dim if self.cfg.conditional_flow else 0,
+            state_dependent_std=self.cfg.state_dependent_std).to(env.device)
         if self.cfg.action_mapping == "flow":
             torch.nn.init.zeros_(self.policy.actor.weight)
             torch.nn.init.zeros_(self.policy.actor.bias)
-            with torch.no_grad():
-                self.policy.log_std.zero_()
+            if self.policy.log_std_head is None:
+                torch.nn.init.zeros_(self.policy.log_std)
         if multi.active():
             for tensor in self.policy.state_dict().values():
                 torch.distributed.broadcast(tensor, src=0)
@@ -223,7 +224,7 @@ class PlannerPPO:
         regularization = {}
         motion = {}
 
-        flow_stats = torch.zeros(6, device=dev)
+        flow_stats = torch.zeros(7, device=dev)
         for t in range(h):
             record_occ()
             occ_uid[t].copy_(cur_uid)
@@ -238,7 +239,8 @@ class PlannerPPO:
                 w = self.flow_coordinates(raw)
                 flow_stats += torch.stack((w.square().mean(), (w.abs()>3).float().mean(),
                     (latent.abs()>=1).any(-1).float().mean(), distribution.scale.mean(),
-                    raw.square().mean(), (w.abs()>2.9).float().mean()))
+                    raw.square().mean(), (w.abs()>2.9).float().mean(),
+                    distribution.scale.std(dim=0, unbiased=False).mean()))
             next_obs, reward, terminated, done, info, success = env.step(latent)
             rows['reward'].append(reward)
             rows['terminated'].append(terminated)
@@ -274,7 +276,7 @@ class PlannerPPO:
 
         self.flow_metrics = dict(zip(('flow_w_second_moment', 'flow_w_abs_gt3_fraction',
             'flow_z_saturation_fraction', 'flow_policy_std_mean', 'flow_raw_second_moment',
-            'flow_w_abs_gt2p9_fraction'), (flow_stats/h).tolist())) if self.flow is not None else {}
+            'flow_w_abs_gt2p9_fraction', 'flow_policy_std_across_envs'), (flow_stats/h).tolist())) if self.flow is not None else {}
         self.collection_regularization = {k: float(v / h) for k, v in regularization.items()}
         self.collection_motion = {k: float(v / h) for k, v in motion.items()}
         data = {k: torch.stack(v) for k, v in rows.items() if v}
@@ -343,10 +345,8 @@ class PlannerPPO:
                     with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=self.use_bf16):
                         vis = self.policy.visual(occ_mb)
                     # Use the same FP32 fusion and Normal parameters as collection.
-                    mean, value = self.policy.forward_tensors(proprio[t_idx], goal[t_idx], vis.float()[local_map])
-                    mean = mean.float()
-                    value = value.float()
-                    distribution = Normal(mean, self.policy.log_std.clamp(-5, 1).exp().float())
+                    distribution, value = self.policy(
+                        dict(proprio=proprio[t_idx], goal=goal[t_idx]), vis.float()[local_map])
                     logprob = distribution.log_prob(raw_all[t_idx]).sum(-1)
                     logratio = logprob - logprob_all[t_idx]
                     ratio = logratio.exp()
@@ -356,7 +356,7 @@ class PlannerPPO:
                     entropy = distribution.entropy().sum(-1).mean()
                     loss = -surrogate.mean() + .5 * value_loss - cfg.entropy_weight * entropy
                     if self.support is not None:
-                        support_loss, diagnostics = self.support(mean, distribution.scale)
+                        support_loss, diagnostics = self.support(distribution.mean, distribution.scale)
                         loss = loss + cfg.latent_support_weight * support_loss
                         support_sums[:5] += diagnostics * total_m
                         support_sums[5] += total_m
