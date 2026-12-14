@@ -1,8 +1,12 @@
 import torch
 
-def yaw_rotate(points, quaternion, inverse=False):
+def yaw_from_quat(quaternion):
     w, x, y, z = quaternion.unbind(-1)
-    angle = torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+
+
+def yaw_rotate(points, quaternion, inverse=False):
+    angle = yaw_from_quat(quaternion)
     if inverse:
         angle = -angle
     while angle.ndim < points.ndim - 1:

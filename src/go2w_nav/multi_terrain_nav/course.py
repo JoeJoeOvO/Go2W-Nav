@@ -5,9 +5,10 @@ import math
 import torch
 
 from .config import NINE_FAMILIES
-from .terrains.layout import course_layout, INSTANCES, LEVELS
+from .terrains.layout import course_layout, INSTANCES, LEVELS, SIZE
 
 DISTANCE_LIMITS = (1.5, 3., 5., 8., math.inf)
+GOAL_HALF_ANGLES = (45., 60., 90., 135., 180.)
 
 
 def assign_families(ids, config):
@@ -31,6 +32,7 @@ class ObstacleCourse:
                                       for t in self.tiles], device=ids.device)
         self.slots = ids.new_tensor([t.slot for t in self.tiles])
         self.cap = self.geometry.new_tensor(DISTANCE_LIMITS)
+        self.min_cosine = self.geometry.new_tensor([math.cos(math.radians(a)) for a in GOAL_HALF_ANGLES])
         self.global_ids = ids + config.env_offset
         self.level_counts = ids.new_zeros(LEVELS)
         self.stage = torch.full_like(ids, config.initial_course)
@@ -41,6 +43,7 @@ class ObstacleCourse:
         self.segment = torch.zeros_like(ids)
         self.tile = torch.zeros_like(ids)
         self.yaw = self.geometry.new_zeros(len(ids))
+        self.segment_yaw = torch.zeros_like(self.yaw)
         self.start = self.geometry.new_zeros((len(ids), 3))
         self.goal = torch.zeros_like(self.start)
         self.kind = torch.zeros_like(ids)
@@ -48,6 +51,8 @@ class ObstacleCourse:
         self.peak_z = torch.zeros_like(self.yaw)
         self.pass_hold = torch.zeros_like(ids)
         self.entry_side = torch.zeros_like(ids)
+        self.exit_side = torch.zeros_like(ids)
+        self.approach = self.geometry.new_zeros((len(ids), 2))
         self.was_under = torch.zeros_like(ids, dtype=torch.bool)
         self.previous_portal = torch.zeros_like(ids)
         self.arrived = torch.zeros_like(ids, dtype=torch.bool)
@@ -68,6 +73,11 @@ class ObstacleCourse:
         xy = {'gap': (-4.7, -4.6), 'low_pass': (-6.5, 0.), 'high_platform': (-6.5, 0.)}
         start = self.centers.clone()
         start[:, :2] += start.new_tensor(xy.get(self.terrain, (0., 0.)))
+        if self.cfg.forward_goal_curriculum:
+            if self.terrain == 'gap':
+                start[:, :2] = self.centers[:, :2] + self._gap_center(self.geometry, -1.)
+            elif self.terrain == 'high_platform':
+                start[:, 1] = self.centers[:, 1] + self.geometry[:, 1]
         probes = start.new_tensor([[x, y, 0.] for x in (-.5, 0., .5) for y in (-.5, 0., .5)])
         heights = surface(start[:, None] + probes)
         if not heights.isfinite().all() or (heights.amax(1)-heights.amin(1) > .003).any():
@@ -87,6 +97,11 @@ class ObstacleCourse:
         dx, dy = ((self.xy - self.geometry[:, None, :2]).abs() - self.geometry[:, None, 2:4]).unbind(-1)
         if self.terrain == 'gap':
             self.valid &= (dx >= .8) & (dy >= .8) & (floor.abs() < .01)
+            if self.cfg.forward_goal_curriculum:
+                side = (self.xy - self.geometry[:, None, :2]).sign()
+                centers = self._gap_center(self.geometry[:, None], side)
+                self.center_offset = (self.xy - centers).abs().amax(-1)
+                self.gap_radius = self.xy.new_tensor([.10001, .10001, .8, 1.6, math.inf])
         elif self.terrain in ('low_pass', 'high_platform'):
             low = self.terrain == 'low_pass'
             self.inner = (dx <= -.2) & (dy <= (-.36 if low else -.2))
@@ -110,6 +125,11 @@ class ObstacleCourse:
         return [dict(asdict(t), center=center, spawn_surface=spawn)
                 for t, center, spawn in zip(self.tiles, self.centers.tolist(), self.spawn.tolist())]
 
+    @staticmethod
+    def _gap_center(geom, side):
+        # Midpoint between each trench lip and the corresponding outer tile edge.
+        return .5 * (geom[..., :2] + side * (geom[..., 2:4] + SIZE / 2))
+
     def _key(self, ids):
         return (self.global_ids[ids] * 1000003 + self.attempt[ids] * 9176
                 + self.segment[ids] * 31337 + self.cfg.map_seed)
@@ -121,18 +141,24 @@ class ObstacleCourse:
         instance = (_uniform(key, 0) * INSTANCES).long()
         tile = levels[ids] * INSTANCES + instance
         self.tile[ids] = tile
-        self.yaw[ids] = (_uniform(key, 1)*2-1)*math.pi
+        if self.cfg.forward_goal_curriculum:
+            # Gap starts in the southwest quadrant. Both adjacent crossings are ahead.
+            self.yaw[ids] = math.pi / 4 if self.terrain == 'gap' else 0.
+        else:
+            self.yaw[ids] = (_uniform(key, 1)*2-1)*math.pi
         self.entry_side[ids] = 0
+        self.exit_side[ids] = 0
         self.was_under[ids] = False
         self.previous_portal[ids] = 0
         spawn = self.spawn[tile]
         spawn[:, 2] += base_height
-        self.new_goal(ids, spawn)
+        self.new_goal(ids, spawn, self.yaw[ids])
         return spawn
 
-    def new_goal(self, ids, position):
-        """Position is the actual robot pose at handoff, not the previous target."""
+    def new_goal(self, ids, position, yaw):
+        """Use the measured position and heading at handoff, keeping spawn yaw intact."""
         self.start[ids] = position
+        self.segment_yaw[ids] = yaw
         self.segment[ids] += 1
         self.pass_hold[ids] = 0
         self.arrived[ids] = False
@@ -149,21 +175,67 @@ class ObstacleCourse:
         self.stagnated[ids] = False
         self.goal_timed_out[ids] = False
 
+    def _obstacle_targets(self, ids, local, inside):
+        """Constrain both legs of the same obstacle before distance/heading filters."""
+        geom = self.geometry[self.tile[ids]]
+        start = local[:, :2] - geom[:, :2]
+        x, y = (self.xy - geom[:, None, :2]).unbind(-1)
+        hx, hy = geom[:, 2:3], geom[:, 3:4]
+        stage = self.stage[ids, None]
+        if self.terrain == 'low_pass':
+            # At handoff freeze the actual entry, so a later U-turn cannot move the exit.
+            planned = torch.where(inside, -start[:, 0].sign().long(), self.exit_side[ids])
+            self.exit_side[ids] = torch.where(~inside & (self.entry_side[ids] != 0),
+                                              -self.entry_side[ids], planned)
+            corridor = y.abs() <= hy - .45
+            middle = x.abs() <= hx * .35
+            beyond = x * self.exit_side[ids, None] >= hx + .8
+            return corridor & torch.where(inside[:, None], middle, beyond)
+
+        # Carry the ground-to-platform approach through the top waypoint.
+        approach = torch.where(inside[:, None], -start, self.approach[ids])
+        self.approach[ids] = approach
+        lateral = y.abs() <= .10001
+        top = (x.abs() <= .25) & lateral
+        direction = torch.where(approach[:, 0:1] < 0, -1., 1.)
+        ground = (x * direction >= hx + .8) & lateral
+        straight = torch.where(inside[:, None], top, ground)
+        # Broaden the top region, then allow landing on different far-side edges.
+        top = (x.abs() <= hx - .45) & (y.abs() <= hy - .45)
+        far_side = x * approach[:, 0:1] + y * approach[:, 1:2] > 0
+        ground = far_side & ((x.abs() >= hx + .8) | (y.abs() >= hy + .8))
+        angled = torch.where(inside[:, None], top, ground)
+        return torch.where(stage <= 1, straight, angled)
+
     def _sample(self, ids):
         tile = self.tile[ids]
         local = self.start[ids] - self.centers[tile]
         eligible = self.valid[tile]
         if self.terrain == 'gap':
             center = self.geometry[tile, :2]
-            eligible &= ((self.xy - center[:, None]) * (local[:, None, :2] - center[:, None]) < 0).any(-1)
+            changed = (self.xy - center[:, None]) * (local[:, None, :2] - center[:, None]) < 0
+            if self.cfg.forward_goal_curriculum:
+                eligible &= changed[..., 0] ^ changed[..., 1]
+                eligible &= self.center_offset[tile] <= self.gap_radius[self.stage[ids], None]
+            else:
+                eligible &= changed.any(-1)
         elif self.terrain in ('low_pass', 'high_platform'):
             inside = self.segment[ids] % 2 == 1
             eligible &= self.inner[tile] == inside[:, None]
             self.kind[ids] = (2 - inside.long() if self.terrain == 'high_platform'
                               else 5 - 2 * inside.long())
             self.entry_side[ids[inside]] = 0
+            if self.cfg.forward_goal_curriculum:
+                eligible &= self._obstacle_targets(ids, local, inside)
         z = self.z[tile]
-        d2 = (self.xy - local[:, None, :2]).square().sum(-1) + (z-local[:, 2:3]).square()
+        delta = self.xy - local[:, None, :2]
+        if self.cfg.forward_goal_curriculum and self.terrain == 'high_platform':
+            # Evaluate the exact centerline before distance and heading tests.
+            axis_y = self.centers[tile, 1] + self.geometry[tile, 1]
+            delta[..., 1] = torch.where(self.stage[ids, None] <= 1,
+                                        (axis_y - self.start[ids, 1])[:, None], delta[..., 1])
+        horizontal2 = delta.square().sum(-1)
+        d2 = horizontal2 + (z-local[:, 2:3]).square()
         eligible &= d2 >= .25
         nearest = d2.masked_fill(~eligible, math.inf).amin(1).sqrt()
         cap = self.cap[self.stage[ids]]
@@ -171,6 +243,15 @@ class ObstacleCourse:
         self.extended[ids] = extend
         limit = torch.where(extend, nearest+.5, cap)
         candidates = eligible & (d2 <= limit[:, None].square())
+        if self.cfg.forward_goal_curriculum:
+            # Relax angle only. Keep distance, support, tile and obstacle constraints.
+            yaw = self.segment_yaw[ids, None]
+            along = delta[..., 0] * yaw.cos() + delta[..., 1] * yaw.sin()
+            cosine = along / horizontal2.sqrt().clamp_min(1e-6)
+            preferred = candidates & (cosine >= self.min_cosine[self.stage[ids], None] - 1e-6)
+            ahead = candidates & (cosine >= -1e-6)
+            fallback = torch.where(ahead.any(1, keepdim=True), ahead, candidates)
+            candidates = torch.where(preferred.any(1, keepdim=True), preferred, fallback)
         cumulative = candidates.cumsum(1, dtype=torch.int32)
         count = cumulative[:, -1]
         if (count == 0).any():
@@ -180,6 +261,14 @@ class ObstacleCourse:
         goal = self.centers[tile]
         goal[:, :2] += self.xy[col]
         goal[:, 2] = self.z[tile, col]
+        if self.cfg.forward_goal_curriculum and self.terrain == 'gap':
+            # The grid selects a supported cell. Use its exact center for C0 and C1.
+            side = (self.xy[col] - center).sign()
+            exact = self.centers[tile, :2] + self._gap_center(self.geometry[tile], side)
+            goal[:, :2] = torch.where(self.stage[ids, None] <= 1, exact, goal[:, :2])
+        elif self.cfg.forward_goal_curriculum and self.terrain == 'high_platform':
+            # The platform is flat along its centerline, including the landing strip.
+            goal[:, 1] = torch.where(self.stage[ids] <= 1, axis_y, goal[:, 1])
         self.goal[ids] = goal
         self.initial_distance[ids] = (goal-self.start[ids]).norm(dim=1)
 
@@ -257,16 +346,23 @@ class ObstacleCourse:
                 under = inside & (delta[:, 1] < -.16) & (local[:, 2] < geom[:, 4])
                 side = offset[:, 0].sign().long()
                 # Track uninterrupted movement under the roof across goal handoffs.
-                # A return through the same opening is a goal, not a full traversal.
                 portal = torch.where((delta[:, 0] >= 0) & (delta[:, 1] < -.16)
                                      & (local[:, 2] < geom[:, 4]), side, 0)
                 entering = under & ~self.was_under
                 self.entry_side = torch.where(entering, self.previous_portal, self.entry_side)
                 self.entered |= under
-                self.crossed |= (self.kind == 5) & self.was_under & (portal * self.entry_side == -1)
+                crossed = (self.kind == 5) & self.was_under & (portal * self.entry_side == -1)
+                if self.cfg.forward_goal_curriculum:
+                    crossed &= portal == self.exit_side
+                self.crossed |= crossed
                 self.was_under = under
                 self.previous_portal = portal
-                supported &= torch.where(self.kind == 3, under, ~inside)
+                if self.cfg.forward_goal_curriculum:
+                    at_exit = (delta[:, 0] >= 0) & (side == self.exit_side) & ~inside
+                    supported &= torch.where(self.kind == 3, under & (self.entry_side != 0),
+                                             self.crossed & at_exit)
+                else:
+                    supported &= torch.where(self.kind == 3, under, ~inside)
         return outside, pit, supported
 
     def score(self, stable, reached, supported, failure, hold_steps):

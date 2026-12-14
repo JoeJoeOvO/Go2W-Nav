@@ -11,6 +11,7 @@ PRIOR_PATH = "outputs/sota_model/conditional_flow/best.pt"
 # Only fresh single-terrain runs opt in. Older checkpoints and the mixed
 # control keep their original rewards and time-limit semantics.
 COURSE_DEFAULTS = dict(
+    forward_goal_curriculum=True,
     progress_weight=2., success_bonus=10., failure_penalty=10., time_cost_per_second=.1,
     smoothness_weight=.01, second_difference_weight=.005, load_weight=.05, collision_weight=1.,
     tilt_weight=.5, angular_velocity_weight=.01, joint_acceleration_weight=1e-6,
@@ -50,6 +51,7 @@ class PlannerConfig:
     single_robot_playback: bool = False
     # Old checkpoints explicitly select version 1 when loaded.
     navigation_version: int = 2
+    forward_goal_curriculum: bool = False  # Older checkpoints used random spawn yaw.
     goal_timeout_seconds: float = 30.0
     goal_timeout_penalty: float | None = None  # Legacy isolated tasks truncate on missed goals.
     stagnation_seconds: float = 0.0  # Zero disables the progress timer.
@@ -118,6 +120,8 @@ class PlannerConfig:
         return (self.seed + {'train': 0, 'validation': 1_000_000_007, 'test': 2_000_000_033}[self.split]) % 2**32
 
     def validate(self):
+        if not isinstance(self.forward_goal_curriculum, bool) or (self.forward_goal_curriculum and self.terrain is None):
+            raise ValueError('Forward goal curriculum requires a boolean and an isolated terrain when enabled')
         if self.split not in ('train', 'validation', 'test'):
             raise ValueError('Unknown scene split')
         if self.split != 'train' and self.curriculum:

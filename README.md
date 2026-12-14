@@ -195,9 +195,9 @@ python scripts/evaluate_conditional_flow.py \
 | 楼梯 | `pyramid_stairs`、`pyramid_stairs_inv` | 首段分别下楼、上楼 |
 | 坡面 | `hf_pyramid_slope`、`hf_pyramid_slope_inv` | 首段分别下坡、上坡 |
 | 起伏地面 | `boxes`、`random_rough` | 在同一地块内连续到点 |
-| 沟壑 | `gap` | 跨沟并在目标象限落地 |
-| 低通道 | `low_pass` | 交替到达顶板下方和通道外 |
-| 高台 | `high_platform` | 交替到达台面和地面 |
+| 沟壑 | `gap` | 每段跨到相邻格，低档取格中心，后续放宽落点 |
+| 低通道 | `low_pass` | 到达通道内目标后，穿过顶板下方并从对侧出口离开 |
+| 高台 | `high_platform` | 低档沿中线上台、对面下台，后续允许多角度上下台 |
 
 ### 单卡训练
 

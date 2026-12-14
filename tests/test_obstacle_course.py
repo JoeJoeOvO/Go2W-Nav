@@ -70,7 +70,7 @@ def test_shuffled_layout_splits_and_rank_reproducibility(name):
     spawn = course.reset(ids, levels, .45)
     rank.reset(ids[:9], levels[9:], .45)
     assert torch.equal(course.tile//9, levels)
-    assert (course.yaw.abs() <= torch.pi).all() and course.yaw.std() > .5
+    assert course.yaw.eq(torch.pi / 4 if name == 'gap' else 0.).all()
     for field in ['tile', 'yaw', 'goal', 'start']:
         torch.testing.assert_close(getattr(course, field)[9:], getattr(rank, field))
     tile = course.tile.clone()
@@ -93,7 +93,7 @@ def test_distance_and_alternation_from_actual_pose(name):
     position = course.spawn.clone()
     position[:, 2] += .45
     for j in range(4):
-        course.new_goal(ids, position)
+        course.new_goal(ids, position, course.yaw)
         target = course.goal - course.centers
         source = position - course.centers
         assert torch.equal(course.tile, ids)
@@ -118,6 +118,63 @@ def test_distance_and_alternation_from_actual_pose(name):
             assert not course.extended.any()
         position = course.goal.clone()
         position[:, 0] += .01
+
+
+@pytest.mark.parametrize('name', NINE_FAMILIES)
+def test_initial_forward_goals_across_tiles(name):
+    ids = torch.arange(54)
+    course = build(isolated(name, num_envs=len(ids)))
+    course.reset(ids, ids // 9, .45)
+    course.tile[:] = ids
+    course.segment.zero_()
+    position = course.spawn.clone()
+    position[:, 2] += .45
+    course.new_goal(ids, position, course.yaw)
+    dx, dy = (course.goal - position)[:, :2].unbind(-1)
+    along = dx * course.yaw.cos() + dy * course.yaw.sin()
+    assert (along >= torch.hypot(dx, dy) * 2**-.5 - 1e-5).all()
+    assert torch.unique((course.goal - position)[:, :2].round(decimals=2), dim=0).shape[0] > 5
+
+
+def test_new_goal_uses_measured_heading_and_opens_to_full_circle():
+    from go2w_nav.multi_terrain_nav.geometry import yaw_from_quat
+    ids = torch.arange(512)
+    course = build(isolated('random_rough', num_envs=len(ids)))
+    position = course.reset(ids, ids % 6, .45)
+    half = (ids % 4).float() * (torch.pi / 4)
+    zero = torch.zeros_like(half)
+    heading = yaw_from_quat(torch.stack((half.cos(), zero, zero, half.sin()), -1))
+    for stage, limit in enumerate((45, 60, 90, 135, 180)):
+        course.stage.fill_(stage)
+        course.new_goal(ids, position, heading)
+        dx, dy = (course.goal - position)[:, :2].unbind(-1)
+        diff = torch.atan2(dy, dx) - heading
+        angles = torch.rad2deg(torch.atan2(diff.sin(), diff.cos()).abs())
+        assert limit-10 < angles.max() <= limit+.001
+        assert torch.equal(course.segment_yaw, heading)
+        assert course.yaw.eq(0.).all()
+
+
+def test_forward_sampling_falls_back_without_leaving_tile_and_preserves_legacy():
+    ids = torch.arange(128)
+    cfg = isolated('random_rough', num_envs=len(ids))
+    course = build(cfg)
+    position = course.reset(ids, ids % 6, .45)
+    # With only 0.2 m of forward room the 45-degree cone is empty, but
+    # several lateral candidates still lie in the forward half-plane.
+    position[:, 0] += 6.7
+    course.new_goal(ids, position, course.yaw)
+    assert (course.goal[:, 0] >= position[:, 0]-1e-5).all()
+    assert (course.initial_distance <= 1.5).all()
+    position[:, 0] += .4  # Facing out, every legal target is behind the robot.
+    course.new_goal(ids, position, course.yaw)
+    assert (course.goal[:, 0] < position[:, 0]).all()
+    assert (course.initial_distance <= 1.5).all()
+    assert (course.goal[:, 0] - course.centers[course.tile, 0] < 7.).all()
+    legacy = build(replace(cfg, forward_goal_curriculum=False))
+    legacy.reset(ids, ids % 6, .45)
+    assert legacy.yaw.std() > .5
+    assert not PlannerConfig().forward_goal_curriculum
 
 
 def test_five_consecutive_control_steps_required_on_new_courses():
@@ -211,7 +268,7 @@ def test_stagnation_uses_new_records_and_resets_per_goal_and_robot():
     torch.testing.assert_close(course.best_distance, start-torch.tensor([.1, .2, .15]))
     other = course.stagnation_steps[1].item()
     assert 0 < other < 500
-    course.new_goal(ids[:1], course.goal[:1].clone())
+    course.new_goal(ids[:1], course.goal[:1].clone(), course.yaw[:1])
     assert course.stagnation_steps.tolist() == [0, other, 0] and not course.stagnated.any()
     assert course.reference_distance[0] == course.best_distance[0] == course.initial_distance[0]
     course.reset(ids[1:2], ids, .45)
@@ -267,18 +324,90 @@ def test_gap_requires_crossing_and_supported_landing():
     assert observe(course, (8., 0.), .43)[0].item()
 
 
-def test_low_pass_requires_under_roof_and_distinguishes_same_end_exit():
-    for direction in (-1, 1):
-        course = build(isolated('low_pass', num_envs=1))
+@pytest.mark.parametrize('name', ['gap', 'low_pass', 'high_platform'])
+def test_obstacle_routes_on_all_tiles_and_stages(name):
+    ids = torch.arange(54)
+    course = build(isolated(name, num_envs=len(ids)))
+    geom = course.geometry
+    for stage in range(5):
+        course.stage.fill_(stage)
+        course.reset(ids, ids // 9, .45)
+        course.tile[:] = ids
+        course.segment.zero_()
+        position = course.spawn.clone()
+        position[:, 2] += .45
+        if name == 'high_platform':
+            torch.testing.assert_close(position[:, 1] - course.centers[:, 1], geom[:, 1])
+        for step in range(6):
+            start = position[:, :2] - course.centers[:, :2] - geom[:, :2]
+            if name == 'low_pass' and step % 2:
+                course.entry_side[:] = source[:, 0].sign().long()
+            course.new_goal(ids, position, course.yaw)
+            torch.testing.assert_close(course.initial_distance, (course.goal - position).norm(dim=1))
+            dest = course.goal[:, :2] - course.centers[:, :2] - geom[:, :2]
+            if name == 'gap':
+                assert ((start * dest < 0).sum(1) == 1).all()
+                outer = dest.sign()*8
+                lip = geom[:, :2] + dest.sign()*geom[:, 2:4]
+                errors = (dest + geom[:, :2] - (outer+lip)/2).abs()
+                if stage <= 1:
+                    assert errors.max() < 1e-5
+                else:
+                    assert errors.max() > .25
+                    if stage <= 3:
+                        assert errors.max() <= (.8 if stage == 2 else 1.6) + 1e-5
+            else:
+                if step % 2 == 0:
+                    source = start
+                    assert (dest.abs() < geom[:, 2:4]).all()
+                else:
+                    if name == 'low_pass' or stage <= 1:
+                        assert (source[:, 0] * dest[:, 0] < 0).all()
+                        assert (dest[:, 0].abs() >= geom[:, 2]+.8-1e-5).all()
+                    else:
+                        assert ((source * dest).sum(1) < 0).all()
+                if name == 'high_platform':
+                    if stage <= 1:
+                        assert dest[:, 1].abs().max() < 1e-5
+                    else:
+                        assert dest[:, 1].abs().max() > .3
+            position = course.goal.clone()
+
+
+@pytest.mark.parametrize('entry', [-1, 1])
+@pytest.mark.parametrize('stage', range(5))
+def test_low_pass_requires_opposite_exit_even_when_facing_back(entry, stage):
+    for direction in (entry, -entry):
+        course = build(isolated('low_pass', num_envs=1, initial_course=stage))
         ids = torch.arange(1)
         course.reset(ids, ids, .45)
         t = course.tiles[course.tile.item()]
         assert not observe(course, (t.x, t.y), t.height+.5)[2].item()
-        observe(course, (t.x-2., t.y), .3)
-        assert observe(course, (t.x-.5, t.y), .3)[2].item()
-        course.new_goal(ids, course.goal.clone())
-        assert observe(course, (t.x+2*direction, t.y), .3)[2].item()
-        assert bool(course.crossed[0]) == (direction == 1)
+        observe(course, (t.x+2*entry, t.y), .3)
+        assert observe(course, (t.x, t.y), .3)[2].item()
+        course.new_goal(ids, course.goal.clone(), torch.tensor([torch.pi if entry < 0 else 0.]))
+        target = course.goal[0] - course.centers[course.tile[0]]
+        assert (target[0] - t.x) * -entry >= t.width_x/2 + .8 - 1e-5
+        assert (target[1] - t.y).abs() <= t.width_y/2 - .45 + 1e-5
+        supported = observe(course, (t.x+2*direction, t.y), .3)[2]
+        assert bool(supported[0]) == (direction != entry)
+        assert bool(course.crossed[0]) == (direction != entry)
+        if direction == entry:
+            # Even reaching the intended goal from outside after a detour is insufficient.
+            assert not observe(course, target[:2].tolist(), .3)[2].item()
+            assert not course.crossed.item()
+
+
+def test_legacy_low_pass_can_return_to_entry_without_a_passage():
+    course = build(isolated('low_pass', num_envs=1, forward_goal_curriculum=False))
+    ids = torch.arange(1)
+    course.reset(ids, ids, .45)
+    t = course.tiles[course.tile.item()]
+    observe(course, (t.x-2., t.y), .3)
+    observe(course, (t.x, t.y), .3)
+    course.new_goal(ids, course.goal.clone(), course.yaw)
+    assert observe(course, (t.x-2., t.y), .3)[2].item()
+    assert not course.crossed.item()
 
 
 def test_low_pass_reentry_and_roof_detour_do_not_count_as_traversal():
@@ -288,7 +417,7 @@ def test_low_pass_reentry_and_roof_detour_do_not_count_as_traversal():
     t = course.tiles[course.tile.item()]
     for dx in (-2., -.5, -2., 2., .5):
         observe(course, (t.x+dx, t.y), .3)
-    course.new_goal(ids, course.goal.clone())
+    course.new_goal(ids, course.goal.clone(), course.yaw)
     observe(course, (t.x+2., t.y), .3)
     assert not course.crossed.item()
     observe(course, (t.x, t.y), .3)
@@ -311,7 +440,7 @@ def test_platform_requires_sustained_two_wheel_support_and_descent():
     assert not course.score(true, true, valid, ~true, 2).item()
     assert course.score(true, true, valid, ~true, 2).item()
     assert not course.crossed.item()
-    course.new_goal(ids, course.goal.clone())
+    course.new_goal(ids, course.goal.clone(), course.yaw)
     assert not observe(course, point, t.height+.43, foot_z=t.height+.1)[2].item()
     assert observe(course, (t.x+3, t.y), .43)[2].item()
     assert course.crossed.item()

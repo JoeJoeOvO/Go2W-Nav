@@ -12,7 +12,7 @@ from go2w_nav.terrain_free_loco.skills.gait.envs.flat_env_cfg import Go2WSceneCf
 from .terrains.nine_terrain import nine_terrain_cfg, NINE_FAMILIES
 from .pointcloud_occupancy import SlidingWindowPointCloudGrid
 from .course import ObstacleCourse, assign_families
-from .geometry import yaw_rotate
+from .geometry import yaw_from_quat, yaw_rotate
 from .goals import SurfaceGoalSampler, GOAL_TYPES, navigation_distance
 from .regularization import action_differences, motion_costs
 
@@ -132,7 +132,8 @@ class NavigationEnv:
 
     def _sample_goals(self, ids):
         if self.course:
-            self.course.new_goal(ids, self.robot.data.root_pos_w[ids])
+            self.course.new_goal(ids, self.robot.data.root_pos_w[ids],
+                                 yaw_from_quat(self.robot.data.root_quat_w[ids]))
             self._course_goals(ids)
             return
         if self.goal_sampler is not None:
@@ -391,7 +392,8 @@ class NavigationEnv:
                       crossed=course.crossed, episode_end=done, pit=pit, outside=outside,
                       stagnated=course.stagnated, goal_timeout=course.goal_timed_out,
                       best_distance=course.best_distance, idle_steps=course.stagnation_steps,
-                      air=course.air_steps, peak_height=course.peak_z, spawn_yaw=course.yaw)
+                      air=course.air_steps, peak_height=course.peak_z, spawn_yaw=course.yaw,
+                      segment_yaw=course.segment_yaw)
         values = torch.stack([v[ids].double() for v in fields.values()], dim=1).tolist()
         points = torch.stack([course.start[ids], self.goal[ids],
                               self.robot.data.root_pos_w[ids]], dim=1).tolist()
@@ -413,6 +415,7 @@ class NavigationEnv:
                        reached=bool(info['reached']), entered=bool(info['entered']),
                        crossed=bool(info['crossed']), passage=bool(info['crossed'] and row['success']),
                        start=start, goal=goal, final_position=end, spawn_yaw=info['spawn_yaw'],
+                       segment_yaw=info['segment_yaw'],
                        initial_distance=info['initial_distance'], distance_extended=bool(info['extended']),
                        best_distance=info['best_distance'], stagnation_seconds=info['idle_steps']*self.dt,
                        airborne_seconds=info['air']*self.dt, peak_height=info['peak_height'])
