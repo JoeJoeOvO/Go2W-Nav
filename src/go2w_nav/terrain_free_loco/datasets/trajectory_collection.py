@@ -12,7 +12,17 @@ def collect_trajectories(args, env, policy, manifest, output, climb_bounds):
     base=env.unwrapped; robot=base.scene['robot']; n=env.num_envs
     term=base.command_manager.get_term('parkour' if args.skill=='jump' else 'base_velocity')
     rng=np.random.default_rng(args.seed)
-    cells=15 if args.skill=='gait' else (27 if args.skill=='jump' else 36)
+    if args.skill=='climb':
+        generator=base.cfg.scene.terrain.terrain_generator
+        platform=generator.sub_terrains['high_platform']
+        cells=platform.num_height_levels
+        if (not generator.curriculum or generator.num_rows!=cells
+                or tuple(generator.difficulty_range)!=(0.,1.)):
+            raise ValueError('Climb quotas require one ordered terrain row per platform height')
+        heights_by_row=np.linspace(*platform.platform_height_range, num=cells).tolist()
+        manifest['platform_heights_m']=heights_by_row
+    else:
+        cells=15 if args.skill=='gait' else 27
     quotas=np.full(cells,args.trajectories//cells);quotas[:args.trajectories%cells]+=1
     initial_quotas=quotas.copy();retired=set()
     counts=np.zeros(cells,int);attempts=np.zeros(cells,int);assigned=np.full(n,-1,int)
@@ -78,14 +88,14 @@ def collect_trajectories(args, env, policy, manifest, output, climb_bounds):
                 robot.write_root_state_to_sim(root,env_ids=torch.tensor([i],device=base.device))
                 speed=float(rng.uniform(.5,1.))
                 term.vel_command_b[i,0]=speed
-                plans[i]=dict(level=cell,height=.1+cell*.7/35,speed=speed)
+                plans[i]=dict(level=cell,height=heights_by_row[cell],speed=speed)
         base.scene.write_data_to_sim()
     # Do not use timer resampling for gait: the collector switches exactly at 300.
     if args.skill=='gait': term.cfg.resampling_time_range=(1e9,1e9)
     obs,_=env.reset();assign(list(range(n)));obs=env.get_observations()
     manifest.update(profile='successful trajectories, stratified command quotas',requested_trajectories=args.trajectories,
         coverage_quotas=quotas.tolist(),coverage_cells=('3 gaits x 5 motion families' if args.skill=='gait' else
-        ('3 height x 3 distance x 3 lateral bins' if args.skill=='jump' else '36 platform height levels')),
+        ('3 height x 3 distance x 3 lateral bins' if args.skill=='jump' else f'{cells} platform height levels')),
         success_rule=('600 steps without failure' if args.skill=='gait' else
         ('airborne, target height [-.05,+.08], touchdown XY error <=.2m, upright stable >=.3s, no failure' if args.skill=='jump' else
          'on platform, cross back+0.6m within width, upright near ground, no failure through episode')),

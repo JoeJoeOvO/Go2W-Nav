@@ -1,20 +1,31 @@
 {
-  "source": "outputs/unitree_real_v2/jump/run10/model_006000.pt",
-  "sha256": "7a40200f6e7cd3804b7b797494e9d0c744f838f87bb4c747e7e510e292414fa9",
+  "source": "outputs/jump/20261213_6f42c9a_seed42_gpu1/jump/model_006000.pt",
+  "sha256": "36bf6f3da6a42fd72cfd8ce09d95bf2f6125f99d2735b4f4914e857e0db2dd75",
   "task": "Go2W-Nav-Jump-v0",
   "updates": 6000,
   "world_size": 1,
-  "updated_on": "2026-12-08",
+  "updated_on": "2026-12-14",
   "physics": {
     "actuator": "UnitreeActuator",
     "calf_effort_limit_sim": 35.0,
     "calf_velocity_limit_sim": 20.0,
     "contact_friction_range": [
+      0.4,
+      1.0
+    ],
+    "terrain_base_friction": 0.8,
+    "robot_friction_range": [
       0.5,
       1.25
     ]
   },
   "training_stage": "goal_grid_real_ready",
   "command_semantics_version": "4",
-  "training_config_sha256": "f11b82ad3d64f2ffb41a7023a3de771d0961849fac779288fcb259f2caf18fbd"
+  "training_config_sha256": "851070cac7d9a9835e7991530864ff27bb6e64b63e0669f5f9e8b5bad32d032c",
+  "training_commit": "6f42c9a675f8eef4dc72d9705fe8ebd025b28cf4",
+  "seed": 42,
+  "environments_per_gpu": 4096,
+  "total_samples": 589824000,
+  "training_config_file": "env.yaml",
+  "agent_config_sha256": "0dbf3ff4d1bc993e825f065e7fb4cfc2979d5f7b8e7203e668822d06e0392414"
 }

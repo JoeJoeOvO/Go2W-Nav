@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["torch", "gymnasium", "tensordict", "tensorboard", "numpy", "trimesh"]
 
 [project.optional-dependencies]
-analysis = ["matplotlib", "scikit-learn", "scipy"]
+analysis = ["matplotlib", "scikit-learn", "scipy", "numba", "triton; platform_system == 'Linux' and platform_machine == 'x86_64'"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,1 +1,3 @@
-from .model import LatentFlow, load_flow
+from .conditional import ConditionalLatentFlow, load_conditional_flow
+
+__all__ = ["ConditionalLatentFlow", "load_conditional_flow"]

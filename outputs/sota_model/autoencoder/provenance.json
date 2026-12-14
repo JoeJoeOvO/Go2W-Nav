@@ -1,14 +1,28 @@
 {
-  "source_checkpoint": "outputs/autoencoder/20261208_success_ae12_total2000_finish_v1/best.pt",
-  "sha256": "f4ca2b5c2ab282eda91b01b7cd325638e404b631e8cd8665728b98c32066d58c",
-  "latent_dim": 12,
-  "selection": "latest locally available run/checkpoint; AE and Flow use saved best checkpoint",
-  "copied_on": "2026-12-09",
-  "original_retained": true,
-  "epoch": 509,
+  "latent_dim": 16,
+  "step_dt": 0.02,
+  "batch": "20261214_prior16",
+  "training_commit": "6f42c9a675f8eef4dc72d9705fe8ebd025b28cf4",
+  "workspace_changes": true,
   "skill_checkpoint_hashes": {
-    "gait": "17e63fa90614e320960e1d81e4d755f56c79ffe6e0751a0c0f82a833111f57ac",
-    "climb": "fedb03cfb3d7fc0db6a73216a09b9b97716a051ea9cf987f3855787887399f4b",
-    "jump": "0eb5624e85dd4d53a744c7dfd2c1bac606a3d08754959fa9206db76b18f2f578"
-  }
+    "gait": "0ff5cf75f9be19ec9dac915614893b40274d3635aacbbe2deb6b7971f297b4e1",
+    "climb": "c0bed4147e1aef6ccdb878c46a24262282e26f5bf8e1042cd9eab1bf5ad0195d",
+    "jump": "36bf6f3da6a42fd72cfd8ce09d95bf2f6125f99d2735b4f4914e857e0db2dd75"
+  },
+  "data_sha256": "6e5053440556debe1449e5b0ff7818fa8ed7893470fabc5546f899b0b92e63a9",
+  "seeds_compared": [
+    42,
+    43,
+    44
+  ],
+  "source_checkpoint": "outputs/autoencoder/20261214_prior16/seed44/best.pt",
+  "sha256": "e23ba90901a01311fe0f54673a30461167ee377ec373897cd0644b74c514b2c4",
+  "selection": "minimum region-balanced validation MSE across three seeds",
+  "validation_mse": 3.514219497446902e-05,
+  "test_rmse": 0.0039276923052966595,
+  "seed": 44,
+  "epoch": 500,
+  "epochs_executed": 500,
+  "copied_on": "2026-12-14",
+  "original_retained": true
 }

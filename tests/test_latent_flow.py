@@ -1,20 +1,5 @@
 import torch
-from go2w_nav.terrain_free_loco.latent_flow import LatentFlow, load_flow
-
-def test_inverse_jacobian_and_checkpoint(tmp_path):
-    torch.manual_seed(42)
-    model=LatentFlow(torch.zeros(4),torch.ones(4)*.3,layers=4,hidden=16).double()
-    for block in model.blocks:
-        torch.nn.init.normal_(block.net[-1].weight,std=.03)
-    z=torch.randn(5,4,dtype=torch.float64).tanh()*.8
-    w,ld=model(z)
-    torch.testing.assert_close(model.inverse(w),z,rtol=1e-9,atol=1e-9)
-    jac=torch.autograd.functional.jacobian(lambda v:model(v[None])[0][0],z[0])
-    torch.testing.assert_close(torch.linalg.slogdet(jac)[1],ld[0])
-    loss=-model.log_prob(z).mean();loss.backward()
-    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
-    path=tmp_path/'flow.pt';torch.save({'model':model.float().state_dict(),'layers':4,'hidden':16},path)
-    loaded,_=load_flow(path);torch.testing.assert_close(loaded(z.float())[0],model(z.float())[0])
+from go2w_nav.terrain_free_loco.latent_flow.model import LatentFlow
 
 
 def test_planner_flow_mapping_and_provenance(tmp_path):

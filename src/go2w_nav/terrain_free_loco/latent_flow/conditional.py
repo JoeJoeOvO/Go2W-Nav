@@ -44,12 +44,17 @@ class ConditionalLatentFlow(nn.Module):
             raise ValueError('History must be [batch, history_length, latent_dim], oldest first')
         if not torch.isfinite(history).all():
             raise ValueError('Nonfinite history')
+        return self._context(history)
+
+    def _context(self,history):
         return self.context(((history - self.history_mean) / self.history_std).flatten(-2))
 
     def forward(self, z, history):
         if not torch.isfinite(z).all() or (z.abs() >= 1).any():
             raise ValueError('Target must be finite and strictly inside (-1, 1); no silent clipping')
-        context = self.encode_history(history)
+        return self._transform(z,self.encode_history(history))
+
+    def _transform(self,z,context):
         x = (torch.atanh(z) - self.mean) / self.std
         logdet = (-torch.log1p(-z.square()) - self.std.log()).sum(-1)
         for block in self.blocks:
@@ -67,6 +72,11 @@ class ConditionalLatentFlow(nn.Module):
     def log_prob(self, z, history):
         noise, ld = self(z, history)
         return -.5 * (noise.square() + math.log(2 * math.pi)).sum(-1) + ld
+
+    def training_nll(self, z, history):
+        """CUDA graph path for prevalidated finite windows with |z| < 1."""
+        noise, ld = self._transform(z, self._context(history))
+        return .5 * (noise.square() + math.log(2 * math.pi)).sum(-1) - ld
 
     def score(self, z, history):
         """NLL per dimension: higher means less compatible with this history."""

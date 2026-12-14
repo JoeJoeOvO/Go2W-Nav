@@ -10,7 +10,7 @@ CLIMB_MARGIN_M = 0.6
 CLIMB_START_OFFSET_M = -1.0
 
 
-def climb_collection_config(num_envs, device, seed, max_episode_steps=600):
+def climb_collection_config(num_envs, device, seed, max_episode_steps=600, *, stratified=False):
     from go2w_nav.terrain_free_loco.tasks import configs
 
     from go2w_nav.terrain_free_loco.skills.climb.envs.high_platform_env_cfg import (
@@ -29,7 +29,10 @@ def climb_collection_config(num_envs, device, seed, max_episode_steps=600):
     cfg.observations.critic.enable_corruption = False
     cfg.scene.terrain.terrain_generator.num_cols = 2
     cfg.scene.terrain.max_init_terrain_level = 35
-    cfg.scene.terrain.terrain_generator.curriculum = False
+    # Isaac Lab orders terrain rows by difficulty only in generator curriculum
+    # mode. Quota collection addresses rows by height; legacy steps stay random.
+    # Do not advance the level automatically on reset in either mode.
+    cfg.scene.terrain.terrain_generator.curriculum = stratified
     cfg.curriculum.terrain_levels = None
     # Nominal spawn was 1.5m from the front edge; move back another metre.
     cfg.events.reset_base.params['pose_range'] = {

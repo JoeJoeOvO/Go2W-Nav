@@ -2,7 +2,7 @@
 
 基于 Isaac Lab 的 Unitree Go2W 轮足机器人学习框架。
 
-- **Terrain-Free Loco**：独立训练 Gait、Climb、Jump，采集动作并训练共享动作 AE、Normalizing Flow 和 Conditional Flow。
+- **Terrain-Free Loco**：独立训练 Gait、Climb、Jump，采集动作并训练共享动作 AE 和自由组合 Conditional Flow。
 - **Multi-Terrain Nav**：使用占据栅格、本体状态与三维目标训练导航 Planner，通过冻结的动作先验生成机器人动作。
 
 当前使用 PPO，技能和 Planner 支持单卡与单服务器多卡训练。BPO 尚未实现。
@@ -12,13 +12,12 @@
 ```text
 技能训练与回放 → 动作采集 → AE 训练与评估
                               ├─→ 直接 latent Planner
-                              ├─→ Flow → Flow Planner
                               └─→ Conditional Flow → Conditional Flow Planner
                                                       ↓
                                                导航回放与评估
 ```
 
-Conditional Flow 以之前三帧 latent 为条件；Planner 同时接收这段历史。AE Decoder 和 Flow 在导航训练中保持冻结。
+Conditional Flow 以之前三帧 latent 为条件；Planner 同时接收这段历史。AE Decoder 和 Conditional Flow 在导航训练中保持冻结。
 
 ## 安装
 
@@ -28,10 +27,10 @@ Conditional Flow 以之前三帧 latent 为条件；Planner 同时接收这段�
 git clone https://github.com/JoeJoeOvO/Go2W-Nav.git
 cd Go2W-Nav
 python -m pip install -e . --no-deps
-python -m pip install matplotlib scikit-learn scipy imageio imageio-ffmpeg pillow
+python -m pip install matplotlib scikit-learn scipy numba imageio imageio-ffmpeg pillow
 ```
 
-基础依赖见 `pyproject.toml`。下文命令均在仓库根目录运行；输出目录应使用新的运行名，环境数可按显存调整。AE 与 Flow 使用单设备训练入口。
+基础依赖见 `pyproject.toml`。下文命令均在仓库根目录运行；输出目录应使用新的运行名，环境数可按显存调整。AE 与 Conditional Flow 使用单设备训练入口。CUDA 分区使用 PyTorch 配套的 Triton。
 
 演示视频使用 Git LFS。安装 Git LFS 后运行 `git lfs install` 和 `git lfs pull` 下载完整视频。
 
@@ -44,29 +43,24 @@ python -m pip install matplotlib scikit-learn scipy imageio imageio-ffmpeg pillo
 | Gait | `gait/model_005000.pt` |
 | Climb | `climb/model_004500.pt` |
 | Jump | `jump/model_006000.pt` |
-| 12 维 AE | `autoencoder/best.pt` |
-| Flow | `flow/best.pt` |
-| Conditional Flow | `conditional_flow/best.pt` |
-| Flow Planner | `planner/model_006000.pt` |
-| Conditional Flow Planner | `conditional flow planner/model_007600.pt` |
+| 16 维 AE（种子 44，第 500 轮） | `autoencoder/best.pt` |
+| 16 维自由组合 Conditional Flow（种子 43，第 11 轮） | `conditional_flow/best.pt` |
 
-来源与模型对应关系见各目录的 `provenance.json`。发布的 AE 来自此前的技能检查点，与当前 Climb、Jump 权重不同；从当前技能重新采集时，应重新训练配套 AE 和 Flow。Planner 检查点已内置其配套 AE 与 Flow，可直接回放。
+本地 16 维 AE 和自由组合 Conditional Flow 使用当前三个专家采集的数据，需成对加载。本地动作数据、AE、条件流与评估记录分别保存在 `outputs/action_datasets/`、`outputs/autoencoder/`、`outputs/conditional_flow/` 和 `outputs/evaluation/` 下的 `20261214_prior16/` 目录。
+
+`outputs/sota_model/planner/` 预留给后续选出的 Planner。当前未提供预训练 Planner 权重，回放请使用训练产生的检查点。
 
 ```bash
 python scripts/play_gait.py --checkpoint outputs/sota_model/gait/model_005000.pt
 python scripts/play_climb.py --checkpoint outputs/sota_model/climb/model_004500.pt
 python scripts/play_jump.py --checkpoint outputs/sota_model/jump/model_006000.pt
-
-python scripts/play_planner.py \
-  --checkpoint "outputs/sota_model/conditional flow planner/model_007600.pt" \
-  --all-terrains-route --output outputs/planner/play_pretrained
 ```
 
-技能回放默认提供手动控制，添加 `--sweep --cycles 1` 可遍历指令。三个导航演示视频位于 `outputs/video/`。
+技能回放默认提供手动控制，添加 `--sweep --cycles 1` 可遍历指令。三个历史导航演示视频位于 `outputs/video/`。
 
 ## 2026-12-13 技能训练结果
 
-[本批最终权重、配置和逐轮指标](artifacts/skills/20261213_2bfd667/README.md)包含 Gait、Rough 预训练、Climb 混训和 Jump 四个阶段。训练使用提交 `2bfd667`，地形摩擦系数为 **1.0**。当前代码的默认值已改为 **0.8**。上方 `outputs/sota_model/` 的发布基线保持不变。
+[旧批次最终权重、配置和逐轮指标](artifacts/skills/20261213_2bfd667/README.md)包含 Gait、Rough 预训练、Climb 混训和 Jump 四个阶段。训练使用提交 `2bfd667`，地形摩擦系数为 **1.0**。当前 `outputs/sota_model/` 中的 Gait 5000 轮和 Jump 6000 轮来自提交 `6f42c9a` 的训练批次，地形摩擦系数为 **0.8**。Climb 保留原有的 4500 轮权重。
 
 ## 1. 技能训练
 
@@ -96,7 +90,7 @@ python scripts/train_skill.py \
 
 ## 2. 采集动作
 
-使用冻结技能采集成功轨迹，供 AE 和 Flow 共用。以下示例使用当前发布的技能模型：
+使用冻结技能采集成功轨迹，供 AE 和 Conditional Flow 共用。以下示例使用当前发布的技能模型：
 
 ```bash
 for skill in gait climb jump; do
@@ -112,15 +106,26 @@ for skill in gait climb jump; do
 done
 ```
 
-数据保留连续控制步与轨迹级训练、验证、测试划分。采集达到配额后才会标记完成；若步数耗尽仍未完成，应检查采集报告后调整策略或采集预算。
+以上是三技能独立轨迹采集示例，按轨迹划分训练、验证、测试集。采集达到配额后才会标记完成；若步数耗尽仍未完成，应检查采集报告后调整策略或采集预算。
 
 ## 3. AE 训练、评估与回放
 
+新训练采用 **16 维 latent**。AE 将 16 维动作编码为 16 维 z，Conditional Flow 使用前三帧原始 z（共 48 维）生成下一帧。各地形的独立 Planner 共用同一套冻结权重、标准化参数和初始历史。
+正式入口支持两种输入。要复现实验，使用现有七组数据 `outputs/action_datasets/20261214_prior16` 下的 `data.npz` 和 `audit.json`，其中包含 Gait 内切换和四种跨技能切换。要使用第 2 节新采集的三技能数据，将下方 `DATA` 改为 `outputs/action_datasets/run01`。三技能分片不含跨技能切换标记。
+
+两个阶段都在原始训练集上拟合分区。默认在单卡依次训练种子 42、43、44，使用同一组固定的验证样本选择种子和轮次。单种子试跑可用 `--seed 44`。每次使用新的输出目录，脚本不会自动替换发布权重。建议用以下设置复现记录中的 CPU 数值归约方式。
+
 ```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=4
+DATA=outputs/action_datasets/20261214_prior16
 python scripts/train_ae.py \
-  --data outputs/action_datasets/run01 --output outputs/autoencoder/run01 \
-  --latent-dim 12 --epochs 2000 --batch-size 3072 \
-  --metric-weight 0.05 --seed 42 --device cuda:0
+  --data "$DATA" --output outputs/autoencoder/run01 \
+  --latent-dim 16 --epochs 500 --patience 50 --batch-size 3072 \
+  --metric-weight 0.05 --workers 42 --seeds 42 43 44 --device cuda:0
+
+python scripts/evaluate_ae.py --mode offline --data "$DATA" \
+  --ae outputs/autoencoder/run01/best.pt --curves --device cuda:0 \
+  --output outputs/evaluation/run01_ae
 
 for mode in original ae; do
   python scripts/evaluate_ae.py \
@@ -135,35 +140,32 @@ python scripts/play_ae.py --skill gait \
   --ae outputs/autoencoder/run01/best.pt --sweep --cycles 1
 ```
 
-Climb、Jump 使用相同入口，替换技能名与检查点。评估必须使用采集数据时的同一技能权重。AE 保存验证集最优模型 `best.pt`，支持通过 `--resume` 加载已有检查点继续训练。
+AE 在原始 16 维动作上做最远点采样（FPS）和 Voronoi 分区，每个批次从每区均匀抽一帧。`--batch-size` 同时决定分区数。标准化只用于网络输入和输出，重构损失在原始动作上计算。局部距离项每步抽最多 192 个锚点，对照全训练集中的 4 个近邻。按区域等权验证 MSE 选模，冻结前检查所有编码均有限且严格位于 (-1, 1)。
 
-## 4. Flow 训练与评估
+`best.pt` 是选中权重，`training_report.json` 记录种子与轮次。各子目录保留配置、逐轮 `metrics.jsonl` 和阶段快照。`--resume` 只恢复同数据、同分区数的 AE 权重和距离比例，优化器重新初始化。离线评估输出 `test_report.json`，包含各组重构误差、腿部和轮端误差以及 latent 饱和率。`--curves` 额外生成 `training.png`。闭环对照使用采集时的同一技能权重，Climb、Jump 替换技能名与检查点即可。
 
-无条件 Flow：
-
-```bash
-python scripts/train_flow.py \
-  --data outputs/action_datasets/run01 --ae outputs/autoencoder/run01/best.pt \
-  --output outputs/latent_flow/run01 --epochs 300 --device cuda:0
-
-python scripts/evaluate_flow.py \
-  --run outputs/latent_flow/run01 --ae outputs/autoencoder/run01/best.pt \
-  --output outputs/latent_flow/eval01
-```
-
-Conditional Flow：
+## 4. 自由组合 Conditional Flow 训练与评估
 
 ```bash
 python scripts/train_conditional_flow.py \
-  --data outputs/action_datasets/run01 --ae outputs/autoencoder/run01/best.pt \
-  --output outputs/conditional_flow/run01 --epochs 300 --device cuda:0
+  --data "$DATA" --ae outputs/autoencoder/run01/best.pt \
+  --output outputs/conditional_flow/run01 --batch-size 3072 \
+  --epochs 300 --patience 30 --seeds 42 43 44 --device cuda:0
 
 python scripts/evaluate_conditional_flow.py \
-  --run outputs/conditional_flow/run01 \
-  --unconditional outputs/latent_flow/run01/best.pt --device cuda:0
+  --run outputs/conditional_flow/run01 --data "$DATA" \
+  --ae outputs/autoencoder/run01/best.pt --draws 1024 --device cuda:0 \
+  --output outputs/evaluation/run01_conditional_flow
 ```
 
-两个 Flow 必须使用同一个 AE。评估需要训练目录中的 latent / 连续窗口数据，请保留完整训练输出。这里的评估为离线分布和生成诊断，机器人表现通过 Planner 回放与评估验证。
+1. 校验数据、技能权重、动作接口和控制周期，冻结 AE。只保留同轨迹、同环境、同划分内的连续四帧。前三帧原始 z 按时间顺序构成历史，第四帧为目标。
+2. 在历史空间分 3072 个一级区。各区内对目标 z 再做 FPS，覆盖半径取训练集相邻 z 的 RMS 距离 P90 乘以 `0.06 / 0.04260061`，保留三位小数。当前数据与选中 AE 得到 0.057。
+3. 每步每个一级区抽一条真实三帧历史，独立等概率抽一个二级区，再从其中均匀抽目标。固定验证集每个有样本的一级区抽 4 组、每组 32 对，按平均自由组合 NLL 选模。`paired_best.pt` 仅用来对照完整窗口的区域等权 NLL。
+4. 评估时将独立测试轨迹映射到训练分区，使用另一组固定配对。报告包含自由组合、完整窗口区域等权与自然频率 NLL，分组切换、打乱或反转历史的对照，以及 100 步开环漂移。默认用标准高斯抽样，统计固定验证历史下的区域覆盖与有效区域比例，并按测试轨迹统计不同采样预算下最接近真实动作的 RMS 误差。区域命中率不能直接解释为机器人通过率。
+
+`--draws 0` 跳过覆盖和采样预算评估。`--curves` 额外遍历各种子的阶段快照，复用相同验证历史和噪声，输出训练曲线及逐快照探索指标。此项耗时随快照数量增长。请保留完整训练目录。复评发布模型时，`--run` 指向 `outputs/conditional_flow/20261214_prior16`，`--checkpoint` 指向 `outputs/sota_model/conditional_flow/best.pt`，`--ae` 指向 `outputs/sota_model/autoencoder/best.pt`。
+
+当前 `best.pt` 已绑定 AE 的 SHA-256，内置三份零动作编码作为初始历史。评估输出 `interface.npz` 提供无界 w、逆变换、解码、历史滚动和重置样例。当前模型按[交接说明](outputs/sota_model/conditional_flow/PLANNER_HANDOFF.txt)直接加载。下节旧示例中从 `gait_windows.npz` 写入初始历史的步骤不适用于本流程。
 
 ## 5. Planner 训练
 
@@ -243,7 +245,7 @@ python scripts/evaluate_planner.py \
 Go2W-Nav/
 ├── scripts/                       训练、采集、回放和评估入口
 ├── src/go2w_nav/
-│   ├── terrain_free_loco/         三技能、数据采集、AE 与 Flow
+│   ├── terrain_free_loco/         三技能、数据采集、AE 与 Conditional Flow
 │   ├── multi_terrain_nav/         导航环境、Planner、PPO 与回放
 │   └── common/                    机器人资产、执行器与公共组件
 ├── outputs/

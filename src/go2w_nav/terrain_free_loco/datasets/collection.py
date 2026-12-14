@@ -29,7 +29,8 @@ def collect(args):
     climb_bounds = None
     if args.skill == 'climb':
         from .climb_config import climb_collection_config, CLIMB_MARGIN_M
-        cfg, agent, climb_bounds = climb_collection_config(args.num_envs, args.device, args.seed)
+        cfg, agent, climb_bounds = climb_collection_config(
+            args.num_envs, args.device, args.seed, stratified=args.trajectories > 0)
     elif args.skill == 'jump':
         from .jump_config import jump_collection_config
         cfg, agent = jump_collection_config(args.num_envs, args.device, args.seed)
