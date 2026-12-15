@@ -1,10 +1,10 @@
 {
-  "source": "outputs/unitree_real_v2/climb/run04/model_004500.pt",
-  "sha256": "c0bed4147e1aef6ccdb878c46a24262282e26f5bf8e1042cd9eab1bf5ad0195d",
+  "source": "outputs/skills/20261214_6f42c9a_climb_C_4x8192/climb/model_005000.pt",
+  "sha256": "2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b",
   "task": "Go2W-Nav-Climb-v0",
-  "updates": 4500,
+  "updates": 5000,
   "world_size": 1,
-  "updated_on": "2026-12-09",
+  "updated_on": "2026-12-15",
   "physics": {
     "actuator": "UnitreeActuator",
     "calf_effort_limit_sim": 35.0,
@@ -20,6 +20,16 @@
     ]
   },
   "training_stage": "mixed_rough75_highplatform25_reg2x",
-  "pretrain_checkpoint": "outputs/unitree_real_v2/climb/pretrain01/model_005000.pt",
-  "training_config_sha256": "eab41d7287625cde2c79645ea2cad5b565d1cd41d42de5968ef20593e76ea270"
+  "pretrain_checkpoint": "outputs/skills/20261214_6f42c9a_climb_C_4x8192/rough/model_005000.pt",
+  "pretrain_sha256": "7c7cec2a4b4152507e53e38f080ce2e6779a69c76460babe09acae37f1bb6d6f",
+  "pretrain_world_size": 4,
+  "pretrain_environments_per_gpu": 8192,
+  "pretrain_total_samples": 3932160000,
+  "training_commit": "6f42c9a675f8eef4dc72d9705fe8ebd025b28cf4",
+  "seed": 42,
+  "environments_per_gpu": 8192,
+  "total_samples": 983040000,
+  "training_config_file": "env.yaml",
+  "training_config_sha256": "4bd1ae56b52712a02640aebc730bbdeb81f1aaa6fd04fca5df7790c884000726",
+  "agent_config_sha256": "19751c8d208ec9804cdb9f95226ea001d18b167dd6e6afeec6b01d2973a2b4dc"
 }

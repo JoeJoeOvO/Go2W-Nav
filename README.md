@@ -54,18 +54,18 @@ python -m pip install matplotlib scikit-learn scipy numba imageio imageio-ffmpeg
 | 模型 | 检查点 |
 | --- | --- |
 | Gait | `gait/model_005000.pt` |
-| Climb | `climb/model_004500.pt` |
+| Climb | `climb/model_005000.pt` |
 | Jump | `jump/model_006000.pt` |
 | 16 维 AE（种子 44，第 500 轮） | `autoencoder/best.pt` |
 | 16 维自由组合 Conditional Flow（种子 43，第 11 轮） | `conditional_flow/best.pt` |
 
-发布批次 `20261214_prior16` 使用上表三个技能采集的动作。Conditional Flow 绑定了配套 AE 的 SHA-256，并内置初始历史。加载时会检查两者是否匹配，详见[先验交接说明](outputs/sota_model/conditional_flow/PLANNER_HANDOFF.txt)。
+发布批次 `20261214_prior16` 使用 Gait 5000、Jump 6000 与上一版 Climb 4500（`c0bed414`）采集的动作；当前 `climb/model_005000.pt` 已更新为 `6f42c9a` 批次权重。Conditional Flow 绑定了配套 AE 的 SHA-256，并内置初始历史。加载时会检查两者是否匹配，详见[先验交接说明](outputs/sota_model/conditional_flow/PLANNER_HANDOFF.txt)。
 
 **当前没有预训练 Planner。** 导航评估和回放需要先在[第 5 节](#5-planner-训练)生成检查点。仓库中的三个 [Git LFS 视频](outputs/video/) 展示历史版本，不能作为当前单地形实验的评估结果。
 
 ```bash
 python scripts/play_gait.py --checkpoint outputs/sota_model/gait/model_005000.pt
-python scripts/play_climb.py --checkpoint outputs/sota_model/climb/model_004500.pt
+python scripts/play_climb.py --checkpoint outputs/sota_model/climb/model_005000.pt
 python scripts/play_jump.py --checkpoint outputs/sota_model/jump/model_006000.pt
 ```
 
@@ -73,7 +73,7 @@ python scripts/play_jump.py --checkpoint outputs/sota_model/jump/model_006000.pt
 
 ### 技能权重来源
 
-[旧批次最终权重、配置和逐轮指标](artifacts/skills/20261213_2bfd667/README.md)包含 Gait、Rough 预训练、Climb 混训和 Jump 四个阶段。训练使用提交 `2bfd667`，地形摩擦系数为 **1.0**。当前 `outputs/sota_model/` 中的 Gait 5000 轮和 Jump 6000 轮来自提交 `6f42c9a` 的训练批次，地形摩擦系数为 **0.8**。Climb 保留原有的 4500 轮权重。
+[旧批次最终权重、配置和逐轮指标](artifacts/skills/20261213_2bfd667/README.md)包含 Gait、Rough 预训练、Climb 混训和 Jump 四个阶段。训练使用提交 `2bfd667`，地形摩擦系数为 **1.0**。当前 `outputs/sota_model/` 中的 Gait 5000 轮、Climb 5000 轮（4×8192 Rough 预训练 + 8192 混训）和 Jump 6000 轮均来自提交 `6f42c9a` 的训练批次，地形摩擦系数为 **0.8**。
 
 ## 1. 技能训练
 
@@ -109,7 +109,7 @@ python scripts/train_skill.py \
 for skill in gait climb jump; do
   case "$skill" in
     gait) checkpoint=outputs/sota_model/gait/model_005000.pt ;;
-    climb) checkpoint=outputs/sota_model/climb/model_004500.pt ;;
+    climb) checkpoint=outputs/sota_model/climb/model_005000.pt ;;
     jump) checkpoint=outputs/sota_model/jump/model_006000.pt ;;
   esac
   python scripts/collect_skill_actions.py \
