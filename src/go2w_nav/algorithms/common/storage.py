@@ -3,6 +3,30 @@
 import torch
 
 
+class PackedOccupancy:
+    """Rollout-only storage for binary occupied/known planes. Pack x, low bit first."""
+
+    def __init__(self, capacity, example, cpu=False):
+        if example.dtype != torch.uint8 or example.shape[-1] % 8:
+            raise ValueError("Expected binary uint8 OCC with width divisible by eight")
+        self.shifts = torch.arange(8, dtype=torch.uint8, device=example.device)
+        shape = (capacity, *example.shape[1:-1], example.shape[-1] // 8)
+        device = example.device
+        nbytes = capacity * (example[0].numel() // 8)
+        if cpu or (device.type == "cuda" and nbytes > torch.cuda.mem_get_info(device)[0] * 0.45):
+            device = torch.device("cpu")
+        self.buffer = torch.empty(shape, dtype=torch.uint8, device=device)
+
+    def write(self, start, occ):
+        bits = occ.unflatten(-1, (-1, 8))
+        packed = (bits << self.shifts).sum(dim=-1, dtype=torch.uint8)
+        self.buffer[start : start + len(occ)].copy_(packed)
+
+    def read(self, indices):
+        packed = self.buffer.index_select(0, indices.to(self.buffer.device)).to(self.shifts.device)
+        return (packed.unsqueeze(-1) >> self.shifts).bitwise_and_(1).flatten(-2)
+
+
 class ObservationStore:
     """Visual state is cached only during a single frozen behaviour-policy rollout."""
 
@@ -28,14 +52,10 @@ class ObservationStore:
             if store:
                 if self.frames is None:
                     count = self.args.horizon * len(env.ids)
-                    device = env.device
-                    if self.args.cpu_occ or (
-                        str(device).startswith("cuda")
-                        and count * env.occ[0].numel() > torch.cuda.mem_get_info(device)[0] * 0.45
-                    ):
-                        device = "cpu"
-                    self.frames = torch.empty((count, *env.occ.shape[1:]), dtype=torch.uint8, device=device)
-                self.frames[self.size : self.size + len(ids)].copy_(env.occ[ids])
+                    self.frames = PackedOccupancy(count, obs["occ"], cpu=self.args.cpu_occ)
+                # Boolean indexing of env.ids preserves ascending order for partial scan delivery.
+                occ = obs["occ"] if len(ids) == len(env.ids) else obs["occ"][ids]
+                self.frames.write(self.size, occ)
                 self.indices[ids] = torch.arange(len(ids), device=env.device) + self.size
                 self.size += len(ids)
         return obs, self.model.forward_from_vis(self.visual, obs)

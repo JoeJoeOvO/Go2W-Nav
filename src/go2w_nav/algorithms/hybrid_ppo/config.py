@@ -3,7 +3,7 @@
 import math
 
 DEFAULTS = {
-    "horizon": 64,
+    "horizon": 24,
     "lookahead": 32,
     "epochs": 4,
     "batch_size": 1024,

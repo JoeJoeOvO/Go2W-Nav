@@ -29,6 +29,27 @@ def test_profiles_match_original_checkpoint(terrain):
     assert "geometry" not in original["config"]
 
 
+def test_rough_speed_control_only_changes_reward_mode_and_survives_resume():
+    default, ppo = resolve_run("random_rough", None, None)
+    variant, control_ppo = resolve_run(None, config.CONFIG_ROOT / "rough_legacy_speed.yaml", None)
+    assert default["reward"]["legacy_speed_terms"] is False
+    default["reward"]["legacy_speed_terms"] = True
+    assert variant == default and control_ppo == ppo
+    cfg = PlannerConfig.from_mapping(variant)
+    cfg.validate()
+    loaded, _ = resolve_run(None, None, {"config": asdict(cfg), "ppo": ppo})
+    assert PlannerConfig.from_mapping(loaded) == cfg
+
+
+def test_legacy_speed_settings_removed_without_mutating_checkpoint():
+    cfg = asdict(PlannerConfig(terrain="gap"))
+    cfg["reward"].update(target_speed=1.0, speed=2.0, progress=0.7)
+    with pytest.warns(UserWarning, match="uncapped progress"):
+        settings, _ = resolve_run(None, None, {"config": cfg, "ppo": DEFAULTS})
+    assert PlannerConfig.from_mapping(settings).reward.progress == 0.7
+    assert cfg["reward"]["speed"] == 2.0
+
+
 def test_layout_overrides_shared_by_mesh_and_gate(tmp_path):
     path = tmp_path / "case.yaml"
     path.write_text("""terrain: high_platform

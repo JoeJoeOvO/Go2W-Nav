@@ -2,6 +2,7 @@
 
 import json
 import math
+import warnings
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -39,12 +40,11 @@ LEVELS = 6
 @dataclass
 class Rewards:
     progress: float = 0.5
+    legacy_speed_terms: bool = False
     intermediate: float = 5.0
     finish: float = 20.0
     failure: float = 5.0
     time: float = 0.2
-    target_speed: float = 1.0
-    speed: float = 2.0
     load: float = 0.1
     angular: float = 0.02
     impact: float = 0.1
@@ -110,6 +110,14 @@ def resolve_run(terrain, path, saved):
     """Resume never merges fresh YAML into a saved experiment."""
     if saved is not None:
         settings = deepcopy(saved["config"])
+        reward = settings.get("reward", {})
+        if "speed" in reward or "target_speed" in reward:
+            reward.pop("speed", None)
+            reward.pop("target_speed", None)
+            warnings.warn(
+                "Legacy checkpoint: using uncapped progress and no speed penalty. Returns differ from the old scoring.",
+                stacklevel=2,
+            )
         if "geometry" not in settings:
             settings["geometry"] = deepcopy(_LEGACY_GEOMETRY[settings["terrain"]])
         return settings, deepcopy(saved["ppo"])
@@ -190,6 +198,10 @@ class PlannerConfig:
 
         self.course.validate()
         for key, val in vars(self.reward).items():
+            if key == "legacy_speed_terms":
+                if type(val) is not bool:
+                    raise ValueError("legacy_speed_terms must be a boolean")
+                continue
             if type(val) not in (int, float) or not math.isfinite(val):
                 raise ValueError(f"Invalid reward {key}")
         shapes = {

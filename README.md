@@ -105,7 +105,7 @@ python scripts/planner/train_planner.py --headless --device cuda:0 \
   --output outputs/planner/skill_v2/gap_s42
 ```
 
-从下表选择一个 `--terrain`。`flat` 单独用于调试。`--config` 支持 [YAML 地形配置](configs/planner/terrains/) 和 JSON 覆盖参数，例如 `{"terrain":"high_platform","reward":{"target_speed":0.8}}`，每次运行的实际参数写入 `config.json`。正式对照需固定奖励与任务预算。
+从下表选择一个 `--terrain`。`flat` 单独用于调试。`--config` 支持 [YAML 地形配置](configs/planner/terrains/) 和 JSON 覆盖参数，例如 `{"terrain":"high_platform","reward":{"progress":0.8}}`，每次运行的实际参数写入 `config.json`。正式对照需固定奖励与任务预算。
 
 | 任务 | 参数 |
 | --- | --- |
@@ -116,7 +116,7 @@ python scripts/planner/train_planner.py --headless --device cuda:0 \
 
 - 默认使用连续 Gait 指令。新训练加 `--categorical-gait` 可以单独学习 Rolling、Trot、Bound 分类，底层仍使用同一个 Gait Actor。
 - 默认使用 4 维扫描位姿差。`--no-scan-delta` 用于新训消融。`--pointcloud-dr` 开启点云扰动和默认 1–2 个底层步延迟。`--vision-delay 1 2` 可以独立设置延迟。
-- `--cpu-occ` 将采样阶段的栅格暂存到主存。显存不足时还可调低 `--batch-size`、`--num-envs` 或配置中的 `sensor_batch_size`。
+- 新训练默认 `--horizon 24`，另采 32 个周期计算后续收益。采样缓存按每通道每体素 1 bit 无损打包，优先保存在 GPU，`--cpu-occ` 可指定主存。显存不足时还可调低 `--batch-size`、`--num-envs` 或配置中的 `sensor_batch_size`。
 
 ### 续训、评估和回放
 

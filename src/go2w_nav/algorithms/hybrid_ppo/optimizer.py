@@ -26,7 +26,7 @@ def update(model, frames, args, data, optimizer):
             optimizer.zero_grad(set_to_none=True)
             if len(ids):
                 b = {k: v[ids] for k, v in data.items()}
-                b["occ"] = frames[b["occ_id"].to(frames.device)].to(device)
+                b["occ"] = frames.read(b["occ_id"])
                 prob, value, entropy = model.evaluate(
                     b,
                     b["skill"],

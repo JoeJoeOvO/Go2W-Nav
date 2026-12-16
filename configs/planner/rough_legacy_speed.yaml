@@ -1,0 +1,3 @@
+terrain: random_rough
+reward:
+  legacy_speed_terms: true

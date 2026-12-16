@@ -92,6 +92,38 @@ def test_no_negative_world_height_failure_on_descent():
     assert win
 
 
+def test_uncapped_signed_progress_and_no_speed_penalty():
+    progress = torch.tensor([0.0, 0.01, 0.02, 0.06, -0.06])
+    no_event = torch.zeros_like(progress, dtype=torch.bool)
+    costs = reward_terms(
+        Rewards(),
+        progress,
+        no_event,
+        no_event,
+        no_event,
+        torch.zeros(5, 3),
+        torch.zeros(5, 3),
+        torch.zeros(5, 16),
+        torch.zeros(5, 4),
+    )
+    assert "speed" not in costs
+    torch.testing.assert_close(costs["progress"], 0.5 * progress)
+    torch.testing.assert_close(sum(costs.values()), 0.5 * progress - 0.004)
+
+
+def test_legacy_speed_terms_restore_only_cap_and_horizontal_speed_cost():
+    progress = torch.tensor([0.06, 0.01, -0.04, 0.0])
+    velocity = torch.tensor([[3., 0., 0.], [0., 0.5, 0.], [-1., 0., 1.], [0., 0., 4.]])
+    off = torch.zeros(4, dtype=torch.bool)
+    args = (progress, off, off, off, velocity, torch.ones(4, 3), torch.ones(4, 16), torch.ones(4, 4))
+    new = reward_terms(Rewards(), *args)
+    old = reward_terms(Rewards(legacy_speed_terms=True), *args)
+    torch.testing.assert_close(old["progress"], torch.tensor([0.01, 0.005, -0.02, 0.0]))
+    torch.testing.assert_close(old["speed"], torch.tensor([-0.16, -0.01, 0.0, -0.04]))
+    for key in new.keys() - {"progress"}:
+        assert torch.equal(new[key], old[key])
+
+
 def test_timeout_cost_once_and_gate_replaces_target_without_bonus():
     c = episode("gap")
     gate, win, failed, flags = advance(c, 6.2, -0.6, steps=1500)
@@ -102,7 +134,7 @@ def test_timeout_cost_once_and_gate_replaces_target_without_bonus():
         gate,
         win,
         failed,
-        torch.tensor([[1.0, 0, 0]]),
+        torch.zeros(1, 3),
         torch.zeros(1, 3),
         torch.zeros(1, 16),
         torch.zeros(1, 4),

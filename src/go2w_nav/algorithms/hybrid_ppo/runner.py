@@ -23,8 +23,18 @@ def train(env, model, args, metadata, saved):
             begin = time.monotonic()
             rollout = Rollout(env, model, args, iteration - 1)
             data = rollout.collect()
+            if env.ids.is_cuda:
+                torch.cuda.synchronize(env.ids.device)
+            collected = time.monotonic()
             losses = update(model, rollout.frames, args, data, optimizer)
+            updated = time.monotonic()
             row = aggregate(rollout.stats, env.level)
+            row.update(
+                collect_seconds=collected - begin,
+                update_seconds=updated - collected,
+                occ_cache_bytes=rollout.frames.buffer.nbytes,
+                occ_cache_cuda=int(rollout.frames.buffer.is_cuda),
+            )
             ticks += int(row["ticks"])
             row.update(losses, iteration=iteration, total_ticks=ticks, wall_seconds=time.monotonic() - begin)
             del data, rollout
