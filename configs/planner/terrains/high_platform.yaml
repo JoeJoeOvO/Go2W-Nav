@@ -1,6 +1,6 @@
 terrain: high_platform
 geometry:
-  heights: [0.05, 0.10, 0.20, 0.30, 0.45, 0.60]
+  heights: [0.05, 0.15, 0.25, 0.40, 0.60, 0.80]
 course:
   window_size: 8
   promote_wins: 6

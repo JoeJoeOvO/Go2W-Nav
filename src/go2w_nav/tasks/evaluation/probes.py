@@ -1,10 +1,10 @@
-def probe(name, allowed, started):
+def probe(name, allowed, started, *, legacy=False, steps=None):
     """Prescribed calibration commands. Not reachable from training or scored as a Planner."""
     import torch
 
     command = torch.zeros(len(allowed), 12, device=allowed.device)
     skill = torch.zeros_like(started, dtype=torch.long)
-    command[:, 0] = 0.75
+    command[:, 0] = 0.75 if legacy else 0.25  # Preserve 0.75 m/s Gait calibration.
     command[:, 8] = 1
     if name == "climb":
         skill.fill_(1)
@@ -12,6 +12,8 @@ def probe(name, allowed, started):
     elif name == "jump":
         command[:, 3] = 0.5
         trigger = allowed[:, 2] & (~started | ~allowed[:, 0])
+        if not legacy and steps is not None:
+            trigger &= steps >= 40  # Only the calibration probe includes a fixed run-up.
         skill[trigger] = 2
         command[trigger] = 0
         started |= trigger

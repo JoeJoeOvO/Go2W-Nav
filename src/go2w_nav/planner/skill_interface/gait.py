@@ -8,6 +8,14 @@ import torch
 ROLL_THRESHOLD = math.tanh(0.4307273 * math.exp(-1))
 
 
+def gait_bounds(reference, legacy=False):
+    vx, vy = (1.0, 0.5) if legacy else (3.0, 1.0)
+    return (
+        reference.new_tensor([-vx, -vy, -math.pi, 0.22, 1.5, 0, 0, 0, 0.5, 0]),
+        reference.new_tensor([vx, vy, math.pi, 0.46, 4, 0.5, 0.5, 0.5, 1, 0.1]),
+    )
+
+
 def foot_offsets(parameters):
     a, b, c = parameters.unbind(-1)
     return torch.stack((b + c, a + c, a, b), -1)
@@ -20,8 +28,7 @@ def gait_clocks(phase, command):
 
 
 def gait_command(u, tensors, max_yaw_rate, yaw_limit):
-    low = u.new_tensor([-1, -0.5, -math.pi, 0.22, 1.5, 0, 0, 0, 0.5, 0]) if tensors is None else tensors["gait_low"]
-    high = u.new_tensor([1, 0.5, math.pi, 0.46, 4, 0.5, 0.5, 0.5, 1, 0.1]) if tensors is None else tensors["gait_high"]
+    low, high = gait_bounds(u) if tensors is None else (tensors["gait_low"], tensors["gait_high"])
     command = low + (u[:, :10] + 1) * (high - low) / 2
     if max_yaw_rate is not None:
         command[:, 2] = yaw_limit * u[:, 2]

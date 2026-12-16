@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -5,9 +7,10 @@ from go2w_nav.algorithms.common.smdp import option_advantage
 from go2w_nav.perception.latency import VisionLatencyQueue
 from go2w_nav.perception.sliding_window import SlidingWindowPointCloudGrid
 from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
-from go2w_nav.planner.skill_interface.contracts import decode_command
+from go2w_nav.planner.skill_interface.contracts import command_tensors, decode_command
+from go2w_nav.planner.skill_interface.executor import FrozenSkills
 from go2w_nav.planner.skill_interface.gait import gait_clocks
-from go2w_nav.planner.skill_interface.jump import JUMP_GOALS
+from go2w_nav.planner.skill_interface.jump import load_goals
 from go2w_nav.planner.skill_interface.loader import load_frozen_policy
 from go2w_nav.planner.skill_interface.observations import actor_observation
 
@@ -142,10 +145,88 @@ def test_templates_body_commands_and_training_bank():
     torch.testing.assert_close(g[:, 10:], torch.full((3, 2), torch.pi / 9))
     assert gait_clocks(torch.ones(3) * 0.25, g)[0].eq(0).all()
     assert decode_command(1, u)[:, 1].eq(0).all()
-    assert len(JUMP_GOALS) == 26
-    j = decode_command(2, u, torch.tensor([0.2, 0.8, 1.4]))
-    assert (torch.cdist(j[:, 1:], torch.tensor(JUMP_GOALS)).amin(1) < 1e-3).all()
-    assert j[0, 0] <= 0.45 and j[2, 0] >= 1.15
+    u[:, 0] = torch.tensor([-1.0, 0.0, 1.0])
+    u[:, 1] = u[:, 0]
+    new = command_tensors(u)
+    assert "jump_goals" not in new
+    gait = decode_command(0, u)
+    torch.testing.assert_close(gait[:, :2], u[:, :2] * torch.tensor([3.0, 1.0]))
+    torch.testing.assert_close(decode_command(0, u, tensors=new), gait)
+    u[:, 1:4] = torch.tensor([[-1., -1., -1.], [0.2, 0.4, 0.3], [1., 1., 1.]])
+    j = decode_command(2, u)
+    torch.testing.assert_close(j[:, 1:], torch.tensor([[.15, .4, -.15], [.21, .68, .045], [.25, .8, .15]]))
+    torch.testing.assert_close(j[:, 0], torch.tensor([0.2, 0.85, 1.5]))
+    torch.testing.assert_close(decode_command(2, u, tensors=new), j)
+    old = command_tensors(u, legacy=True)
+    torch.testing.assert_close(decode_command(0, u, tensors=old)[:, :2], u[:, :2] * torch.tensor([1., .5]))
+    projected = decode_command(2, u, tensors=old)
+    assert (torch.cdist(projected[:, 1:], torch.tensor(load_goals())).amin(1) < 1e-3).all()
+
+
+def test_jump_entry_only_respects_ongoing_skill_locks():
+    data = SimpleNamespace(
+        root_lin_vel_b=torch.zeros(5, 3),
+        root_lin_vel_w=torch.zeros(5, 3),
+        root_pos_w=torch.zeros(5, 3),
+        body_pos_w=torch.zeros(5, 4, 3),
+        projected_gravity_b=torch.tensor([[0.0, 0.0, -1.0]]).expand(5, -1),
+    )
+    data.root_pos_w[:, 2] = 0.34
+    data.root_lin_vel_b[:, 0] = torch.tensor([-0.5, 0.0, 3.0, 0.5, 0.5])
+    data.root_lin_vel_w[3, 2] = 0.25
+    skills = SimpleNamespace(
+        legacy=False,
+        env=SimpleNamespace(num_envs=5, device="cpu"),
+        robot=SimpleNamespace(data=data),
+        feet=list(range(4)),
+        contacts=lambda: torch.ones(5, 4, dtype=torch.bool),
+        busy=torch.zeros(5, dtype=torch.bool),
+        gait_remaining=torch.tensor([0.0, 0.0, 0.0, 0.0, 0.4]),
+        _allowed=None,
+    )
+    assert FrozenSkills.allowed(skills)[:, 2].tolist() == [True, True, True, True, False]
+    skills.legacy = True
+    skills._allowed = None
+    assert not FrozenSkills.allowed(skills)[:, 2].any()
+
+
+@pytest.mark.parametrize("takeoff, landing, release", [(10, 25, 40), (23, 40, 55), (32, 48, 65), (40, 61, 75)])
+def test_jump_timeout_and_landing_release_at_planner_boundaries(takeoff, landing, release):
+    # Three simultaneous commands: no flight, valid landing, no touchdown.
+    data = SimpleNamespace(
+        root_pos_w=torch.zeros(3, 3),
+        root_lin_vel_w=torch.zeros(3, 3),
+        projected_gravity_b=torch.tensor([[0.0, 0.0, -1.0]]).expand(3, -1),
+    )
+    contacts = torch.ones(3, 4, dtype=torch.bool)
+    skills = SimpleNamespace(
+        legacy=False, robot=SimpleNamespace(data=data), env=SimpleNamespace(step_dt=0.02),
+        command=torch.zeros(3, 12), skill=torch.full((3,), 2), contacts=lambda: contacts,
+        jump_steps=torch.zeros(3, dtype=torch.long), jump_duration_steps=75,
+        locked=torch.ones(3, dtype=torch.bool),
+    )
+    for key in ("phase", "gait_remaining", "timer", "air_time", "start_z", "peak", "stable_time"):
+        setattr(skills, key, torch.zeros(3))
+    for key in ("launch_seen", "air_seen", "touchdown_seen", "jump_completed", "jump_failed"):
+        setattr(skills, key, torch.zeros(3, dtype=torch.bool))
+    for step in range(1, 76):
+        if step == takeoff:
+            contacts[1:] = False
+            data.root_pos_w[1:, 2] = 0.10
+            data.root_lin_vel_w[1:, 2] = 0.5
+        if step == landing:
+            contacts[1] = True
+            data.root_lin_vel_w[1, 2] = 0
+        FrozenSkills.after_step(skills)
+        if step == 25 and takeoff == 23:
+            # Already rising at 0.46 s, still short of the 80 ms flight criterion at 0.50 s.
+            assert skills.launch_seen[1] and not skills.air_seen[1]
+        assert skills.locked.tolist() == [step < 75, step < release, step < 75]
+        if step < 75:
+            assert not skills.jump_failed.any()
+    assert skills.jump_failed.tolist() == [True, False, True]
+    assert skills.jump_completed.tolist() == [False, True, False]
+    assert skills.timer.eq(0).all()
 
 
 def test_pose_cannot_arrive_before_its_frame_or_cross_reset():

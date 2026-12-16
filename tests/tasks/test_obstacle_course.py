@@ -5,6 +5,7 @@ import torch
 from go2w_nav.planner.config import NINE_FAMILIES, PlannerConfig, Rewards
 from go2w_nav.tasks.navigation.curriculum import curriculum
 from go2w_nav.tasks.navigation.gates import Course
+from go2w_nav.tasks.navigation.goals import NAVIGATION
 from go2w_nav.tasks.rewards.manager import reward_terms
 from go2w_nav.tasks.terrains import make_lane
 
@@ -24,13 +25,13 @@ def test_six_levels_ordered_gates_distinct_layouts(name):
 @pytest.mark.parametrize("level", range(6))
 def test_curriculum_dimensions_and_goals(level):
     platform = make_lane("high_platform", level, 0, 123, "train")
-    height = [0.05, 0.10, 0.20, 0.30, 0.45, 0.60][level]
+    height = [0.05, 0.15, 0.25, 0.40, 0.60, 0.80][level]
     assert platform.meshes[1].bounds[1, 2] == pytest.approx(height)
     assert platform.gates[0][:2] == pytest.approx([5.0, height])
     assert platform.gates[1][:2] == pytest.approx([8.0, 0.0])
     gap = make_lane("gap", level, 0, 123, "train")
     near, far = gap.pit
-    assert far - near == pytest.approx(0.05 * (level + 1))
+    assert far - near == pytest.approx([0.05, 0.10, 0.15, 0.25, 0.35, 0.50][level])
     assert gap.meshes[2].bounds[0, 0] == pytest.approx(far)
     assert gap.gates[0][0] == pytest.approx(far + 1)
     tunnel = make_lane("low_pass", level, 0, 123, "train")
@@ -49,7 +50,7 @@ def test_curriculum_dimensions_and_goals(level):
 
 def episode(name):
     ids = torch.zeros(1, dtype=torch.long)
-    c = Course(PlannerConfig(terrain=name, num_envs=1, variants=1), ids)
+    c = Course(PlannerConfig(terrain=name, num_envs=1, variants=1, randomize_navigation=False), ids)
     c.reset(ids, ids, ids)
     return c
 
@@ -95,6 +96,103 @@ def test_gap_requires_all_wheels_and_contact_but_no_airborne_event():
     for _ in range(15):
         _, win, _, _ = advance(c, 7.0, 0.0)
     assert win
+
+
+def test_goal_radius_tracks_each_reset_and_nav_level_override():
+    ids = torch.arange(6)
+    cfg = PlannerConfig(terrain="gap", num_envs=6)
+    course = Course(cfg, ids)
+    course.reset(ids, ids, ids % cfg.variants)
+    radii = torch.tensor([1.0, 0.85, 0.70, 0.60, 0.50, 0.40])
+    torch.testing.assert_close(course.goal_radius, radii)
+    course.reset(ids[1:2], ids[5:], ids[:1])
+    radii[1] = 0.40
+    torch.testing.assert_close(course.goal_radius, radii)
+    cfg.curriculum = False
+    cfg.nav_level = 0
+    cfg.validate()
+    course.reset(ids, ids, ids % cfg.variants)
+    torch.testing.assert_close(course.goal_radius, torch.ones(6))
+
+
+def test_gap_distance_uses_horizontal_norm_and_preserves_support_window():
+    c = episode("gap")
+    ids = torch.tensor([0])
+    c.reset(ids, torch.tensor([5]), ids)
+    x = c.goal()[0, 0].item()
+    for _ in range(15):
+        assert not advance(c, 8.8, 0.0, y=1.0)[1]
+    # Both offsets are below 0.4 m, but their Euclidean norm is larger.
+    assert not advance(c, x + 0.3, 0.0, y=0.3)[1]
+    assert advance(c, x, 0.0, y=0.4)[1]
+
+
+def test_platform_enforces_radius_on_both_goals():
+    c = episode("high_platform")
+    height = c.gate[0, 1].item()
+    for _ in range(15):
+        assert not advance(c, 5.0, height, y=1.1)[0]
+    assert advance(c, 5.0, height, y=0.9)[0]
+    for _ in range(15):
+        assert not advance(c, 8.0, 0.0, y=1.1)[1]
+    assert advance(c, 8.0, 0.0, y=0.9)[1]
+
+
+def test_legacy_area_only_gap():
+    ids = torch.tensor([0])
+    cfg = PlannerConfig(terrain="gap", num_envs=1, randomize_navigation=False)
+    cfg.course.goal_radii = None
+    c = Course(cfg, ids)
+    c.reset(ids, torch.tensor([5]), ids)
+    for _ in range(15):
+        _, win, _, _ = advance(c, 8.8, 0.0, y=1.0)
+    assert win
+
+
+@pytest.mark.parametrize("terrain", NINE_FAMILIES)
+def test_random_routes_by_level_and_partial_reset(terrain):
+    ids = torch.arange(6 * 128)
+    levels = ids % 6
+    cfg = PlannerConfig(terrain=terrain, num_envs=len(ids))
+    c = Course(cfg, ids)
+    variants = (ids // 6) % cfg.variants
+    c.reset(ids, levels, variants)
+    spawn, goals = c.spawn.clone(), c.targets.clone()
+    x, y, yaw = spawn.unbind(-1)
+    bounds = torch.tensor(NAVIGATION)[levels]
+    edge = c.edges[c.tile]
+    assert ((x >= 0.85) & (x <= edge - 1.25)).all()
+    assert (y.abs() <= bounds[:, 1]).all()
+    assert (yaw.abs() <= torch.deg2rad(bounds[:, 2]) + 1e-6).all()
+    assert (goals[:, :, 1].abs() <= bounds[:, 3:4] + 1e-6).all()
+    assert torch.equal(goals[:, :, 2], c.table[c.tile, :, 1])
+    assert (goals[:, :, 0] >= c.route_gates[:, :, 2] + 0.44).all()
+    assert (goals[:, :, 0] <= c.route_gates[:, :, 3] - 0.44).all()
+    direction = torch.atan2(goals[:, 0, 1] - y, goals[:, 0, 0] - x)
+    assert ((direction - yaw).abs() <= torch.deg2rad(bounds[:, 6]) + 1e-6).all()
+    if terrain == "gap":
+        assert (edge - x >= bounds[:, 8] - 1e-6).all()
+        assert (direction.abs() <= torch.deg2rad(bounds[:, 9]) + 1e-6).all()
+        assert (goals[:, 0, 0] > c.pits[c.tile, 1]).all()
+    if terrain in ("low_pass", "high_platform"):
+        end = edge + (2.4 if terrain == "low_pass" else 2.0)
+        assert ((goals[:, 0, 0] > edge) & (goals[:, 0, 0] < end) & (goals[:, 1, 0] > end)).all()
+    c.reset(ids[::2], levels[::2], variants[::2])
+    assert torch.equal(c.spawn[1::2], spawn[1::2]) and torch.equal(c.targets[1::2], goals[1::2])
+    assert not torch.equal(c.spawn[::2], spawn[::2]) and not torch.equal(c.targets[::2], goals[::2])
+
+
+def test_random_goal_uses_its_own_y_and_switches_without_resampling():
+    ids = torch.tensor([0])
+    c = Course(PlannerConfig(terrain="high_platform", num_envs=1), ids)
+    c.reset(ids, torch.tensor([5]), ids)
+    c.targets[0, 0, 1] = 0.85
+    goals = c.targets.clone()
+    x, y, z = c.goal()[0].tolist()
+    for _ in range(15):
+        assert not advance(c, x, z, y=0)[0]
+    assert advance(c, x, z, y=y)[0]
+    assert torch.equal(c.goal(), goals[:, 1])
 
 
 def test_low_pass_cannot_exit_back_or_over_roof():

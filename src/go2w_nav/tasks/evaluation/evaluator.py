@@ -66,7 +66,9 @@ def evaluate(env, model, args, app):
             allowed = env.skills.allowed()
             busy = env.skills.busy.clone()
             if args.calibrate:
-                skill, command = probe(args.calibrate, allowed, started)
+                skill, command = probe(
+                    args.calibrate, allowed, started, legacy=env.config.legacy_skill_commands, steps=env.steps
+                )
             else:
                 action = model.sample(obs, allowed, deterministic=args.eval_mode == "mean")
                 skill, command = action["skill"], action["command"]
@@ -139,7 +141,11 @@ def evaluate(env, model, args, app):
             if not args.play and (count >= args.eval_attempts).all():
                 break
         attempts = int(count.sum())
+        radii = env.config.course.goal_radii
+        nav_level = env.config.initial_level if env.config.nav_level is None else env.config.nav_level
         summary = {
+            "nav_level": nav_level if radii is not None else None,
+            "goal_radius_m": radii[nav_level] if radii is not None else None,
             "diagnostics": {k: int(v) for k, v in metrics.items()},
             "episodes": attempts,
             "wins": wins,

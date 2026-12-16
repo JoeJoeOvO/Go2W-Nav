@@ -11,6 +11,7 @@ from go2w_nav.planner.config import (
     SUBSTEPS,
     TERRAINS,
     VERSION,
+    CourseConfig,
     PlannerConfig,
     resolve_run,
 )
@@ -49,6 +50,7 @@ def main(play=False):
     p.add_argument("--categorical-gait", action="store_true")
     p.add_argument("--no-scan-delta", action="store_true")
     p.add_argument("--level", "--eval-level", type=int, choices=range(6))
+    p.add_argument("--nav-level", type=int, choices=range(6), help="Set navigation sampling and radius for evaluation")
     p.add_argument("--evaluate", action="store_true", default=play)
     p.add_argument("--eval-mode", "--mode", choices=("mean", "sample"), default="mean")
     p.add_argument("--eval-split", "--split", choices=("train", "validation", "test"), default="validation")
@@ -65,6 +67,8 @@ def main(play=False):
     args = p.parse_args()
     args.play = play
     args.evaluate |= bool(args.calibrate)
+    if args.nav_level is not None and not args.evaluate:
+        p.error("--nav-level is for evaluation or playback")
     if args.video:
         args.enable_cameras = True
     if args.evaluate and not (args.resume or args.calibrate):
@@ -125,6 +129,11 @@ def main(play=False):
         if args.level is not None:
             cfg.initial_level = args.level
         if args.evaluate:
+            if args.nav_level is not None:
+                cfg.nav_level = args.nav_level
+                cfg.randomize_navigation = True
+                if cfg.course.goal_radii is None:
+                    cfg.course.goal_radii = CourseConfig().goal_radii
             cfg.single_robot_playback = play and (args.num_envs is None or args.num_envs == 1)
             cfg.split = args.eval_split
             cfg.curriculum = False

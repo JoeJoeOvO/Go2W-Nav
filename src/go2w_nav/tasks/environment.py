@@ -73,7 +73,9 @@ class NavigationEnv:
 
         self.scan_version = torch.zeros_like(self.ids)
         self.course = Course(config, self.ids)
-        self.skills = FrozenSkills(self.env, config.rolling_hold, config.categorical_gait)
+        self.skills = FrozenSkills(
+            self.env, config.rolling_hold, config.categorical_gait, legacy=config.legacy_skill_commands
+        )
         self.origin = torch.zeros(n, 3, device=self.device)
         self.mass = self.robot.data.default_mass.sum(-1).to(self.device) * 9.81
         self.variant = torch.zeros_like(self.ids)
@@ -154,9 +156,14 @@ class NavigationEnv:
         self.env._reset_idx(ids)
         state = self.robot.data.default_root_state[ids].clone()
         state[:, :3] += origin
-        jitter = torch.rand(len(ids), 3, device=self.device) * 2 - 1
-        state[:, :2] += jitter[:, :2] * state.new_tensor([0.1, 0.15])
-        half = jitter[:, 2] * 0.05
+        if self.course.randomized:
+            spawn = self.course.spawn[ids]
+            state[:, :2] = self.origin[ids, :2] + spawn[:, :2]
+            half = spawn[:, 2] * 0.5
+        else:
+            jitter = torch.rand(len(ids), 3, device=self.device) * 2 - 1
+            state[:, :2] += jitter[:, :2] * state.new_tensor([0.1, 0.15])
+            half = jitter[:, 2] * 0.05
         state[:, 3:7] = 0
         state[:, 3], state[:, 6] = half.cos(), half.sin()
         self.robot.write_root_pose_to_sim(state[:, :7], env_ids=ids)
@@ -210,6 +217,8 @@ class NavigationEnv:
             feet = d.body_pos_w[:, self.wheel_ids] - self.origin[:, None]
             force = self.contact.data.net_forces_w.norm(dim=-1)
             forces = force[:, self.foot_ids]
+            # Arrival and progress must use the same goal, even on a gate transition.
+            goal_distance = (goal - root)[:, :2].norm(dim=-1)
             gate, win, failed, flags = self.course.advance(
                 root,
                 feet,
@@ -219,8 +228,9 @@ class NavigationEnv:
                 force[:, self.base_ids].sum(-1) / self.mass,
                 self.steps,
                 alive,
+                goal_distance=goal_distance,
             )
-            progress = before - (goal - root)[:, :2].norm(dim=-1)
+            progress = before - goal_distance
             terms = reward_terms(
                 self.config.reward,
                 progress,

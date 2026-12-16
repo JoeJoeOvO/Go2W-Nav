@@ -2,6 +2,8 @@
 
 import torch
 
+from go2w_nav.planner.config import SUBSTEPS
+
 from .contracts import command_tensors, decode_command
 from .gait import gait_clocks
 from .loader import load_frozen_policy
@@ -13,7 +15,8 @@ from .observations import (
 
 
 class FrozenSkills:
-    def __init__(self, env, rolling_hold=0.4, categorical_gait=False):
+    def __init__(self, env, rolling_hold=0.4, categorical_gait=False, *, legacy=False):
+        self.legacy = legacy
         self.categorical_gait = categorical_gait
         self.env, self.robot = env, env.scene["robot"]
         self.rolling_hold = rolling_hold
@@ -43,7 +46,7 @@ class FrozenSkills:
         self.timer = torch.zeros(n, device=device)
         self.locked = torch.zeros(n, dtype=torch.bool, device=device)
         self.jump_steps = torch.zeros(n, dtype=torch.long, device=device)
-        self.jump_duration_steps = torch.full_like(self.jump_steps, 160)
+        self.jump_duration_steps = 160 if legacy else 75
         self.jump_heading = torch.zeros(n, 4, device=device)
         self.jump_heading[:, 0] = 1
         self.start_z = torch.zeros(n, device=device)
@@ -59,7 +62,7 @@ class FrozenSkills:
         self._groups = None
         self._allowed = None
         self._gait_scales = self.command.new_tensor([2, 2, 0.25, 2, 1, 1, 1, 1, 1, 1, 1, 1])
-        self._command_tensors = command_tensors(self.command)
+        self._command_tensors = command_tensors(self.command, legacy)
 
     def reset(self, ids):
         self._groups = None
@@ -99,19 +102,20 @@ class FrozenSkills:
     def allowed(self):
         if self._allowed is not None:
             return self._allowed
-        data = self.robot.data
-        height = data.root_pos_w[:, 2] - data.body_pos_w[:, self.feet, 2].mean(-1) + 0.086
-        ready = (
-            self.contacts().all(-1)
-            & (data.root_lin_vel_b[:, 0] > 0.1)
-            & (data.root_lin_vel_b[:, 0] < 1.75)
-            & (data.root_lin_vel_w[:, 2].abs() < 0.2)
-            & (data.projected_gravity_b[:, 2] < -0.87758256)
-            & (height > 0.35)
-            & (height < 0.50)
-        )
         result = torch.ones(self.env.num_envs, 3, dtype=torch.bool, device=self.env.device)
-        result[:, 2] = ready | self.busy
+        if self.legacy:
+            data = self.robot.data
+            height = data.root_pos_w[:, 2] - data.body_pos_w[:, self.feet, 2].mean(-1) + 0.086
+            ready = (
+                self.contacts().all(-1)
+                & (data.root_lin_vel_b[:, 0] > 0.1)
+                & (data.root_lin_vel_b[:, 0] < 1.75)
+                & (data.root_lin_vel_w[:, 2].abs() < 0.2)
+                & (data.projected_gravity_b[:, 2] < -0.87758256)
+                & (height > 0.35)
+                & (height < 0.50)
+            )
+            result[:, 2] = ready | self.busy
         result[self.busy, :2] = False
         result[self.gait_remaining > 1e-6, 1:] = False
         self._allowed = result
@@ -132,12 +136,10 @@ class FrozenSkills:
                 groups.append(ids)
             if not len(ids):
                 continue
-            decoded = decode_command(
-                index,
-                normalized[ids],
-                self.robot.data.root_lin_vel_b[ids, 0] if index == 2 else None,
-                tensors=self._command_tensors,
-            )
+            decoded = decode_command(index, normalized[ids], tensors=self._command_tensors)
+            if self.legacy and index == 2:
+                vx = self.robot.data.root_lin_vel_b[ids, 0]
+                decoded[:, 0] = decoded[:, 0].clamp((vx - 0.25).clamp_min(0.2), (vx + 0.25).clamp_max(1.5))
             if index == 0:
                 if self.categorical_gait:
                     decoded[:, 5:8] = (decoded[:, 5:8] > 0.25).float() * 0.5
@@ -153,7 +155,7 @@ class FrozenSkills:
             if index == 2:
                 self.locked[ids] = True
                 self.jump_steps[ids] = 0
-                self.timer[ids] = self.jump_duration_steps[ids] * self.env.step_dt
+                self.timer[ids] = self.jump_duration_steps * self.env.step_dt
                 self.jump_heading[ids] = self.robot.data.root_quat_w[ids]
                 self.start_z[ids] = self.robot.data.root_pos_w[ids, 2]
                 for value in (
@@ -169,7 +171,7 @@ class FrozenSkills:
                     value[ids] = 0
         if switched.any():
             sw_ids = switched.nonzero().flatten()
-            # Respect each target actor's published vx range: Gait/HighPlatform [-1, 1], Parkour [-1, 1.5].
+            # Only Climb and Jump use vx_slew. Gait consumes its decoded command directly.
             vx_upper = torch.where(self.skill[sw_ids] == 2, 1.5, 1.0)
             self.vx_slew[sw_ids] = torch.minimum(self.robot.data.root_lin_vel_b[sw_ids, 0].clamp_min(-1.0), vx_upper)
         self._groups = [*groups, (self.skill == 2).nonzero().flatten()]
@@ -192,7 +194,7 @@ class FrozenSkills:
                 (data.joint_vel[:, self.joints] - data.default_joint_vel[:, self.joints]) * 0.05,
                 self.previous,
                 torch.nn.functional.one_hot(self.skill, 3).float(),
-                (self.timer / 3.2)[:, None],
+                (self.timer / (self.jump_duration_steps * self.env.step_dt))[:, None],
                 *gait_state,
                 self.busy.float()[:, None],
             ),
@@ -226,13 +228,16 @@ class FrozenSkills:
             yaw_err = torch.atan2(torch.sin(yaw_ref - yaw_cur), torch.cos(yaw_ref - yaw_cur))
             wz = (2.0 * yaw_err).clamp(-1.0, 1.0)
             velocity = torch.stack((self.vx_slew[ids], torch.zeros_like(wz), wz), dim=-1)
-            active = (
-                self.locked[ids]
-                & (self.jump_steps[ids] < 110)
-                & ~(self.touchdown_seen[ids] & (self.stable_time[ids] >= 0.30))
-            )
-            descriptors = self.command[ids, 1:4] * active[:, None]
-            command = torch.cat((velocity, active.float()[:, None], descriptors), -1)
+            active = torch.ones_like(wz)
+            descriptors = self.command[ids, 1:4]
+            if self.legacy:
+                active = (
+                    self.locked[ids]
+                    & (self.jump_steps[ids] < 110)
+                    & ~(self.touchdown_seen[ids] & (self.stable_time[ids] >= 0.30))
+                ).float()
+                descriptors = descriptors * active[:, None]
+            command = torch.cat((velocity, active[:, None], descriptors), -1)
         if common is not None:
             return ids, pack_actor_observation(
                 index, common[0][ids], common[1][ids], command, clocks, self._gait_scales
@@ -294,10 +299,15 @@ class FrozenSkills:
         stable &= data.projected_gravity_b[:, 2] < -0.87758256
         self.stable_time.copy_(torch.where(stable, self.stable_time + self.env.step_dt, 0))
         ending = active & (self.jump_steps >= self.jump_duration_steps)
-        early_ready = (
-            active & self.air_seen & self.touchdown_seen & (self.stable_time >= 0.30) & (self.jump_steps >= 40)
-        )
-        success = early_ready | (ending & self.air_seen & self.touchdown_seen & (self.stable_time >= 0.1))
+        if self.legacy:
+            early_ready = (
+                active & self.air_seen & self.touchdown_seen & (self.stable_time >= 0.30) & (self.jump_steps >= 40)
+            )
+            success = early_ready | (ending & self.air_seen & self.touchdown_seen & (self.stable_time >= 0.1))
+        else:
+            # Finish on a 10 Hz boundary so no inactive Jump substeps run before replanning.
+            success = active & self.touchdown_seen & (self.stable_time >= 0.30 - 1e-6)
+            success &= self.jump_steps.remainder(SUBSTEPS) == 0
         self.jump_completed |= success
         self.jump_failed |= ending & ~success
         self.locked &= ~(success | ending)

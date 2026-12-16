@@ -27,7 +27,7 @@ def make_lane(terrain, level, variant, seed, split, geometry=None):
     rng = np.random.default_rng([seed, SPLITS[split], level, variant])
     # Keep the canonical training layout. Held-out courses translate the whole obstacle.
     shift = 0.0 if split == "train" and variant == 0 else rng.uniform(-0.35, 0.35)
-    lane = Lane()
+    lane = Lane(obstacle_start=(6.0 if terrain == "gap" else 4.0) + shift)
     params = default_geometry(terrain) if geometry is None else geometry
     BUILDERS[terrain](lane, terrain, level, shift, rng, params)
     return lane

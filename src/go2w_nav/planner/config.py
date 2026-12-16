@@ -57,10 +57,21 @@ class CourseConfig:
     demote_wins: int = 2
     hold_steps: int = 15
     support_steps: int = 10
+    # Horizontal root-to-goal distance in metres. None preserves legacy area-only scoring.
+    goal_radii: list[float] | None = field(default_factory=lambda: [1.0, 0.85, 0.70, 0.60, 0.50, 0.40])
 
     def validate(self):
-        if any(type(v) is not int for v in vars(self).values()):
+        counts = (self.window_size, self.promote_wins, self.demote_wins, self.hold_steps, self.support_steps)
+        if any(type(v) is not int for v in counts):
             raise ValueError("Course counts must be integers")
+        radii = self.goal_radii
+        if radii is not None and (
+            not isinstance(radii, (list, tuple))
+            or len(radii) != LEVELS
+            or any(type(r) not in (int, float) or not math.isfinite(r) or r <= 0 for r in radii)
+            or any(a < b for a, b in zip(radii, radii[1:]))
+        ):
+            raise ValueError(f"goal_radii must contain {LEVELS} positive, non-increasing distances in metres")
         if (
             not 0 <= self.demote_wins < self.promote_wins <= self.window_size
             or not 1 <= self.support_steps <= self.hold_steps
@@ -120,6 +131,9 @@ def resolve_run(terrain, path, saved):
             )
         if "geometry" not in settings:
             settings["geometry"] = deepcopy(_LEGACY_GEOMETRY[settings["terrain"]])
+        settings.setdefault("course", {}).setdefault("goal_radii", None)
+        settings.setdefault("legacy_skill_commands", True)
+        settings.setdefault("randomize_navigation", False)
         return settings, deepcopy(saved["ppo"])
     overlay = read_mapping(path) if path else {}
     if terrain and overlay.get("terrain", terrain) != terrain:
@@ -156,6 +170,9 @@ class PlannerConfig:
     variants: int = 4
     split: str = "train"
     initial_level: int = 0
+    nav_level: int | None = None
+    randomize_navigation: bool = True
+    legacy_skill_commands: bool = False
     curriculum: bool = True
     single_robot_playback: bool = False
     timeout: float = 30.0
@@ -197,6 +214,12 @@ class PlannerConfig:
             raise ValueError("Delivery delay must be 0..5 low-level ticks")
 
         self.course.validate()
+        if type(self.randomize_navigation) is not bool or type(self.legacy_skill_commands) is not bool:
+            raise ValueError("randomize_navigation and legacy_skill_commands must be booleans")
+        if self.nav_level is not None and (
+            type(self.nav_level) is not int or not 0 <= self.nav_level < LEVELS or self.curriculum
+        ):
+            raise ValueError("A fixed navigation level requires a fixed terrain level and a valid level index")
         for key, val in vars(self.reward).items():
             if key == "legacy_speed_terms":
                 if type(val) is not bool:

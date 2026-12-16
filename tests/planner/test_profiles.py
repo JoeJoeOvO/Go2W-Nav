@@ -18,7 +18,7 @@ from go2w_nav.tasks.terrains import generate
 @pytest.mark.parametrize("terrain", TERRAINS)
 def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     cfg = asdict(PlannerConfig(terrain=terrain))
-    del cfg["geometry"], cfg["course"]
+    del cfg["geometry"], cfg["course"], cfg["randomize_navigation"], cfg["legacy_skill_commands"]
     original = {"config": cfg, "ppo": DEFAULTS}
     settings, ppo = resolve_run(terrain, None, None)
     frozen, old_ppo = resolve_run(None, None, original)
@@ -34,6 +34,13 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
         }.get(terrain, {"rise": 0.12, "increment": 0.056})
         assert current.geometry != legacy.geometry
         current.geometry = legacy.geometry
+    assert legacy.course.goal_radii is None
+    assert current.randomize_navigation and not current.legacy_skill_commands
+    assert not legacy.randomize_navigation and legacy.legacy_skill_commands
+    current.randomize_navigation = False
+    current.legacy_skill_commands = True
+    assert current.course.goal_radii == [1.0, 0.85, 0.70, 0.60, 0.50, 0.40]
+    current.course.goal_radii = None
     assert current == legacy
     assert ppo == old_ppo == DEFAULTS
     assert "geometry" not in original["config"]
@@ -66,6 +73,23 @@ def test_legacy_speed_settings_removed_without_mutating_checkpoint():
     assert cfg["reward"]["speed"] == 2.0
 
 
+@pytest.mark.parametrize("radii", [[1] * 5, [1] * 5 + [0], [1] * 5 + [1.1], [float("nan")] * 6, [True] * 6])
+def test_invalid_goal_radii(radii):
+    cfg = PlannerConfig(terrain="gap")
+    cfg.course.goal_radii = radii
+    with pytest.raises(ValueError, match="goal_radii"):
+        cfg.validate()
+
+
+def test_legacy_course_without_radius_keeps_area_scoring():
+    cfg = asdict(PlannerConfig(terrain="gap"))
+    del cfg["course"]["goal_radii"]
+    cfg["course"]["hold_steps"] = 21
+    loaded, _ = resolve_run(None, None, {"config": cfg, "ppo": DEFAULTS})
+    assert loaded["course"]["goal_radii"] is None and loaded["course"]["hold_steps"] == 21
+    assert "goal_radii" not in cfg["course"]
+
+
 def test_layout_overrides_shared_by_mesh_and_gate(tmp_path):
     path = tmp_path / "case.yaml"
     path.write_text("""terrain: high_platform
@@ -86,6 +110,7 @@ ppo:
     cfg.validate()
     assert cfg.reward.finish == 13 and cfg.reward.intermediate == 5
     course = Course(cfg, torch.arange(1))
+    course.reset(torch.arange(1), torch.arange(1), torch.arange(1))
     meshes, _ = generate(
         0.0,
         SimpleNamespace(family=cfg.terrain, layout_seed=cfg.map_seed, split="train", variant=0, geometry=cfg.geometry),
