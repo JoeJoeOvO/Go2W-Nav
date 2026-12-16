@@ -23,6 +23,11 @@ def test_six_levels_ordered_gates_distinct_layouts(name):
 
 @pytest.mark.parametrize("level", range(6))
 def test_curriculum_dimensions_and_goals(level):
+    platform = make_lane("high_platform", level, 0, 123, "train")
+    height = [0.05, 0.10, 0.20, 0.30, 0.45, 0.60][level]
+    assert platform.meshes[1].bounds[1, 2] == pytest.approx(height)
+    assert platform.gates[0][:2] == pytest.approx([5.0, height])
+    assert platform.gates[1][:2] == pytest.approx([8.0, 0.0])
     gap = make_lane("gap", level, 0, 123, "train")
     near, far = gap.pit
     assert far - near == pytest.approx(0.05 * (level + 1))
@@ -68,13 +73,14 @@ def advance(c, x, z, contacts=4, back=None, y=0.0, steps=1, height=0.38):
 
 def test_strict_platform_two_gates_once_no_skipping():
     c = episode("high_platform")
+    height = c.gate[0, 1].item()
     for _ in range(20):
         assert not advance(c, 8.0, 0.0)[0]
     for _ in range(14):
-        assert not advance(c, 5.0, 0.2)[0]
-    gate, win, fail, _ = advance(c, 5.0, 0.2)
+        assert not advance(c, 5.0, height)[0]
+    gate, win, fail, _ = advance(c, 5.0, height)
     assert gate and not win and not fail
-    assert not advance(c, 5.0, 0.2)[0] and c.stage == 1
+    assert not advance(c, 5.0, height)[0] and c.stage == 1
     for _ in range(15):
         gate, win, fail, _ = advance(c, 8.0, 0.0)
     assert gate and win and not fail

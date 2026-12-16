@@ -26,9 +26,10 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     current.validate()
     legacy = PlannerConfig.from_mapping(frozen)
     legacy.validate()
-    if terrain in ("hf_pyramid_slope", "hf_pyramid_slope_inv", "gap", "low_pass"):
+    if terrain in ("hf_pyramid_slope", "hf_pyramid_slope_inv", "gap", "high_platform", "low_pass"):
         assert legacy.geometry == {
             "gap": {"widths": [0.4, 0.4, 0.45, 0.5, 0.55, 0.6], "depth": 1.0},
+            "high_platform": {"heights": [0.2, 0.25, 0.3, 0.4, 0.5, 0.6]},
             "low_pass": {"clearance": 0.65, "decrement": 0.05},
         }.get(terrain, {"rise": 0.12, "increment": 0.056})
         assert current.geometry != legacy.geometry
@@ -97,7 +98,7 @@ ppo:
     args.epochs = 3
     apply_ppo(args, ppo)
     assert args.epochs == 3 and args.horizon == 10
-    assert resolve_run(cfg.terrain, None, None)[0]["geometry"]["heights"][0] == 0.2
+    assert resolve_run(cfg.terrain, None, None)[0]["geometry"]["heights"][0] == 0.05
 
 
 def test_json_commands_and_resume_without_profiles(tmp_path, monkeypatch):
