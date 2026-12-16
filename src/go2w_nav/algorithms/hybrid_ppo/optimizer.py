@@ -21,20 +21,37 @@ def update(model, frames, args, data, optimizer):
     sums = adv.new_zeros(9)
     updates = 0
     stop = False
+    use_bf16 = bool(getattr(args, "amp_bf16", False)) and device.type == "cuda" and torch.cuda.is_bf16_supported()
     for _ in range(args.epochs):
         for ids in torch.randperm(len(adv), device=device).tensor_split(int(batches)):
             optimizer.zero_grad(set_to_none=True)
             if len(ids):
                 b = {k: v[ids] for k, v in data.items()}
                 b["occ"] = frames.read(b["occ_id"])
-                prob, value, entropy = model.evaluate(
-                    b,
-                    b["skill"],
-                    b["raw_command"],
-                    b["allowed"],
-                    return_entropy_components=True,
-                    command_mask=b["command_mask"],
-                )
+                if use_bf16:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                        prob, value, entropy = model.evaluate(
+                            b,
+                            b["skill"],
+                            b["raw_command"],
+                            b["allowed"],
+                            return_entropy_components=True,
+                            command_mask=b["command_mask"],
+                            validate=False,
+                        )
+                    prob = prob.float()
+                    value = value.float()
+                    entropy = {k: (v.float() if v.is_floating_point() else v) for k, v in entropy.items()}
+                else:
+                    prob, value, entropy = model.evaluate(
+                        b,
+                        b["skill"],
+                        b["raw_command"],
+                        b["allowed"],
+                        return_entropy_components=True,
+                        command_mask=b["command_mask"],
+                        validate=False,
+                    )
                 bonus = (
                     args.skill_entropy * entropy["skill"]
                     + args.command_entropy * entropy["command"]
@@ -53,10 +70,13 @@ def update(model, frames, args, data, optimizer):
             else:
                 totals = torch.zeros_like(sums)
             dd.summed(totals)
-            if not totals.isfinite().all():
+            is_finite, kl_exceeded = torch.stack(
+                (totals.isfinite().all(), totals[3] > args.target_kl * totals[-1])
+            ).tolist()
+            if not is_finite:
                 raise FloatingPointError("Invalid PPO loss")
             sums += totals
-            if totals[3] > args.target_kl * totals[-1]:
+            if kl_exceeded:
                 stop = True
                 break
             if len(ids):

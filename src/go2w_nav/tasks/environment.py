@@ -109,6 +109,8 @@ class NavigationEnv:
         self.reset(self.ids)
 
     def _flush_delayed_scans(self):
+        if self.vision_queue.max_delay == 0:
+            return
         arrived = self.vision_queue.flush(self.steps)
         if arrived.any():
             self.scan_version[arrived] += 1
@@ -121,12 +123,21 @@ class NavigationEnv:
                 self._scan(chunk, elapsed, immediate=immediate)
             return
         data = self.robot.data
-        pos, quat = data.root_pos_w[ids], data.root_quat_w[ids]
-        starts, dirs = self.grid.world_rays(pos, quat, ids)
+        full = ids is self.ids
+        pos = data.root_pos_w if full else data.root_pos_w[ids]
+        quat = data.root_quat_w if full else data.root_quat_w[ids]
+        starts, dirs = self.grid.world_rays(pos, quat, None if full else ids)
         dist = raycast_mesh(starts, dirs, self.mesh, max_dist=8.0, return_distance=True)[1]
-        occ_new = self.grid.update(pos, quat, dist, dt=elapsed, env_ids=ids, origin_w=starts[:, 0, :], dirs_w=dirs)
+        occ_new = self.grid.update(
+            pos, quat, dist, dt=elapsed, env_ids=None if full else ids, origin_w=starts[:, 0, :], dirs_w=dirs
+        )
         published = self.vision_queue.push(ids, occ_new, self.steps, pos_w=pos, quat_w=quat, immediate=immediate)
-        if published.any():
+        if immediate or self.vision_queue.max_delay == 0:
+            if full:
+                self.scan_version += 1
+            else:
+                self.scan_version[ids] += 1
+        elif published.any():
             self.scan_version[ids[published]] += 1
 
     def reset(self, ids):
@@ -181,11 +192,13 @@ class NavigationEnv:
         def add(name, values):
             stats[name] = stats.get(name, 0) + values.sum()
 
+        nonfinite = torch.zeros((), dtype=torch.bool, device=self.device)
         for _ in range(SUBSTEPS):
             alive = ~done
             goal = self.course.goal()
             before = (goal + self.origin - d.root_pos_w)[:, :2].norm(dim=-1)
-            action = self.skills.act()
+            action = self.skills.act(check_finite=False)
+            nonfinite |= ~action.isfinite().all()
             self.env.step(action)
             self.skills.after_step()
             jump_complete |= alive & self.skills.jump_completed
@@ -193,8 +206,7 @@ class NavigationEnv:
             ticks += alive.long()
             self.steps += alive.long()
             root = d.root_pos_w - self.origin
-            if not torch.isfinite(root).all():
-                raise FloatingPointError("Invalid simulation state")
+            nonfinite |= ~torch.isfinite(root).all()
             feet = d.body_pos_w[:, self.wheel_ids] - self.origin[:, None]
             force = self.contact.data.net_forces_w.norm(dim=-1)
             forces = force[:, self.foot_ids]
@@ -231,6 +243,8 @@ class NavigationEnv:
             won |= win
             done |= win | failed
             self._flush_delayed_scans()
+        if nonfinite:
+            raise FloatingPointError("Invalid simulation state or frozen policy action")
         self.episode_return += reward
         add("episodes", done)
         add("wins", won)
@@ -240,12 +254,16 @@ class NavigationEnv:
         for i, name in enumerate(("rolling", "trot", "bound")):
             add(name + "_selected", (skill == 0) & (mode == i) & self.mode_free)
             add(name + "_ticks", ticks * (skill == 0) * (mode == i))
-        self._scan(self.ids[~done])
-        ids = self.ids[done]
-        if self.config.curriculum:
-            self.level[ids], self.episodes[ids], self.wins[ids] = curriculum(
-                self.level[ids], self.episodes[ids], self.wins[ids], won[ids], self.config.course
-            )
+        if done.any():
+            self._scan(self.ids[~done])
+            ids = self.ids[done]
+            if self.config.curriculum:
+                self.level[ids], self.episodes[ids], self.wins[ids] = curriculum(
+                    self.level[ids], self.episodes[ids], self.wins[ids], won[ids], self.config.course
+                )
+        else:
+            self._scan(self.ids)
+            ids = None
         result = dict(
             done=done,
             won=won,
@@ -262,5 +280,6 @@ class NavigationEnv:
         )
         result["gait_mode"] = torch.where(skill == 0, mode, -1)
         result["gates_passed"] = result["stage"] + won.long()
-        self.reset(ids)
+        if ids is not None:
+            self.reset(ids)
         return reward, result, stats

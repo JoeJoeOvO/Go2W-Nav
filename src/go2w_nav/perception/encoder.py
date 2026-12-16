@@ -58,7 +58,12 @@ class Mid360BevEncoder(nn.Module):
     def forward(self, occ: torch.Tensor) -> torch.Tensor:
         n, c, nz, ny, nx = occ.shape
         if self._coords.shape[-2:] == (ny, nx):
-            bev = occ.float().reshape(n, c * nz, ny, nx)
-            coords = self._coords.expand(n, -1, -1, -1)
+            dtype = (
+                torch.get_autocast_dtype("cuda")
+                if occ.is_cuda and torch.is_autocast_enabled("cuda")
+                else torch.float32
+            )
+            bev = occ.to(dtype=dtype).reshape(n, c * nz, ny, nx)
+            coords = self._coords.to(dtype=dtype).expand(n, -1, -1, -1)
             return self.net(torch.cat((bev, coords), dim=1))
         return self.net(stack_bev_with_coords(occ, include_coords=True))

@@ -165,7 +165,7 @@ class PlannerConfig:
     vision_delay_min_steps: int = -1
     vision_delay_max_steps: int = -1
     scan_delta: bool = True
-    sensor_batch_size: int = 256
+    sensor_batch_size: int = 1024
     reward: Rewards = field(default_factory=Rewards)
 
     geometry: dict = field(default_factory=dict)

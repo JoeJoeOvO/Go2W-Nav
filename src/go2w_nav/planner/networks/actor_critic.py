@@ -32,7 +32,7 @@ class NavigationActorCritic(HybridDistribution, nn.Module):
 
     def encode_occ(self, occ: torch.Tensor) -> torch.Tensor:
         """10 Hz perception encoder: grid -> 128-dim visual embedding."""
-        return self.occ_encoder(occ.float())
+        return self.occ_encoder(occ)
 
     def forward_from_vis(self, vis: torch.Tensor, observation: dict):
         """10 Hz lightweight MLP decision head using cached visual embedding + fresh state/scan_delta."""

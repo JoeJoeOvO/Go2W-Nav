@@ -6,11 +6,116 @@ from go2w_nav.planner.skill_interface.contracts import SKILL_NAMES
 
 from .smdp import option_advantage
 from .storage import ObservationStore
+from .stream import OptionStream, completed_option_advantage
 
 
 class Rollout(ObservationStore):
+    def _accumulate_step_stats(self, action, allowed, result, stats, extra=False):
+        if extra:
+            stats["extra_ticks"] = result["ticks"].sum()
+        free = allowed.sum(-1) > 1
+        stats["free"] = free.sum()
+        for i, name in enumerate(SKILL_NAMES):
+            selected = action["skill"] == i
+            stats[name + "_legal"] = (free & allowed[:, i]).sum()
+            stats[name + "_selected"] = (free & selected).sum()
+            stats[name + "_ticks"] = (selected * result["ticks"]).sum()
+        for key, v in stats.items():
+            self.stats[key] = self.stats.get(key, 0) + v
+
     @torch.no_grad()
-    def collect(self):
+    def _collect_streaming(self, stream):
+        env, args = self.env, self.args
+        h = args.horizon
+        storage = None
+        events = []
+        values = []
+        for t in range(h):
+            obs, pred = self.predict(False, cache_packed=True)
+            allowed = env.skills.allowed()
+            action = self.model.sample(obs, allowed, prediction=pred)
+            if stream is None:
+                stream = OptionStream(obs, self.packed_cache, gamma=args.gamma)
+            if storage is None:
+                storage = stream.allocate(h)
+            values.append(action["value"])
+            stream.begin(obs, self.packed_cache, action, allowed, self.policy_version)
+            reward, result, stats = env.step(action["skill"], action["command"])
+            events.append(result)
+            next_decision = ~env.skills.busy
+            self.size = stream.finish_tick(
+                storage,
+                self.frames,
+                self.size,
+                t,
+                reward,
+                result["done"],
+                next_decision,
+                self.policy_version,
+                h,
+            )
+            self._accumulate_step_stats(action, allowed, result, stats, extra=False)
+        _, last = self.predict(False)
+        done = storage["done"]
+        next_values = torch.stack(values[1:] + [last[-1]]).masked_fill(done, 0.0)
+        valid = storage["valid"]
+        adv, returns = completed_option_advantage(
+            storage["reward"],
+            storage["value"],
+            next_values,
+            done,
+            valid,
+            storage["duration"],
+            storage["policy_age"],
+            args.gamma,
+            args.gae_lambda,
+        )
+        train_keys = (
+            "proprio",
+            "goal",
+            "scan_delta",
+            "occ_id",
+            "allowed",
+            "skill",
+            "raw_command",
+            "command_mask",
+            "log_prob",
+            "value",
+        )
+        data = {k: storage[k][valid] for k in train_keys}
+        data.update(adv=adv[valid], returns=returns[valid], duration=storage["duration"][valid].to(adv.dtype))
+        carried = (storage["policy_age"][valid] > 0).sum()
+        self.stats.update(
+            decisions=valid.sum(),
+            duration_sum=data["duration"].sum(),
+            occ_unique=valid.new_tensor(self.size, dtype=torch.long),
+            carried_options=carried,
+            extra_ticks=valid.new_zeros((), dtype=torch.long),
+        )
+        end, agent = valid.nonzero(as_tuple=True)
+        terminal = done[end, agent]
+        self.transitions = {
+            "terrain": env.config.terrain,
+            "version": self.policy_version,
+            "env": agent,
+            "valid": valid,
+            "start": end - storage["duration"][valid] + 1,
+            "next_index": (end + 1).masked_fill(terminal, -1),
+            "option_reward": storage["reward"][valid],
+            "duration": data["duration"],
+            "terminal": terminal,
+            "bootstrap": next_values[end, agent],
+            "log_prob": data["log_prob"],
+        }
+        for key in ("won", "outside", "pit", "fall", "timeout", "level", "layout"):
+            self.transitions[key] = torch.stack([event[key] for event in events])[end, agent]
+        self.stream = stream
+        return data
+
+    @torch.no_grad()
+    def collect(self, *, stream=None):
+        if self.args.lookahead == 0:
+            return self._collect_streaming(stream)
         env, args = self.env, self.args
         rows = []
         events = []
@@ -37,17 +142,7 @@ class Rollout(ObservationStore):
             rewards.append(reward)
             dones.append(result["done"])
             events.append(result)
-            if t >= args.horizon:
-                stats["extra_ticks"] = result["ticks"].sum()
-            free = allowed.sum(-1) > 1
-            stats["free"] = free.sum()
-            for i, name in enumerate(SKILL_NAMES):
-                selected = action["skill"] == i
-                stats[name + "_legal"] = (free & allowed[:, i]).sum()
-                stats[name + "_selected"] = (free & selected).sum()
-                stats[name + "_ticks"] = (selected * result["ticks"]).sum()
-            for key, v in stats.items():
-                self.stats[key] = self.stats.get(key, 0) + v
+            self._accumulate_step_stats(action, allowed, result, stats, extra=(t >= args.horizon))
         _, last = self.predict(False)
         done = torch.stack(dones)
         next_values = torch.stack(values[1:] + [last[-1]]).masked_fill(done, 0.0)
@@ -94,4 +189,5 @@ class Rollout(ObservationStore):
         for key in ("won", "outside", "pit", "fall", "timeout", "level", "layout"):
             self.transitions[key] = torch.stack([event[key] for event in events])[end, agent]
         self.stats.setdefault("extra_ticks", mask.new_zeros((), dtype=torch.long))
+        self.stream = stream
         return data

@@ -5,9 +5,9 @@ import math
 import torch
 
 from .config import LocalGridSpec, Mid360SensorSpec
-from .geometry import euler_xyz_to_matrix, quat_to_matrix, yaw_rotate
+from .geometry import euler_xyz_to_matrix, quat_to_matrix, yaw_from_quat, yaw_rotate
 from .mid360 import mid360_rays_in_base
-from .occupancy import carve_known_from_rays, points_to_occupied_grid
+from .occupancy import carve_known_from_rays, points_to_occupied_grid, voxelize_world_points_into
 from .randomization import PointCloudDRSpec, noisy_ranges, refresh_extrinsics
 
 
@@ -75,6 +75,12 @@ class SlidingWindowPointCloudGrid:
         self.last_single_valid = None
         self.last_fused_points_local = None
         self.last_fused_valid = None
+        num_rays = int(self._static_dirs_b.shape[0])
+        self._kf_base_idx = (
+            torch.linspace(0, num_rays - 1, points_per_keyframe, device=self.device).long()
+            if num_rays >= points_per_keyframe
+            else None
+        )
 
         self.reset(torch.arange(num_envs, device=self.device))
 
@@ -175,8 +181,15 @@ class SlidingWindowPointCloudGrid:
             global_kf = local_kf if env_ids is None else env_ids[local_kf]
             m = self.points_per_keyframe
             if r >= m:
-                offset = int(torch.randint(0, r, (1,), device=self.device).item()) if self.dr.enabled else 0
-                idx = (torch.linspace(0, r - 1, m, device=self.device).long() + offset) % r
+                base_idx = (
+                    self._kf_base_idx
+                    if self._kf_base_idx is not None and r == self._static_dirs_b.shape[0]
+                    else torch.linspace(0, r - 1, m, device=self.device).long()
+                )
+                if self.dr.enabled:
+                    idx = (base_idx + torch.randint(0, r, (1,), device=self.device)) % r
+                else:
+                    idx = base_idx
                 sub_pts = hits_w[local_kf][:, idx]
                 sub_val = hit_valid[local_kf][:, idx]
             else:
@@ -214,7 +227,6 @@ class SlidingWindowPointCloudGrid:
             self.last_kf_time[global_kf] = sim_t[local_kf]
 
         # 4. Transform current-frame hits + non-expired keyframe points to current yaw-aligned base frame
-        cur_local = yaw_rotate(hits_w - root_pos_w[:, None, :], root_quat_w, inverse=True)
         kf_time_sub = self.kf_time[idx_slice]
         kf_valid_sub = self.kf_valid[idx_slice]
         kf_pts_sub = self.kf_points_w[idx_slice]
@@ -222,20 +234,41 @@ class SlidingWindowPointCloudGrid:
         kf_valid_all = kf_valid_sub & age_ok[:, :, None]
         kf_pts_flat = kf_pts_sub.reshape(n, -1, 3)
         kf_val_flat = kf_valid_all.reshape(n, -1)
-        kf_local = yaw_rotate(kf_pts_flat - root_pos_w[:, None, :], root_quat_w, inverse=True)
 
-        all_local = torch.cat((cur_local, kf_local), dim=1)
-        all_valid = torch.cat((hit_valid, kf_val_flat), dim=1)
-        if store_debug_clouds:
-            self.last_single_points_local = cur_local.detach()
-            self.last_single_valid = hit_valid.detach()
-            self.last_fused_points_local = all_local.detach()
-            self.last_fused_valid = all_valid.detach()
+        yaw = yaw_from_quat(root_quat_w)
+        cos_y = yaw.cos()
+        sin_y = yaw.sin()
 
         # 5. Voxelize occupied_fused + carve known_now from current frame rays
-        occupied_fused = points_to_occupied_grid(all_local, all_valid, self.grid)
-        origin_local = yaw_rotate(origin_w - root_pos_w, root_quat_w, inverse=True)
-        dirs_local = yaw_rotate(dirs_w, root_quat_w, inverse=True)
+        nx, ny, nz = self.grid.shape_xyz
+        occupied_fused = None
+        if not store_debug_clouds and hits_w.is_cuda:
+            occ_flat = torch.zeros(n, nx * ny * nz, dtype=torch.uint8, device=self.device)
+            if voxelize_world_points_into(occ_flat, hits_w, hit_valid, root_pos_w, cos_y, sin_y, self.grid):
+                voxelize_world_points_into(occ_flat, kf_pts_flat, kf_val_flat, root_pos_w, cos_y, sin_y, self.grid)
+                occupied_fused = occ_flat.reshape(n, nz, ny, nx)
+        if occupied_fused is None:
+            cur_local = yaw_rotate(hits_w - root_pos_w[:, None, :], root_quat_w, inverse=True)
+            kf_local = yaw_rotate(kf_pts_flat - root_pos_w[:, None, :], root_quat_w, inverse=True)
+            all_local = torch.cat((cur_local, kf_local), dim=1)
+            all_valid = torch.cat((hit_valid, kf_val_flat), dim=1)
+            if store_debug_clouds:
+                self.last_single_points_local = cur_local.detach()
+                self.last_single_valid = hit_valid.detach()
+                self.last_fused_points_local = all_local.detach()
+                self.last_fused_valid = all_valid.detach()
+            occupied_fused = points_to_occupied_grid(all_local, all_valid, self.grid)
+
+        d_orig = origin_w - root_pos_w
+        origin_local = torch.stack(
+            (cos_y * d_orig[:, 0] + sin_y * d_orig[:, 1], -sin_y * d_orig[:, 0] + cos_y * d_orig[:, 1], d_orig[:, 2]),
+            dim=-1,
+        )
+        c2, s2 = cos_y[:, None], sin_y[:, None]
+        dirs_local = torch.stack(
+            (c2 * dirs_w[..., 0] + s2 * dirs_w[..., 1], -s2 * dirs_w[..., 0] + c2 * dirs_w[..., 1], dirs_w[..., 2]),
+            dim=-1,
+        )
         known_now = carve_known_from_rays(origin_local, dirs_local, dist, self.grid, max_range=self.sensor.max_range)
         known_now = torch.maximum(known_now, occupied_fused)
         return torch.stack((occupied_fused, known_now), dim=1)

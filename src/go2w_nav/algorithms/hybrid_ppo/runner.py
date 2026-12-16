@@ -13,20 +13,30 @@ def train(env, model, args, metadata, saved):
     from ..common.rollout import Rollout
     from .optimizer import update
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    is_cuda = env.ids.is_cuda
+    if is_cuda:
+        torch.backends.cudnn.benchmark = True
+        torch.set_float32_matmul_precision("high")
+        if getattr(args, "compile", False):
+            model.occ_encoder.compile(dynamic=True)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, fused=is_cuda)
     start = ticks = 0
     if saved:
         start, ticks = restore(env, optimizer, args, saved)
+    stream = None
     writer = SummaryWriter(args.output / "tb") if env.config.rank == 0 else None
     try:
         for iteration in range(start + 1, start + 1 + args.iterations):
             begin = time.monotonic()
             rollout = Rollout(env, model, args, iteration - 1)
-            data = rollout.collect()
-            if env.ids.is_cuda:
+            data = rollout.collect(stream=stream)
+            stream = rollout.stream
+            if is_cuda:
                 torch.cuda.synchronize(env.ids.device)
             collected = time.monotonic()
             losses = update(model, rollout.frames, args, data, optimizer)
+            if is_cuda:
+                torch.cuda.synchronize(env.ids.device)
             updated = time.monotonic()
             row = aggregate(rollout.stats, env.level)
             row.update(

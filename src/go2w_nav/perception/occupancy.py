@@ -7,15 +7,12 @@ import torch
 from .config import LocalGridSpec
 
 
-def points_to_occupied_grid(
+def _points_to_occupied_grid_torch(
     points_local: torch.Tensor,
     valid: torch.Tensor | None = None,
     spec: LocalGridSpec = LocalGridSpec(),
 ) -> torch.Tensor:
-    """Voxelize local-frame point cloud (N, P, 3) into uint8 occupancy (N, nz, ny, nx).
-
-    Exact reference implementation matching the planned C++ ROS2 PointCloud2 voxelizer.
-    """
+    """Reference PyTorch voxelizer matching the planned C++ ROS2 PointCloud2 voxelizer."""
     n, num_pts, _ = points_local.shape
     device = points_local.device
     nx, ny, nz = spec.shape_xyz
@@ -33,6 +30,189 @@ def points_to_occupied_grid(
     return occupied.reshape(n, nz, ny, nx)
 
 
+_WARP_VOXEL_KERNELS = None
+_WARP_VOXEL_CHECKED = False
+
+
+def _get_warp_voxel_kernels():
+    global _WARP_VOXEL_KERNELS, _WARP_VOXEL_CHECKED
+    if _WARP_VOXEL_CHECKED:
+        return _WARP_VOXEL_KERNELS
+    _WARP_VOXEL_CHECKED = True
+    try:
+        import warp as wp
+
+        wp.init()
+
+        @wp.kernel
+        def _voxelize_points_kernel(
+            pts: wp.array2d(dtype=wp.vec3f),
+            valid: wp.array2d(dtype=wp.uint8),
+            use_valid: int,
+            occupied: wp.array2d(dtype=wp.uint8),
+            min_x: float,
+            min_y: float,
+            min_z: float,
+            resolution: float,
+            nx: int,
+            ny: int,
+            nz: int,
+        ):
+            env_i, pt_i = wp.tid()
+            if use_valid != 0 and valid[env_i, pt_i] == wp.uint8(0):
+                return
+            p = pts[env_i, pt_i]
+            px = p[0]
+            py = p[1]
+            pz = p[2]
+            if wp.isnan(px) or wp.isnan(py) or wp.isnan(pz) or wp.isinf(px) or wp.isinf(py) or wp.isinf(pz):
+                return
+            ix = int(wp.floor((px - min_x) / resolution))
+            iy = int(wp.floor((py - min_y) / resolution))
+            iz = int(wp.floor((pz - min_z) / resolution))
+            if ix >= 0 and ix < nx and iy >= 0 and iy < ny and iz >= 0 and iz < nz:
+                occupied[env_i, ix + nx * (iy + ny * iz)] = wp.uint8(1)
+
+        @wp.kernel
+        def _voxelize_world_points_kernel(
+            pts_w: wp.array2d(dtype=wp.vec3f),
+            valid: wp.array2d(dtype=wp.uint8),
+            root_pos_w: wp.array(dtype=wp.vec3f),
+            cos_yaw: wp.array(dtype=wp.float32),
+            sin_yaw: wp.array(dtype=wp.float32),
+            occupied: wp.array2d(dtype=wp.uint8),
+            min_x: float,
+            min_y: float,
+            min_z: float,
+            resolution: float,
+            nx: int,
+            ny: int,
+            nz: int,
+        ):
+            env_i, pt_i = wp.tid()
+            if valid[env_i, pt_i] == wp.uint8(0):
+                return
+            p = pts_w[env_i, pt_i]
+            px = p[0]
+            py = p[1]
+            pz = p[2]
+            if wp.isnan(px) or wp.isnan(py) or wp.isnan(pz) or wp.isinf(px) or wp.isinf(py) or wp.isinf(pz):
+                return
+            r = root_pos_w[env_i]
+            dx = px - r[0]
+            dy = py - r[1]
+            dz = pz - r[2]
+            c = cos_yaw[env_i]
+            s = sin_yaw[env_i]
+            lx = c * dx + s * dy
+            ly = -s * dx + c * dy
+            ix = int(wp.floor((lx - min_x) / resolution))
+            iy = int(wp.floor((ly - min_y) / resolution))
+            iz = int(wp.floor((dz - min_z) / resolution))
+            if ix >= 0 and ix < nx and iy >= 0 and iy < ny and iz >= 0 and iz < nz:
+                occupied[env_i, ix + nx * (iy + ny * iz)] = wp.uint8(1)
+
+        _WARP_VOXEL_KERNELS = (wp, _voxelize_points_kernel, _voxelize_world_points_kernel)
+    except Exception:
+        _WARP_VOXEL_KERNELS = None
+    return _WARP_VOXEL_KERNELS
+
+
+def points_to_occupied_grid(
+    points_local: torch.Tensor,
+    valid: torch.Tensor | None = None,
+    spec: LocalGridSpec = LocalGridSpec(),
+) -> torch.Tensor:
+    """Voxelize local-frame point cloud (N, P, 3) into uint8 occupancy (N, nz, ny, nx).
+
+    Exact reference implementation matching the planned C++ ROS2 PointCloud2 voxelizer.
+    """
+    if points_local.is_cuda:
+        bundle = _get_warp_voxel_kernels()
+        if bundle is not None:
+            wp, vox_kernel, _ = bundle
+            n, num_pts, _ = points_local.shape
+            nx, ny, nz = spec.shape_xyz
+            occupied = torch.zeros(n, nx * ny * nz, dtype=torch.uint8, device=points_local.device)
+            if n == 0 or num_pts == 0:
+                return occupied.reshape(n, nz, ny, nx)
+            use_valid = 1 if valid is not None else 0
+            val_u8 = (
+                valid.contiguous().to(torch.uint8)
+                if valid is not None
+                else torch.empty((1, 1), dtype=torch.uint8, device=points_local.device)
+            )
+            stream = wp.stream_from_torch(torch.cuda.current_stream(points_local.device))
+            wp_dev = wp.device_from_torch(points_local.device)
+            wp.launch(
+                vox_kernel,
+                dim=(n, num_pts),
+                inputs=[
+                    wp.from_torch(points_local.contiguous().float(), dtype=wp.vec3f),
+                    wp.from_torch(val_u8, dtype=wp.uint8),
+                    int(use_valid),
+                    wp.from_torch(occupied, dtype=wp.uint8),
+                    float(spec.minimum[0]),
+                    float(spec.minimum[1]),
+                    float(spec.minimum[2]),
+                    float(spec.resolution),
+                    int(nx),
+                    int(ny),
+                    int(nz),
+                ],
+                device=wp_dev,
+                stream=stream,
+            )
+            return occupied.reshape(n, nz, ny, nx)
+    return _points_to_occupied_grid_torch(points_local, valid, spec)
+
+
+def voxelize_world_points_into(
+    occupied_flat: torch.Tensor,
+    points_w: torch.Tensor,
+    valid: torch.Tensor,
+    root_pos_w: torch.Tensor,
+    cos_yaw: torch.Tensor,
+    sin_yaw: torch.Tensor,
+    spec: LocalGridSpec = LocalGridSpec(),
+) -> bool:
+    """Fused world->yaw-local transform and occupancy write into occupied_flat (N, nx*ny*nz) on CUDA."""
+    if not points_w.is_cuda:
+        return False
+    bundle = _get_warp_voxel_kernels()
+    if bundle is None:
+        return False
+    wp, _, world_kernel = bundle
+    n, num_pts, _ = points_w.shape
+    if n == 0 or num_pts == 0:
+        return True
+    nx, ny, nz = spec.shape_xyz
+    stream = wp.stream_from_torch(torch.cuda.current_stream(points_w.device))
+    wp_dev = wp.device_from_torch(points_w.device)
+    wp.launch(
+        world_kernel,
+        dim=(n, num_pts),
+        inputs=[
+            wp.from_torch(points_w.contiguous().float(), dtype=wp.vec3f),
+            wp.from_torch(valid.contiguous().to(torch.uint8), dtype=wp.uint8),
+            wp.from_torch(root_pos_w.contiguous().float(), dtype=wp.vec3f),
+            wp.from_torch(cos_yaw.contiguous().float(), dtype=wp.float32),
+            wp.from_torch(sin_yaw.contiguous().float(), dtype=wp.float32),
+            wp.from_torch(occupied_flat, dtype=wp.uint8),
+            float(spec.minimum[0]),
+            float(spec.minimum[1]),
+            float(spec.minimum[2]),
+            float(spec.resolution),
+            int(nx),
+            int(ny),
+            int(nz),
+        ],
+        device=wp_dev,
+        stream=stream,
+    )
+    return True
+
+
 _WARP_CARVE_KERNEL = None
 _WARP_CARVE_CHECKED = False
 
@@ -44,6 +224,8 @@ def _get_warp_carve_kernel():
     _WARP_CARVE_CHECKED = True
     try:
         import warp as wp
+
+        wp.init()
 
         @wp.kernel
         def _carve_known_kernel(

@@ -112,9 +112,11 @@ class HybridDistribution:
         *,
         return_entropy_components=False,
         command_mask=None,
+        validate=True,
     ):
         logits, means, value = self(observation)
-        self._validate_prediction((logits, means, value))
+        if validate:
+            self._validate_prediction((logits, means, value))
         if allowed is not None:
             logits = logits.masked_fill(~allowed, -torch.inf)
         active = observation["proprio"][:, -1] < 0.5

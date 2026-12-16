@@ -32,6 +32,18 @@ def main(play=False):
     p.add_argument("--save-interval", type=int, default=100)
     p.add_argument("--distributed", action="store_true")
     p.add_argument("--cpu-occ", action="store_true")
+    p.add_argument(
+        "--amp-bf16",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use CUDA bfloat16 autocast for BEV encoding and PPO updates (FP32 loss)",
+    )
+    p.add_argument(
+        "--compile",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Compile Mid360BevEncoder in-place on CUDA for faster training",
+    )
     p.add_argument("--pointcloud-dr", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--vision-delay", nargs=2, type=int, metavar=("MIN", "MAX"))
     p.add_argument("--categorical-gait", action="store_true")

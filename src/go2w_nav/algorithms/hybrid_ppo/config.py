@@ -4,7 +4,7 @@ import math
 
 DEFAULTS = {
     "horizon": 24,
-    "lookahead": 32,
+    "lookahead": 0,
     "epochs": 4,
     "batch_size": 1024,
     "lr": 3.0e-4,

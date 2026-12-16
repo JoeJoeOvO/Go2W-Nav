@@ -249,7 +249,7 @@ class FrozenSkills:
         )
 
     @torch.no_grad()
-    def act(self):
+    def act(self, *, check_finite: bool = True):
         action = torch.empty_like(self.previous)
         data = self.robot.data
         common = common_actor_observation(
@@ -268,7 +268,7 @@ class FrozenSkills:
             if len(ids):
                 assert obs.shape[-1] == (66, 53, 57)[index]
                 action[ids] = model(obs)
-        if not action.isfinite().all():
+        if check_finite and not action.isfinite().all():
             raise FloatingPointError("Nonfinite frozen policy action")
         self.previous.copy_(action)
         return action

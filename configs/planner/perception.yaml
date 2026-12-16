@@ -2,4 +2,4 @@ pointcloud_dr: false
 vision_delay_min_steps: -1
 vision_delay_max_steps: -1
 scan_delta: true
-sensor_batch_size: 256
+sensor_batch_size: 1024
