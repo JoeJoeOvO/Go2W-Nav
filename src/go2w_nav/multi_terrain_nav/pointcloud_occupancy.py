@@ -66,17 +66,165 @@ class LocalGridSpec:
 
 @dataclass(frozen=True)
 class PointCloudDRSpec:
-    """Domain randomization mimicking Livox Mid-360 + FAST-LIO2 noise, dropout, and drift."""
+    """Calibrated domain randomization mimicking real Livox Mid-360 + FAST-LIO2 + TRT pipeline.
+
+    Defaults are calibrated to 2026-12-14 Jetson Orin NX + Mid-360 measurements:
+    - Range robust sigma: 4.9-9.7 mm across ceiling/wall/floor (randomized per env in 5-15 mm)
+    - Non-repetitive petal scan phase jitter + 5-20% ray dropout (marked NaN, never carved as free)
+    - Temporally correlated AR(1) odometry drift (10 mm / 1.8 deg stationary std, rho=0.7)
+    - Post-scan vision latency: 1-2 x 20 ms ticks (20-40 ms, optimized 20 Hz TRT deployment tier)
+    """
 
     enabled: bool = False
     extrinsic_pos_std_m: float = 0.015
-    extrinsic_rot_std_rad: float = math.radians(1.5)
-    range_noise_std_m: float = 0.02
+    extrinsic_rot_std_rad: float = math.radians(2.0)
+    range_noise_std_m: float = 0.010
+    range_noise_std_range: tuple[float, float] | None = (0.005, 0.015)
     dropout_prob_range: tuple[float, float] = (0.05, 0.20)
-    outlier_prob: float = 0.002
-    outlier_range: tuple[float, float] = (0.3, 4.0)
-    odom_pos_drift_std_m: float = 0.015
-    odom_yaw_drift_std_rad: float = math.radians(1.0)
+    scan_jitter_rad: float = math.radians(0.8)
+    outlier_prob: float = 0.003
+    outlier_range: tuple[float, float] = (0.20, 3.0)
+    odom_pos_drift_std_m: float = 0.010
+    odom_yaw_drift_std_rad: float = math.radians(1.8)
+    odom_drift_corr: float = 0.7
+    vision_delay_steps: tuple[int, int] = (1, 2)
+
+
+def resolve_vision_delay_steps(
+    dr: PointCloudDRSpec,
+    min_delay_steps: int | None = None,
+    max_delay_steps: int | None = None,
+    max_allowed: int = 5,
+) -> tuple[int, int]:
+    """Resolve effective 50 Hz vision latency step range (min, max)."""
+    if min_delay_steps is None and max_delay_steps is None:
+        lo, hi = dr.vision_delay_steps if dr.enabled else (0, 0)
+    else:
+        lo = 0 if min_delay_steps is None else int(min_delay_steps)
+        hi = lo if max_delay_steps is None else int(max_delay_steps)
+    if lo < 0 or hi < lo or hi > max_allowed:
+        raise ValueError(f"Vision delay steps ({lo}, {hi}) must satisfy 0 <= min <= max <= {max_allowed}")
+    return lo, hi
+
+
+class VisionLatencyQueue:
+    """Per-environment 1-slot delayed OCC/pose delivery queue (50 Hz physics-step ticks).
+
+    When max_delay_steps == 0, every scan is published immediately with zero extra allocation.
+    The first scan after any environment reset is always published immediately so the robot
+    is never blind on frame 0.
+    """
+
+    def __init__(
+        self,
+        num_envs: int,
+        occ_shape: tuple[int, ...],
+        device: str | torch.device,
+        min_delay_steps: int = 0,
+        max_delay_steps: int = 0,
+        *,
+        track_pose: bool = False,
+    ):
+        if min_delay_steps < 0 or max_delay_steps < min_delay_steps:
+            raise ValueError(f"Invalid vision delay range: ({min_delay_steps}, {max_delay_steps})")
+        self.num_envs = int(num_envs)
+        self.device = torch.device(device)
+        self.min_delay = int(min_delay_steps)
+        self.max_delay = int(max_delay_steps)
+        self.track_pose = bool(track_pose)
+
+        self.occ = torch.zeros((self.num_envs, *occ_shape), dtype=torch.uint8, device=self.device)
+        self.initialized = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.pending_valid = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.pending_ready_tick = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self.pending_occ = (
+            torch.zeros((self.num_envs, *occ_shape), dtype=torch.uint8, device=self.device)
+            if self.max_delay > 0
+            else None
+        )
+        if self.track_pose:
+            self.scan_pos_w = torch.zeros(self.num_envs, 3, device=self.device)
+            self.scan_quat_w = torch.zeros(self.num_envs, 4, device=self.device)
+            self.scan_quat_w[:, 0] = 1.0
+            if self.max_delay > 0:
+                self.pending_pos_w = torch.zeros(self.num_envs, 3, device=self.device)
+                self.pending_quat_w = torch.zeros(self.num_envs, 4, device=self.device)
+                self.pending_quat_w[:, 0] = 1.0
+            else:
+                self.pending_pos_w = None
+                self.pending_quat_w = None
+
+    def reset(self, env_ids: torch.Tensor | None = None) -> None:
+        if env_ids is None:
+            self.initialized.fill_(False)
+            self.pending_valid.fill_(False)
+            self.pending_ready_tick.zero_()
+            return
+        if len(env_ids) == 0:
+            return
+        self.initialized[env_ids] = False
+        self.pending_valid[env_ids] = False
+        self.pending_ready_tick[env_ids] = 0
+
+    def flush(self, current_tick: torch.Tensor) -> torch.Tensor:
+        """Publish any pending scans whose ready tick has arrived; return bool mask [num_envs]."""
+        if self.max_delay == 0 or not self.pending_valid.any():
+            return torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        arrived = self.pending_valid & (current_tick >= self.pending_ready_tick)
+        if arrived.any():
+            ids = arrived.nonzero(as_tuple=False).flatten()
+            self.occ[ids] = self.pending_occ[ids]
+            if self.track_pose:
+                self.scan_pos_w[ids] = self.pending_pos_w[ids]
+                self.scan_quat_w[ids] = self.pending_quat_w[ids]
+            self.pending_valid[ids] = False
+        return arrived
+
+    def push(
+        self,
+        env_ids: torch.Tensor,
+        occ: torch.Tensor,
+        current_tick: torch.Tensor,
+        *,
+        pos_w: torch.Tensor | None = None,
+        quat_w: torch.Tensor | None = None,
+        immediate: bool = False,
+    ) -> torch.Tensor:
+        """Enqueue or immediately publish scans for env_ids; return bool mask [len(env_ids)] published now."""
+        m = len(env_ids)
+        if m == 0:
+            return torch.zeros(0, dtype=torch.bool, device=self.device)
+        if immediate or self.max_delay == 0:
+            self.occ[env_ids] = occ
+            if self.track_pose and pos_w is not None and quat_w is not None:
+                self.scan_pos_w[env_ids] = pos_w
+                self.scan_quat_w[env_ids] = quat_w
+            self.pending_valid[env_ids] = False
+            self.initialized[env_ids] = True
+            return torch.ones(m, dtype=torch.bool, device=self.device)
+
+        delays = torch.randint(self.min_delay, self.max_delay + 1, (m,), device=self.device)
+        imm_mask = (~self.initialized[env_ids]) | (delays == 0)
+        if imm_mask.any():
+            imm_local = imm_mask.nonzero(as_tuple=False).flatten()
+            imm_ids = env_ids[imm_local]
+            self.occ[imm_ids] = occ[imm_local]
+            if self.track_pose and pos_w is not None and quat_w is not None:
+                self.scan_pos_w[imm_ids] = pos_w[imm_local]
+                self.scan_quat_w[imm_ids] = quat_w[imm_local]
+            self.pending_valid[imm_ids] = False
+        del_mask = ~imm_mask
+        if del_mask.any():
+            del_local = del_mask.nonzero(as_tuple=False).flatten()
+            del_ids = env_ids[del_local]
+            self.pending_occ[del_ids] = occ[del_local]
+            if self.track_pose and pos_w is not None and quat_w is not None:
+                self.pending_pos_w[del_ids] = pos_w[del_local]
+                self.pending_quat_w[del_ids] = quat_w[del_local]
+            self.pending_ready_tick[del_ids] = current_tick[del_ids] + delays[del_local]
+            self.pending_valid[del_ids] = True
+        self.initialized[env_ids] = True
+        return imm_mask
 
 
 def euler_xyz_to_matrix(rpy: torch.Tensor) -> torch.Tensor:
@@ -403,8 +551,12 @@ class SlidingWindowPointCloudGrid:
         self.pos_b = self._base_pos_b.expand(num_envs, 3).clone()
         self.rpy_b = self._base_rpy_b.expand(num_envs, 3).clone()
         self.dirs_b = self._static_dirs_b.expand(num_envs, -1, -1).clone()
+        self._active_dirs_b = self.dirs_b.clone()
         self.self_occluded = self._static_self_occluded.expand(num_envs, -1).clone()
         self.dropout_prob = torch.zeros(num_envs, device=self.device)
+        self.range_noise_std = torch.zeros(num_envs, device=self.device)
+        self.odom_pos_drift = torch.zeros(num_envs, 3, device=self.device)
+        self.odom_yaw_drift = torch.zeros(num_envs, 1, device=self.device)
 
         # Ring buffer of world-frame (or noisy-odom-frame) keyframe hit points
         self.kf_points_w = torch.zeros(num_envs, num_keyframes, points_per_keyframe, 3, device=self.device)
@@ -433,16 +585,24 @@ class SlidingWindowPointCloudGrid:
             )
             lo, hi = self.dr.dropout_prob_range
             self.dropout_prob[env_ids] = torch.empty(len(env_ids), device=self.device).uniform_(lo, hi)
+            if self.dr.range_noise_std_range is not None:
+                rlo, rhi = self.dr.range_noise_std_range
+                self.range_noise_std[env_ids] = torch.empty(len(env_ids), device=self.device).uniform_(rlo, rhi)
+            else:
+                self.range_noise_std[env_ids] = self.dr.range_noise_std_m
             _, dirs_b, occ = mid360_rays_in_base(
                 self.sensor, pos_b=self.pos_b[env_ids], rpy_b=self.rpy_b[env_ids], device=self.device
             )
             self.dirs_b[env_ids] = dirs_b
+            self._active_dirs_b[env_ids] = dirs_b
             self.self_occluded[env_ids] = occ
         else:
             self.pos_b[env_ids] = self._base_pos_b
             self.rpy_b[env_ids] = self._base_rpy_b
             self.dropout_prob[env_ids] = 0.0
+            self.range_noise_std[env_ids] = 0.0
             self.dirs_b[env_ids] = self._static_dirs_b
+            self._active_dirs_b[env_ids] = self._static_dirs_b
             self.self_occluded[env_ids] = self._static_self_occluded
 
     def reset(self, env_ids: torch.Tensor | None = None):
@@ -457,14 +617,24 @@ class SlidingWindowPointCloudGrid:
         self.last_kf_pos_w[env_ids] = 0.0
         self.last_kf_time[env_ids] = -1e9
         self.sim_time[env_ids] = 0.0
+        self.odom_pos_drift[env_ids] = 0.0
+        self.odom_yaw_drift[env_ids] = 0.0
         self._refresh_extrinsics(env_ids)
 
     def world_rays(
         self, root_pos_w: torch.Tensor, root_quat_w: torch.Tensor, env_ids: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute raycast starts (M, R, 3) and unit directions (M, R, 3) in world frame."""
-        pos_b = self.pos_b if env_ids is None else self.pos_b[env_ids]
-        dirs_b = self.dirs_b if env_ids is None else self.dirs_b[env_ids]
+        idx_slice = slice(None) if env_ids is None else env_ids
+        pos_b = self.pos_b[idx_slice]
+        base_dirs = self.dirs_b[idx_slice]
+        if self.dr.enabled and self.dr.scan_jitter_rad > 0.0:
+            jitter_rpy = torch.randn(len(pos_b), 3, device=self.device) * self.dr.scan_jitter_rad
+            jitter_rpy[:, 0] *= 0.25
+            dirs_b = torch.einsum("nij,nrj->nri", euler_xyz_to_matrix(jitter_rpy), base_dirs)
+        else:
+            dirs_b = base_dirs
+        self._active_dirs_b[idx_slice] = dirs_b
         rot_wb = quat_to_matrix(root_quat_w)  # (M, 3, 3)
         origin_w = root_pos_w + torch.einsum("nij,nj->ni", rot_wb, pos_b)
         dirs_w = torch.einsum("nij,nrj->nri", rot_wb, dirs_b)
@@ -490,9 +660,10 @@ class SlidingWindowPointCloudGrid:
             self.sim_time += dt
             sim_t = self.sim_time
             pos_b = self.pos_b
-            dirs_b = self.dirs_b
+            dirs_b = self._active_dirs_b
             self_occ = self.self_occluded
             drop_p = self.dropout_prob
+            range_std = self.range_noise_std
             last_kf_pos = self.last_kf_pos_w
             last_kf_t = self.last_kf_time
         else:
@@ -500,9 +671,10 @@ class SlidingWindowPointCloudGrid:
             self.sim_time[env_ids] += dt
             sim_t = self.sim_time[env_ids]
             pos_b = self.pos_b[env_ids]
-            dirs_b = self.dirs_b[env_ids]
+            dirs_b = self._active_dirs_b[env_ids]
             self_occ = self.self_occluded[env_ids]
             drop_p = self.dropout_prob[env_ids]
+            range_std = self.range_noise_std[env_ids]
             last_kf_pos = self.last_kf_pos_w[env_ids]
             last_kf_t = self.last_kf_time[env_ids]
 
@@ -513,7 +685,7 @@ class SlidingWindowPointCloudGrid:
 
         if self.dr.enabled:
             finite = torch.isfinite(dist) & (dist < self.sensor.max_range)
-            noise = torch.randn_like(dist) * self.dr.range_noise_std_m
+            noise = torch.randn_like(dist) * range_std[:, None]
             dist = torch.where(finite, (dist + noise).clamp_min(self.sensor.min_range), dist)
             drop = torch.rand_like(dist) < drop_p[:, None]
             dist = torch.where(finite & drop, torch.full_like(dist, float("nan")), dist)
@@ -551,8 +723,22 @@ class SlidingWindowPointCloudGrid:
                 sub_val[:, :r] = hit_valid[local_kf]
 
             if self.dr.enabled:
-                pos_drift = torch.randn(len(local_kf), 1, 3, device=self.device) * self.dr.odom_pos_drift_std_m
-                yaw_drift = torch.randn(len(local_kf), 1, device=self.device) * self.dr.odom_yaw_drift_std_rad
+                rho = max(0.0, min(0.99, float(self.dr.odom_drift_corr)))
+                step_scale = math.sqrt(max(0.0, 1.0 - rho * rho))
+                self.odom_pos_drift[global_kf] = (
+                    rho * self.odom_pos_drift[global_kf]
+                    + step_scale
+                    * torch.randn(len(local_kf), 3, device=self.device)
+                    * self.dr.odom_pos_drift_std_m
+                )
+                self.odom_yaw_drift[global_kf] = (
+                    rho * self.odom_yaw_drift[global_kf]
+                    + step_scale
+                    * torch.randn(len(local_kf), 1, device=self.device)
+                    * self.dr.odom_yaw_drift_std_rad
+                )
+                pos_drift = self.odom_pos_drift[global_kf][:, None, :]
+                yaw_drift = self.odom_yaw_drift[global_kf]
                 rel = sub_pts - root_pos_w[local_kf, None, :]
                 c, s = yaw_drift.cos(), yaw_drift.sin()
                 rel_rot = torch.stack(

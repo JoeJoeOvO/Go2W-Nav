@@ -10,7 +10,12 @@ from go2w_nav.common.skill_components.envs.base_velocity import LocomotionEventC
 from go2w_nav.common.skill_components.unitree_actuators import UnitreeActuatorCfg
 from go2w_nav.terrain_free_loco.skills.gait.envs.flat_env_cfg import Go2WSceneCfg, Go2WActionsCfg
 from .terrains.nine_terrain import nine_terrain_cfg, NINE_FAMILIES
-from .pointcloud_occupancy import SlidingWindowPointCloudGrid
+from .pointcloud_occupancy import (
+    PointCloudDRSpec,
+    SlidingWindowPointCloudGrid,
+    VisionLatencyQueue,
+    resolve_vision_delay_steps,
+)
 from .course import ObstacleCourse, assign_families
 from .geometry import yaw_from_quat, yaw_rotate
 from .goals import SurfaceGoalSampler, GOAL_TYPES, navigation_distance
@@ -77,8 +82,22 @@ class NavigationEnv:
         self.center = torch.zeros(n, 3, device=self.device)
         self.episode_return = torch.zeros(n, device=self.device)
         self.episode_energy = torch.zeros_like(self.episode_return)
-        self.grid = SlidingWindowPointCloudGrid(n, self.device)
-        self.occ = torch.zeros(n, 2, 18, 32, 48, dtype=torch.uint8, device=self.device)
+        dr_spec = PointCloudDRSpec(enabled=bool(config.pointcloud_dr))
+        self.vision_delay_steps = resolve_vision_delay_steps(
+            dr_spec,
+            min_delay_steps=None if config.vision_delay_min_steps < 0 else config.vision_delay_min_steps,
+            max_delay_steps=None if config.vision_delay_max_steps < 0 else config.vision_delay_max_steps,
+            max_allowed=5,
+        )
+        self.grid = SlidingWindowPointCloudGrid(n, self.device, dr=dr_spec)
+        self.vision_queue = VisionLatencyQueue(
+            n,
+            self.grid.grid.tensor_shape,
+            self.device,
+            min_delay_steps=self.vision_delay_steps[0],
+            max_delay_steps=self.vision_delay_steps[1],
+        )
+        self.occ = self.vision_queue.occ
         self.interface = self._validate_interface(ae_metadata['config']['action_interface'])
         self.leg_ids = self.env.action_manager.get_term('joint_pos')._joint_ids
         # Matches skill SceneEntityCfg's asset-order joint velocity selection.
@@ -174,21 +193,28 @@ class NavigationEnv:
         if len(remaining):
             raise RuntimeError(f'No supported goal region for envs {remaining.tolist()}')
 
-    def _scan(self, ids, elapsed=.1):
+    def _flush_delayed_scans(self):
+        arrived = self.vision_queue.flush(self.steps)
+        if arrived.any():
+            self.scan_version[arrived] += 1
+
+    def _scan(self, ids, elapsed=.1, *, immediate=False):
         if not len(ids):
             return
         if len(ids) > self.config.sensor_batch_size:
             for chunk in ids.split(self.config.sensor_batch_size):
-                self._scan(chunk, elapsed)
+                self._scan(chunk, elapsed, immediate=immediate)
             return
         data = self.robot.data
         pos, quat = data.root_pos_w[ids], data.root_quat_w[ids]
         starts, dirs = self.grid.world_rays(pos, quat, ids)
         dist = raycast_mesh(starts, dirs, self.mesh, max_dist=8., return_distance=True)[1]
-        self.occ[ids] = self.grid.update(
+        occ_new = self.grid.update(
             pos, quat, dist, dt=elapsed, env_ids=ids, origin_w=starts[:, 0, :], dirs_w=dirs
         )
-        self.scan_version[ids] += 1
+        published = self.vision_queue.push(ids, occ_new, self.steps, immediate=immediate)
+        if published.any():
+            self.scan_version[ids[published]] += 1
 
     def reset(self, ids):
         if not len(ids):
@@ -226,7 +252,8 @@ class NavigationEnv:
         self.episode_return[ids] = 0
         self.episode_energy[ids] = 0
         self.grid.reset(ids)
-        self._scan(ids, elapsed=0.)
+        self.vision_queue.reset(ids)
+        self._scan(ids, elapsed=0., immediate=True)
 
     def observe(self):
         d = self.robot.data
@@ -261,6 +288,7 @@ class NavigationEnv:
         self.steps += 1
         self.segment_steps += 1
         self.global_step += 1
+        self._flush_delayed_scans()
         if self.global_step % 5 == 0:
             self._scan(self.ids)
         d = self.robot.data

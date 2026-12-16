@@ -78,6 +78,9 @@ class PlannerConfig:
     minibatches: int = 32
     target_kl: float = 0.03
     sensor_batch_size: int = 512
+    pointcloud_dr: bool = False
+    vision_delay_min_steps: int = -1  # -1: auto (1..2 when pointcloud_dr=True, else 0..0)
+    vision_delay_max_steps: int = -1
     initial_level: int = 0
     initial_course: int = 0
     distance_curriculum: bool = True
@@ -184,3 +187,11 @@ class PlannerConfig:
             raise ValueError('initial_course must be 0..4')
         if min(self.horizon, self.epochs, self.batch_size, self.episode_seconds, self.minibatches, self.sensor_batch_size) <= 0:
             raise ValueError('Training sizes and episode duration must be positive')
+        if not isinstance(self.pointcloud_dr, bool):
+            raise ValueError('pointcloud_dr must be a boolean')
+        if self.vision_delay_min_steps < -1 or self.vision_delay_max_steps < -1:
+            raise ValueError('vision_delay steps must be -1 (auto) or nonnegative')
+        if self.vision_delay_min_steps >= 0 and self.vision_delay_max_steps >= 0 and self.vision_delay_min_steps > self.vision_delay_max_steps:
+            raise ValueError('vision_delay_min_steps must not exceed vision_delay_max_steps')
+        if max(self.vision_delay_min_steps, self.vision_delay_max_steps) > 5:
+            raise ValueError('vision_delay steps cannot exceed one 10 Hz scan period (5 steps)')
