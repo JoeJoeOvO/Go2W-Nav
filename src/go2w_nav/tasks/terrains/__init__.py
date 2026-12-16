@@ -1,5 +1,5 @@
 """One source of truth for mesh generation, spawn and ordered wheel-support regions.
-High platform and gap follow OmniBot 3d878f3 fixed courses (metres).
+High platform and gap use the route structure of OmniBot 3d878f3 with configurable dimensions.
 """
 
 import numpy as np

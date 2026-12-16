@@ -16,7 +16,7 @@ from go2w_nav.tasks.terrains import generate
 
 
 @pytest.mark.parametrize("terrain", TERRAINS)
-def test_profiles_match_original_checkpoint(terrain):
+def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     cfg = asdict(PlannerConfig(terrain=terrain))
     del cfg["geometry"], cfg["course"]
     original = {"config": cfg, "ppo": DEFAULTS}
@@ -24,9 +24,24 @@ def test_profiles_match_original_checkpoint(terrain):
     frozen, old_ppo = resolve_run(None, None, original)
     current = PlannerConfig.from_mapping(settings)
     current.validate()
-    assert current == PlannerConfig.from_mapping(frozen)
+    legacy = PlannerConfig.from_mapping(frozen)
+    legacy.validate()
+    if terrain in ("hf_pyramid_slope", "hf_pyramid_slope_inv", "gap", "low_pass"):
+        assert legacy.geometry == {
+            "gap": {"widths": [0.4, 0.4, 0.45, 0.5, 0.55, 0.6], "depth": 1.0},
+            "low_pass": {"clearance": 0.65, "decrement": 0.05},
+        }.get(terrain, {"rise": 0.12, "increment": 0.056})
+        assert current.geometry != legacy.geometry
+        current.geometry = legacy.geometry
+    assert current == legacy
     assert ppo == old_ppo == DEFAULTS
     assert "geometry" not in original["config"]
+
+
+@pytest.mark.parametrize("angles", [[5] * 5, [90] * 6, [-5] * 6, [float("nan")] * 6])
+def test_invalid_slope_angles(angles):
+    with pytest.raises(ValueError, match="angles_deg"):
+        PlannerConfig(terrain="hf_pyramid_slope", geometry={"angles_deg": angles}).validate()
 
 
 def test_rough_speed_control_only_changes_reward_mode_and_survives_resume():

@@ -211,11 +211,15 @@ class PlannerConfig:
             "random_rough": {"amplitude", "increment"},
             "flat": set(),
         }
-        expected = shapes.get(self.terrain, {"rise" if "slope" in self.terrain else "height", "increment"})
+        if "slope" in self.terrain:
+            # Checkpoints saved before the angle curriculum specify vertical rise in metres.
+            expected = {"rise", "increment"} if "rise" in self.geometry else {"angles_deg"}
+        else:
+            expected = shapes.get(self.terrain, {"height", "increment"})
         if set(self.geometry) != expected:
             raise ValueError(f"Expected {expected} for {self.terrain}")
         for key, val in self.geometry.items():
-            vector = key in ("widths", "heights")
+            vector = key in ("widths", "heights", "angles_deg")
             vals = val if vector else [val]
             if (
                 not isinstance(vals, (list, tuple))
@@ -224,6 +228,7 @@ class PlannerConfig:
                     type(x) not in (float, int)
                     or not math.isfinite(x)
                     or x < 0
+                    or (key == "angles_deg" and x >= 90)
                     or (x == 0 and key not in {"increment", "decrement"})
                     for x in vals
                 )

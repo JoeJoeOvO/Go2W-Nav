@@ -21,6 +21,27 @@ def test_six_levels_ordered_gates_distinct_layouts(name):
         assert a.gates == make_lane(name, level, 0, 123, "train").gates
 
 
+@pytest.mark.parametrize("level", range(6))
+def test_curriculum_dimensions_and_goals(level):
+    gap = make_lane("gap", level, 0, 123, "train")
+    near, far = gap.pit
+    assert far - near == pytest.approx(0.05 * (level + 1))
+    assert gap.meshes[2].bounds[0, 0] == pytest.approx(far)
+    assert gap.gates[0][0] == pytest.approx(far + 1)
+    tunnel = make_lane("low_pass", level, 0, 123, "train")
+    clearance = 0.60 - level * 0.05
+    assert tunnel.meshes[1].bounds[0, 2] == pytest.approx(clearance)
+    assert tunnel.gates[0][-1] == pytest.approx(clearance)
+    for name, sign in (("hf_pyramid_slope", -1), ("hf_pyramid_slope_inv", 1)):
+        lane = make_lane(name, level, 0, 123, "train")
+        _, ramp, landing = lane.meshes
+        z = landing.bounds[1, 2]
+        assert ramp.extents[0] == pytest.approx(2.0)
+        assert np.degrees(np.arctan2(z, ramp.extents[0])) == pytest.approx(sign * 5 * (level + 1))
+        assert lane.gates[0][1] == pytest.approx(z)
+        assert np.allclose(ramp.vertices[ramp.vertices[:, 0] == landing.bounds[0, 0], 2], z)
+
+
 def episode(name):
     ids = torch.zeros(1, dtype=torch.long)
     c = Course(PlannerConfig(terrain=name, num_envs=1, variants=1), ids)
@@ -62,7 +83,7 @@ def test_strict_platform_two_gates_once_no_skipping():
 def test_gap_requires_all_wheels_and_contact_but_no_airborne_event():
     c = episode("gap")
     for _ in range(20):
-        assert not advance(c, 7.0, 0.0, back=6.45)[0]
+        assert not advance(c, 7.0, 0.0, back=c.gate[0, 2].item() - 0.05)[0]
     for _ in range(20):
         assert not advance(c, 7.0, 0.0, contacts=3)[0]
     for _ in range(15):
@@ -126,7 +147,7 @@ def test_legacy_speed_terms_restore_only_cap_and_horizontal_speed_cost():
 
 def test_timeout_cost_once_and_gate_replaces_target_without_bonus():
     c = episode("gap")
-    gate, win, failed, flags = advance(c, 6.2, -0.6, steps=1500)
+    gate, win, failed, flags = advance(c, 6.025, -0.4, steps=1500)
     assert flags["timeout"] and flags["pit"]
     costs = reward_terms(
         Rewards(),

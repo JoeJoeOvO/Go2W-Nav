@@ -1,7 +1,6 @@
 terrain: hf_pyramid_slope
 geometry:
-  rise: 0.12
-  increment: 0.056
+  angles_deg: [5, 10, 15, 20, 25, 30]
 course:
   window_size: 8
   promote_wins: 6
