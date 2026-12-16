@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "go2w-nav"
 version = "0.1.0"
-description = "Independent Go2W gait, climb and jump skill training"
+description = "Go2W locomotion skills and single-terrain Skill Planner training"
 requires-python = ">=3.10"
-dependencies = ["torch", "gymnasium", "tensordict", "tensorboard", "numpy", "trimesh"]
+dependencies = ["torch", "gymnasium", "tensordict", "tensorboard", "numpy", "trimesh", "PyYAML>=6"]
 
 [project.optional-dependencies]
-analysis = ["matplotlib", "scikit-learn", "scipy", "numba", "triton; platform_system == 'Linux' and platform_machine == 'x86_64'"]
+video = ["imageio", "imageio-ffmpeg", "pillow"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

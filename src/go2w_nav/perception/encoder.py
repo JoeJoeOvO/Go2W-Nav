@@ -1,0 +1,64 @@
+"""Mid-360 2D BEV encoder with positional channels."""
+
+import torch
+from torch import nn
+
+from .occupancy import stack_bev_with_coords
+
+
+class _ResBlock2d(nn.Module):
+    def __init__(self, channels: int, groups: int = 8):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv2d(channels, channels, 3, padding=1, bias=False),
+            nn.GroupNorm(groups, channels),
+            nn.ELU(inplace=True),
+            nn.Conv2d(channels, channels, 3, padding=1, bias=False),
+            nn.GroupNorm(groups, channels),
+        )
+        self.act = nn.ELU(inplace=True)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.act(x + self.net(x))
+
+
+class Mid360BevEncoder(nn.Module):
+    """Z-stacked 10 cm local grid + CoordConv [38, 32, 48] -> lightweight 2D ResNet (128-dim)."""
+
+    def __init__(self, in_channels: int = 38, out_dim: int = 128, grid_hw: tuple[int, int] = (32, 48)):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv2d(in_channels, 48, 3, stride=1, padding=1, bias=False),
+            nn.GroupNorm(8, 48),
+            nn.ELU(inplace=True),
+            nn.Conv2d(48, 64, 3, stride=2, padding=1, bias=False),
+            nn.GroupNorm(8, 64),
+            nn.ELU(inplace=True),
+            _ResBlock2d(64),
+            nn.Conv2d(64, 96, 3, stride=2, padding=1, bias=False),
+            nn.GroupNorm(8, 96),
+            nn.ELU(inplace=True),
+            _ResBlock2d(96),
+            nn.Conv2d(96, 128, 3, stride=2, padding=1, bias=False),
+            nn.GroupNorm(8, 128),
+            nn.ELU(inplace=True),
+            _ResBlock2d(128),
+            nn.AdaptiveAvgPool2d((2, 3)),
+            nn.Flatten(),
+            nn.Linear(128 * 2 * 3, out_dim),
+            nn.LayerNorm(out_dim),
+            nn.ELU(inplace=True),
+        )
+        ny, nx = grid_hw
+        xs = torch.linspace(-1.0, 1.0, nx, dtype=torch.float32)
+        ys = torch.linspace(-1.0, 1.0, ny, dtype=torch.float32)
+        yy, xx = torch.meshgrid(ys, xs, indexing="ij")
+        self.register_buffer("_coords", torch.stack((xx, yy), dim=0).unsqueeze(0), persistent=False)
+
+    def forward(self, occ: torch.Tensor) -> torch.Tensor:
+        n, c, nz, ny, nx = occ.shape
+        if self._coords.shape[-2:] == (ny, nx):
+            bev = occ.float().reshape(n, c * nz, ny, nx)
+            coords = self._coords.expand(n, -1, -1, -1)
+            return self.net(torch.cat((bev, coords), dim=1))
+        return self.net(stack_bev_with_coords(occ, include_coords=True))

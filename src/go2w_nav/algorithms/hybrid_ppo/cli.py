@@ -1,0 +1,169 @@
+"""Train or evaluate one Go2W terrain with the same 10 Hz skill controller."""
+
+import argparse
+import json
+import os
+from dataclasses import asdict
+from pathlib import Path
+
+from go2w_nav.planner.config import (
+    DT,
+    SUBSTEPS,
+    TERRAINS,
+    VERSION,
+    PlannerConfig,
+    resolve_run,
+)
+
+from .config import DEFAULTS, apply_ppo
+
+
+def main(play=False):
+    from isaaclab.app import AppLauncher
+
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--config", type=Path, help="Fresh run PlannerConfig YAML or JSON with optional reward overrides")
+    p.add_argument("--terrain", choices=TERRAINS)
+    p.add_argument("--resume", "--checkpoint", type=Path)
+    p.add_argument("--num-envs", type=int, help="Per GPU")
+    p.add_argument("--seed", "--eval-seed", type=int)
+    p.add_argument("--iterations", type=int, default=1000, help="Additional iterations")
+    p.add_argument("--save-interval", type=int, default=100)
+    p.add_argument("--distributed", action="store_true")
+    p.add_argument("--cpu-occ", action="store_true")
+    p.add_argument("--pointcloud-dr", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--vision-delay", nargs=2, type=int, metavar=("MIN", "MAX"))
+    p.add_argument("--categorical-gait", action="store_true")
+    p.add_argument("--no-scan-delta", action="store_true")
+    p.add_argument("--level", "--eval-level", type=int, choices=range(6))
+    p.add_argument("--evaluate", action="store_true", default=play)
+    p.add_argument("--eval-mode", "--mode", choices=("mean", "sample"), default="mean")
+    p.add_argument("--eval-split", "--split", choices=("train", "validation", "test"), default="validation")
+    p.add_argument("--eval-steps", "--steps", type=int, default=1500)
+    p.add_argument("--eval-attempts", type=int, default=1)
+    p.add_argument("--video", action="store_true")
+    p.add_argument(
+        "--calibrate", choices=("rolling", "trot", "bound", "climb", "jump"), help="Fixed execution probe only"
+    )
+    defaults = DEFAULTS
+    for name, value in defaults.items():
+        p.add_argument("--" + name.replace("_", "-"), type=type(value))
+    AppLauncher.add_app_launcher_args(p)
+    args = p.parse_args()
+    args.play = play
+    args.evaluate |= bool(args.calibrate)
+    if args.video:
+        args.enable_cameras = True
+    if args.evaluate and not (args.resume or args.calibrate):
+        p.error("Evaluation requires --resume or --calibrate")
+    if args.resume and (args.calibrate or args.terrain or args.config or args.categorical_gait or args.no_scan_delta):
+        p.error("Checkpoint determines the terrain and architecture")
+    if not args.resume and not (args.terrain or args.config):
+        p.error("Specify a single --terrain")
+    if args.video and not args.evaluate:
+        p.error("--video is for evaluation or playback")
+    if min(args.iterations, args.save_interval, args.eval_steps, args.eval_attempts) < 1:
+        p.error("Step, save and attempt counts must be positive")
+    world, rank = int(os.getenv("WORLD_SIZE", "1")), int(os.getenv("RANK", "0"))
+    if args.distributed != (world > 1) or (world > 1 and args.evaluate):
+        p.error("Use --distributed only with torchrun for training")
+    if world > 1:
+        local = int(os.environ["LOCAL_RANK"])
+        args.device = f"cuda:{local}"
+        visible = os.getenv("CUDA_VISIBLE_DEVICES", "").split(",")
+        if local < len(visible) and visible[local].strip().isdigit():
+            args.kit_args += f" --/renderer/activeGpu={int(visible[local])}"
+        args.output = args.output / f"rank{rank}"
+        if args.resume and args.resume.is_dir():
+            args.resume = args.resume / f"rank{rank}" / "last.pt"
+    args.output.mkdir(parents=True, exist_ok=False)
+    launcher = AppLauncher(args)
+    env = None
+    try:
+        import torch
+        import torch.distributed as dist
+
+        from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+        from go2w_nav.planner.skill_interface.loader import HASHES
+        from go2w_nav.tasks.environment import NavigationEnv
+
+        from ..common.checkpoint import load
+        from .runner import train
+
+        if world > 1:
+            from datetime import timedelta
+
+            torch.cuda.set_device(local)
+            dist.init_process_group("nccl", timeout=timedelta(minutes=30))
+        saved = load(args.resume) if args.resume else None
+        settings, ppo = resolve_run(args.terrain, args.config, saved)
+        apply_ppo(args, ppo)
+        cfg = PlannerConfig.from_mapping(settings)
+        cfg.rank = rank
+        for name in ("terrain", "num_envs", "pointcloud_dr", "seed"):
+            if getattr(args, name) is not None:
+                setattr(cfg, name, getattr(args, name))
+        if args.vision_delay is not None:
+            cfg.vision_delay_min_steps, cfg.vision_delay_max_steps = args.vision_delay
+        if args.categorical_gait:
+            cfg.categorical_gait = True
+        if args.no_scan_delta:
+            cfg.scan_delta = False
+        if args.level is not None:
+            cfg.initial_level = args.level
+        if args.evaluate:
+            cfg.single_robot_playback = play and (args.num_envs is None or args.num_envs == 1)
+            cfg.split = args.eval_split
+            cfg.curriculum = False
+            if args.seed is None:
+                cfg.seed = 1042
+            if (play or args.video) and args.num_envs is None:
+                cfg.num_envs = 1
+        elif saved and (world != saved["world"] or rank != settings["rank"] or cfg.num_envs != settings["num_envs"]):
+            raise ValueError("Restore each rank with its original environment count")
+        if not args.evaluate and cfg.split != "train":
+            raise ValueError("Training requires the train split")
+        cfg.validate()
+        args.ppo = {k: getattr(args, k) for k in defaults}
+        metadata = {
+            "version": VERSION,
+            "skills": HASHES,
+            "config": asdict(cfg),
+            "ppo": args.ppo,
+            "world": world,
+            "physics_dt": 0.005,
+            "skill_dt": DT,
+            "decision_dt": DT * SUBSTEPS,
+            "source": str(args.resume or ""),
+            "calibration": args.calibrate,
+            "eval_mode": args.eval_mode if args.evaluate else None,
+            "eval_attempts": args.eval_attempts if args.evaluate else None,
+            "eval_steps": args.eval_steps if args.evaluate else None,
+        }
+        (args.output / "config.json").write_text(json.dumps(metadata, indent=2))
+        env = NavigationEnv(cfg, args.device)
+        model = NavigationActorCritic(4 if cfg.scan_delta else 0, cfg.categorical_gait).to(env.device)
+        if saved:
+            model.load_state_dict(saved["model"])
+        if world > 1:
+            for param in model.parameters():
+                dist.broadcast(param.data, src=0)
+        if args.evaluate:
+            from go2w_nav.tasks.evaluation.evaluator import evaluate
+
+            evaluate(env, model.eval(), args, launcher.app)
+        else:
+            train(env, model, args, metadata, saved)
+        print("Skill Planner finished", flush=True)
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        raise
+    finally:
+        if env is not None:
+            env.env.close()
+        if "torch" in locals() and torch.distributed.is_initialized():
+            torch.distributed.destroy_process_group()
+        launcher.app.close()

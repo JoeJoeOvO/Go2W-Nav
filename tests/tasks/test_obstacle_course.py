@@ -1,0 +1,122 @@
+import numpy as np
+import pytest
+import torch
+
+from go2w_nav.planner.config import NINE_FAMILIES, PlannerConfig, Rewards
+from go2w_nav.tasks.navigation.curriculum import curriculum
+from go2w_nav.tasks.navigation.gates import Course
+from go2w_nav.tasks.rewards.manager import reward_terms
+from go2w_nav.tasks.terrains import make_lane
+
+
+@pytest.mark.parametrize("name", NINE_FAMILIES)
+def test_six_levels_ordered_gates_distinct_layouts(name):
+    for level in range(6):
+        a = make_lane(name, level, 0, 123, "train")
+        b = make_lane(name, level, 0, 123, "validation")
+        assert a.gates != b.gates
+        assert len(a.gates) == (2 if name in ("high_platform", "low_pass") else 1)
+        assert all(left < x < right for x, z, left, right, strict, ceiling in a.gates)
+        assert all(np.isfinite(m.vertices).all() and len(m.faces) for m in a.meshes)
+        assert a.gates == make_lane(name, level, 0, 123, "train").gates
+
+
+def episode(name):
+    ids = torch.zeros(1, dtype=torch.long)
+    c = Course(PlannerConfig(terrain=name, num_envs=1, variants=1), ids)
+    c.reset(ids, ids, ids)
+    return c
+
+
+def advance(c, x, z, contacts=4, back=None, y=0.0, steps=1, height=0.38):
+    root = torch.tensor([[x, y, z + height]])
+    feet = torch.tensor([[[x, y, z + 0.086]] * 4])
+    if back is not None:
+        feet[:, 2:, 0] = back
+    return c.advance(
+        root,
+        feet,
+        (torch.arange(4) < contacts)[None],
+        torch.tensor([-1.0]),
+        torch.zeros(1),
+        torch.zeros(1),
+        torch.tensor([steps]),
+        torch.tensor([True]),
+    )
+
+
+def test_strict_platform_two_gates_once_no_skipping():
+    c = episode("high_platform")
+    for _ in range(20):
+        assert not advance(c, 8.0, 0.0)[0]
+    for _ in range(14):
+        assert not advance(c, 5.0, 0.2)[0]
+    gate, win, fail, _ = advance(c, 5.0, 0.2)
+    assert gate and not win and not fail
+    assert not advance(c, 5.0, 0.2)[0] and c.stage == 1
+    for _ in range(15):
+        gate, win, fail, _ = advance(c, 8.0, 0.0)
+    assert gate and win and not fail
+
+
+def test_gap_requires_all_wheels_and_contact_but_no_airborne_event():
+    c = episode("gap")
+    for _ in range(20):
+        assert not advance(c, 7.0, 0.0, back=6.45)[0]
+    for _ in range(20):
+        assert not advance(c, 7.0, 0.0, contacts=3)[0]
+    for _ in range(15):
+        _, win, _, _ = advance(c, 7.0, 0.0)
+    assert win
+
+
+def test_low_pass_cannot_exit_back_or_over_roof():
+    c = episode("low_pass")
+    for _ in range(20):
+        assert not advance(c, 7.5, 0.0)[0]
+        assert not advance(c, 5.0, 0.0, height=0.6)[0]
+    for i in range(15):
+        gate, win, _, _ = advance(c, 5.0, 0.0, contacts=0 if i % 3 == 0 else 2)
+    assert gate and not win
+    for _ in range(20):
+        assert not advance(c, 3.0, 0.0)[0]
+    assert advance(c, 7.0, 0.0, y=1.51)[2]
+
+
+def test_no_negative_world_height_failure_on_descent():
+    c = episode("pyramid_stairs")
+    c.tile[:] = 5
+    for _ in range(15):
+        _, win, failed, _ = advance(c, 6.5, -1.0)
+        assert not failed
+    assert win
+
+
+def test_timeout_cost_once_and_gate_replaces_target_without_bonus():
+    c = episode("gap")
+    gate, win, failed, flags = advance(c, 6.2, -0.6, steps=1500)
+    assert flags["timeout"] and flags["pit"]
+    costs = reward_terms(
+        Rewards(),
+        torch.tensor([10.0]),
+        gate,
+        win,
+        failed,
+        torch.tensor([[1.0, 0, 0]]),
+        torch.zeros(1, 3),
+        torch.zeros(1, 16),
+        torch.zeros(1, 4),
+    )
+    assert sum(costs.values()).item() == pytest.approx(-5.004)
+
+
+def test_full_episodes_drive_curriculum_only():
+    l, e, w = curriculum(
+        torch.tensor([0, 3, 4, 5]),
+        torch.tensor([7, 7, 6, 7]),
+        torch.tensor([5, 2, 6, 7]),
+        torch.tensor([True, False, True, True]),
+    )
+    assert l.tolist() == [1, 2, 4, 5] and e.tolist() == [0, 0, 7, 0] and w.tolist() == [0, 0, 7, 0]
+    with pytest.raises(ValueError):
+        PlannerConfig(terrain="mixed").validate()

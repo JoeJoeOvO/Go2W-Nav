@@ -1,0 +1,77 @@
+"""One source of truth for mesh generation, spawn and ordered wheel-support regions.
+High platform and gap follow OmniBot 3d878f3 fixed courses (metres).
+"""
+
+import numpy as np
+
+from go2w_nav.planner.config import LEVELS, SPLITS, default_geometry
+
+from . import boxes, flat, gap, high_platform, low_pass, random_rough, slope, stairs
+from .base import SIZE, SPAWN, Lane
+
+BUILDERS = {
+    "gap": gap.build,
+    "high_platform": high_platform.build,
+    "low_pass": low_pass.build,
+    "flat": flat.build,
+    "random_rough": random_rough.build,
+    "boxes": boxes.build,
+    "pyramid_stairs": stairs.build,
+    "pyramid_stairs_inv": stairs.build,
+    "hf_pyramid_slope": slope.build,
+    "hf_pyramid_slope_inv": slope.build,
+}
+
+
+def make_lane(terrain, level, variant, seed, split, geometry=None):
+    rng = np.random.default_rng([seed, SPLITS[split], level, variant])
+    # Keep the canonical training layout. Held-out courses translate the whole obstacle.
+    shift = 0.0 if split == "train" and variant == 0 else rng.uniform(-0.35, 0.35)
+    lane = Lane()
+    params = default_geometry(terrain) if geometry is None else geometry
+    BUILDERS[terrain](lane, terrain, level, shift, rng, params)
+    return lane
+
+
+def generate(difficulty, cfg):
+    lane = make_lane(
+        cfg.family, min(int(difficulty * LEVELS), LEVELS - 1), cfg.variant, cfg.layout_seed, cfg.split, cfg.geometry
+    )
+    return lane.meshes, np.array([SPAWN, 3.0, 0.0])
+
+
+def terrain_config(c):
+    import isaaclab.terrains as tg
+    from isaaclab.utils import configclass
+
+    @configclass
+    class LaneCfg(tg.SubTerrainBaseCfg):
+        function = generate
+        family: str = "flat"
+        variant: int = 0
+        layout_seed: int = 0
+        geometry: dict = {}
+        split: str = "train"
+
+    return tg.TerrainGeneratorCfg(
+        seed=c.map_seed,
+        curriculum=True,
+        size=SIZE,
+        num_rows=LEVELS,
+        num_cols=c.variants,
+        border_width=2.0,
+        difficulty_range=(0.0, 1.0),
+        use_cache=False,
+        color_scheme="none",
+        sub_terrains={
+            str(i): LaneCfg(
+                family=c.terrain,
+                geometry=c.geometry,
+                variant=i,
+                layout_seed=c.map_seed,
+                split=c.split,
+                proportion=1 / c.variants,
+            )
+            for i in range(c.variants)
+        },
+    )

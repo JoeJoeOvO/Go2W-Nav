@@ -11,8 +11,6 @@ from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--checkpoint', type=Path, required=True)
 parser.add_argument('--seconds', type=float, default=6)
-parser.add_argument('--ae', type=Path)
-parser.add_argument('--record-latents', type=Path)
 parser.add_argument('--combinations', action='store_true')
 parser.add_argument('--cycles', type=int, default=0, help='0 repeats indefinitely')
 parser.add_argument('--sweep', action='store_true', help='Use the automatic command sweep instead of the UI console')
@@ -66,7 +64,7 @@ try:
     )
     cfg.commands.base_velocity.allow_manual_command_extrapolation = True
     if args.small_scene_buffers:
-        from go2w_nav.terrain_free_loco.evaluation.latent_recording import configure_small_scene
+        from go2w_nav.terrain_free_loco.evaluation.small_scene import configure_small_scene
         configure_small_scene(cfg)
     env = RslRlVecEnvWrapper(gym.make('Go2W-Nav-Gait-v0', cfg=cfg), clip_actions=agent.clip_actions)
     if not args.headless and env.unwrapped._window is not None:
@@ -128,12 +126,6 @@ try:
                             vx=vx, vy=0.5*vy_extent*pose, yaw=yaw,
                             height=default_height+0.5*height_extent*pose,
                             roll=0.5*roll_extent*pose, pitch=-0.5*pitch_extent*pose)
-    adapter = None
-    if args.ae:
-        from go2w_nav.terrain_free_loco.evaluation.latent_recording import LatentRecorder
-        adapter=LatentRecorder(args.ae,args.checkpoint,'gait',args.device,args.record_latents)
-    elif args.record_latents:
-        raise ValueError('--record-latents requires --ae')
     endings = PlaybackEndings()
     control = None
     actual = None
@@ -295,13 +287,11 @@ try:
                         command.text=f'CMD vx/vy/yaw: {cmd[0]:+.2f} / {cmd[1]:+.2f} / {cmd[2]:+.2f}\nheight={cmd[3]:.2f}  frequency={cmd[4]:.1f}  swing={cmd[9]:.2f}\nroll/pitch={math.degrees(cmd[10]):+.1f} / {math.degrees(cmd[11]):+.1f} deg'
                     print('GAIT_CMD',case+1,name,cmd,flush=True)
                 active_command = cases[case][1]
-                adapter_index = case
             else:
                 if control['confirm_requested']:
                     control['confirm_requested'] = False
                     confirm_command()
                 active_command = control['command']
-                adapter_index = 0
                 if applied_revision != control['revision']:
                     applied_revision = control['revision']
                     gait = control['gait']
@@ -328,7 +318,6 @@ try:
                     last_valid_command = list(active_command)
             obs=env.get_observations()
             action=policy.act_inference(obs)
-            if adapter:action=adapter(action,term.command,adapter_index)
             obs,_,done,_=env.step(action)
             ended = endings.record(done, env.unwrapped.termination_manager)
             if ended and not args.headless:
@@ -389,9 +378,6 @@ try:
                         actual_labels[name].text = f'Actual{suffix}: {value:+.3f}'
             step+=1
             if not args.headless:time.sleep(max(0,env.unwrapped.step_dt-(time.monotonic()-start)))
-    if adapter:
-        adapter.save(complete=sweep_mode and args.cycles>0 and step>=args.cycles*len(cases)*steps_per_case,
-                     cases=[{'name':n,'command':c} for n,c in cases] if sweep_mode else [], **endings.metadata())
     print(f'GAIT_PLAY_OK mode={"sweep" if sweep_mode else "console"} steps={step} {endings.summary()}',flush=True)
     env.close()
 except Exception:

@@ -1,0 +1,90 @@
+"""Regression tests for per-terrain settings and pre-refactor checkpoints."""
+
+import json
+from dataclasses import asdict
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from go2w_nav.algorithms.hybrid_ppo.config import DEFAULTS, apply_ppo
+from go2w_nav.planner import config
+from go2w_nav.planner.config import TERRAINS, PlannerConfig, resolve_run
+from go2w_nav.tasks.navigation.curriculum import curriculum
+from go2w_nav.tasks.navigation.gates import Course
+from go2w_nav.tasks.terrains import generate
+
+
+@pytest.mark.parametrize("terrain", TERRAINS)
+def test_profiles_match_original_checkpoint(terrain):
+    cfg = asdict(PlannerConfig(terrain=terrain))
+    del cfg["geometry"], cfg["course"]
+    original = {"config": cfg, "ppo": DEFAULTS}
+    settings, ppo = resolve_run(terrain, None, None)
+    frozen, old_ppo = resolve_run(None, None, original)
+    current = PlannerConfig.from_mapping(settings)
+    current.validate()
+    assert current == PlannerConfig.from_mapping(frozen)
+    assert ppo == old_ppo == DEFAULTS
+    assert "geometry" not in original["config"]
+
+
+def test_layout_overrides_shared_by_mesh_and_gate(tmp_path):
+    path = tmp_path / "case.yaml"
+    path.write_text("""terrain: high_platform
+geometry:
+  heights: [0.32, 0.33, 0.34, 0.35, 0.36, 0.37]
+reward:
+  finish: 13.0
+course:
+  window_size: 4
+  promote_wins: 3
+  demote_wins: 1
+ppo:
+  epochs: 2
+  horizon: 10
+""")
+    settings, ppo = resolve_run(None, path, None)
+    cfg = PlannerConfig.from_mapping(settings)
+    cfg.validate()
+    assert cfg.reward.finish == 13 and cfg.reward.intermediate == 5
+    course = Course(cfg, torch.arange(1))
+    meshes, _ = generate(
+        0.0,
+        SimpleNamespace(family=cfg.terrain, layout_seed=cfg.map_seed, split="train", variant=0, geometry=cfg.geometry),
+    )
+    assert course.gate[0, 1].item() == pytest.approx(0.32)
+    assert meshes[1].bounds[1, 2] == pytest.approx(0.32)
+    level, *_ = curriculum(torch.tensor([0]), torch.tensor([3]), torch.tensor([2]), torch.tensor([True]), cfg.course)
+    assert level.item() == 1
+    args = SimpleNamespace(**dict.fromkeys(DEFAULTS))
+    args.epochs = 3
+    apply_ppo(args, ppo)
+    assert args.epochs == 3 and args.horizon == 10
+    assert resolve_run(cfg.terrain, None, None)[0]["geometry"]["heights"][0] == 0.2
+
+
+def test_json_commands_and_resume_without_profiles(tmp_path, monkeypatch):
+    path = tmp_path / "case.json"
+    path.write_text(json.dumps({"terrain": "gap", "reward": {"progress": 0.9}}))
+    settings, ppo = resolve_run("high_platform", path, None)
+    cfg = PlannerConfig.from_mapping(settings)
+    assert cfg.reward.progress == 0.9 and cfg.terrain == "high_platform"
+    settings = asdict(cfg)
+    settings["geometry"]["heights"][0] = 0.39
+
+    def no_profile(*_):
+        raise AssertionError("Resume must ignore new YAML defaults")
+
+    monkeypatch.setattr(config, "_profile", no_profile)
+    for old in (False, True):
+        if old:
+            del settings["geometry"], settings["course"]
+        loaded, _ = resolve_run(None, None, {"config": settings, "ppo": ppo})
+        assert PlannerConfig.from_mapping(loaded).geometry["heights"][0] == (0.2 if old else 0.39)
+
+
+@pytest.mark.parametrize("invalid", [{"horizons": 1}, {"horizon": 1.5}, {"lr": float("nan")}])
+def test_bad_ppo_settings(invalid):
+    with pytest.raises(ValueError):
+        apply_ppo(SimpleNamespace(**dict.fromkeys(DEFAULTS)), invalid)

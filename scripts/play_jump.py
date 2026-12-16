@@ -15,8 +15,6 @@ parser.add_argument("--checkpoint", type=Path, required=True)
 parser.add_argument("--cycles", type=int, default=0, help="0 repeats until the window closes")
 parser.add_argument("--steps", type=int, default=0, help="Optional step limit; 0 is unlimited")
 parser.add_argument("--sweep", action="store_true", help="use the former 27-case automatic sweep in the GUI")
-parser.add_argument("--ae", type=Path)
-parser.add_argument("--record-latents", type=Path)
 parser.add_argument("--small-scene-buffers", action="store_true")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -28,8 +26,6 @@ if args.cycles < 0 or args.steps < 0:
     parser.error("--cycles and --steps must be nonnegative")
 if not args.checkpoint.is_file():
     parser.error("Checkpoint does not exist")
-if args.record_latents and not args.ae:
-    parser.error("--record-latents requires --ae")
 
 launcher = AppLauncher(args)
 try:
@@ -87,7 +83,7 @@ try:
         command_schedule = ((0.2, line_x + 0.65, 0.0, fixed_speed),)
     cfg.commands.parkour.command_schedule = command_schedule
     if args.small_scene_buffers:
-        from go2w_nav.terrain_free_loco.evaluation.latent_recording import configure_small_scene
+        from go2w_nav.terrain_free_loco.evaluation.small_scene import configure_small_scene
 
         configure_small_scene(cfg)
 
@@ -105,13 +101,6 @@ try:
     policy.eval()
     term = env.unwrapped.command_manager.get_term("parkour")
 
-    adapter = None
-    ae_status = None
-    if args.ae:
-        from go2w_nav.terrain_free_loco.evaluation.latent_recording import LatentRecorder
-
-        adapter = LatentRecorder(args.ae, args.checkpoint, "jump", args.device, args.record_latents)
-
     sweep_results = []
     sweep_case = 1
     control = None
@@ -119,11 +108,9 @@ try:
         import omni.ui as ui
 
         if args.jump_sweep:
-            window = ui.Window("Jump Command Sweep", width=350, height=360 if adapter else 300, visible=True)
+            window = ui.Window("Jump Command Sweep", width=350, height=300, visible=True)
             with window.frame:
                 with ui.VStack(spacing=6):
-                    if adapter:
-                        ae_status = ui.Label("Starting...", height=45, word_wrap=True)
                     title = ui.Label("Automatic 27-case sweep", height=30, word_wrap=True)
                     command_label = ui.Label("Waiting...", height=65, word_wrap=True)
                     result_label = ui.Label("No completed case yet.", height=120, word_wrap=True)
@@ -174,8 +161,6 @@ try:
             with window.frame:
                 with ui.VStack(spacing=4):
                     ui.Label("JUMP", height=18, style={"font_size": 16})
-                    if adapter:
-                        ae_status = ui.Label("Starting...", height=20, word_wrap=True)
                     status = ui.Label("Applied #0", height=24, word_wrap=True)
                     ui.Separator(height=2)
                     field_specs = (
@@ -314,16 +299,6 @@ try:
                     )
 
             action = policy.act_inference(obs)
-            phase = term.active.long() + ((term.active & term.air_seen & ~term.touchdown_seen).long())
-            phase[term.touchdown_seen] = 3
-            phase[term.locomotion_only] = 4
-            if adapter:
-                action = adapter(action, term.command, sweep_case - 1 if args.jump_sweep else applied_revision, phase)
-                if not args.headless and step % 10 == 0:
-                    ae_status.text = (
-                        f"step={step}  |z|={adapter.last_norm:.3f}  "
-                        f"action RMSE={adapter.last_error:.5f}"
-                    )
             obs, _, _, _ = env.step(action)
 
             completed = consume_completed_results()
@@ -354,16 +329,6 @@ try:
             if args.sweep_cycles and len(sweep_results) >= 27 * args.sweep_cycles:
                 break
 
-    if adapter:
-        adapter.save(
-            complete=(
-                len(sweep_results) >= 27 * args.sweep_cycles
-                if args.sweep_cycles
-                else args.steps > 0 and step >= args.steps
-            ),
-            jump_results=sweep_results,
-            requested_steps=args.steps,
-        )
     print(f"JUMP_PLAY_OK steps={step} completed_cases={len(sweep_results)}", flush=True)
     env.close()
 except Exception:

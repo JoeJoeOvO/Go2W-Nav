@@ -1,0 +1,266 @@
+"""Manual-reset 50 Hz navigation environment. Import only after AppLauncher."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+from isaaclab.envs import ManagerBasedEnv, ManagerBasedEnvCfg
+from isaaclab.utils.warp import convert_to_warp_mesh, raycast_mesh
+from pxr import Usd, UsdGeom
+
+from go2w_nav.common.skill_components.unitree_actuators import UnitreeActuatorCfg
+from go2w_nav.perception.latency import VisionLatencyQueue, resolve_vision_delay_steps
+from go2w_nav.perception.randomization import PointCloudDRSpec
+from go2w_nav.perception.sliding_window import SlidingWindowPointCloudGrid
+from go2w_nav.planner.config import SUBSTEPS
+from go2w_nav.planner.skill_interface.executor import FrozenSkills
+from go2w_nav.terrain_free_loco.skills.gait.envs.flat_env_cfg import (
+    Go2WActionsCfg,
+    Go2WSceneCfg,
+)
+
+from .events import navigation_events
+from .navigation.curriculum import curriculum
+from .navigation.gates import Course
+from .observations import observation
+from .rewards.manager import reward_terms
+from .terrains import SPAWN, terrain_config
+
+
+class NavigationEnv:
+    dt = 0.02
+
+    @staticmethod
+    def _env_cfg(config, device):
+        config.validate()
+        scene = Go2WSceneCfg(num_envs=config.num_envs, env_spacing=2.0)
+        scene.height_scanner = None
+        if config.single_robot_playback:
+            scene.terrain.visual_material.diffuse_color = (0.065, 0.11, 0.16)
+        scene.terrain.terrain_type = "generator"
+        scene.terrain.terrain_generator = terrain_config(config)
+        scene.terrain.max_init_terrain_level = 0
+        scene.contact_forces.update_period = 0.005
+        for motor in scene.robot.actuators.values():
+            if not isinstance(motor, UnitreeActuatorCfg) or (motor.min_delay, motor.max_delay) != (1, 4):
+                raise ValueError("All motors must use UnitreeActuatorCfg with delays 1..4")
+        events = navigation_events()
+        cfg = ManagerBasedEnvCfg(
+            scene=scene, actions=Go2WActionsCfg(), observations=SimpleNamespace(), events=events, decimation=4
+        )
+        cfg.seed = config.seed + config.rank * 100003
+        cfg.sim.dt, cfg.sim.render_interval, cfg.sim.device = 0.005, 4, device
+        cfg.sim.physics_material = scene.terrain.physics_material
+        cfg.sim.physx.gpu_max_rigid_patch_count = max(10 * 2**15, config.num_envs * 128)
+        # Single-GPU 8192 environments exceed the default collision scratch buffer.
+        cfg.sim.physx.gpu_collision_stack_size = max(2**26, config.num_envs * 32768)
+        return cfg
+
+    def __init__(self, config, device):
+        cfg = self._env_cfg(config, device)
+        self.config = config
+        self.env = ManagerBasedEnv(cfg)
+        self.device = self.env.device
+        self.robot = self.env.scene["robot"]
+        self.contact = self.env.scene["contact_forces"]
+        self.terrain = self.env.scene["terrain"]
+        n = config.num_envs
+        self.ids = torch.arange(n, device=self.device)
+        self.level = torch.full_like(self.ids, config.initial_level)
+        self.episodes = torch.zeros_like(self.ids)
+        self.wins = torch.zeros_like(self.ids)
+        self.steps = torch.zeros_like(self.ids)
+
+        self.scan_version = torch.zeros_like(self.ids)
+        self.course = Course(config, self.ids)
+        self.skills = FrozenSkills(self.env, config.rolling_hold, config.categorical_gait)
+        self.origin = torch.zeros(n, 3, device=self.device)
+        self.mass = self.robot.data.default_mass.sum(-1).to(self.device) * 9.81
+        self.variant = torch.zeros_like(self.ids)
+        self.episode_return = torch.zeros(n, device=self.device)
+        dr_spec = PointCloudDRSpec(enabled=bool(config.pointcloud_dr))
+        self.vision_delay_steps = resolve_vision_delay_steps(
+            dr_spec,
+            min_delay_steps=None if config.vision_delay_min_steps < 0 else config.vision_delay_min_steps,
+            max_delay_steps=None if config.vision_delay_max_steps < 0 else config.vision_delay_max_steps,
+            max_allowed=5,
+        )
+        self.grid = SlidingWindowPointCloudGrid(n, self.device, dr=dr_spec)
+        self.vision_queue = VisionLatencyQueue(
+            n,
+            self.grid.grid.tensor_shape,
+            self.device,
+            min_delay_steps=self.vision_delay_steps[0],
+            max_delay_steps=self.vision_delay_steps[1],
+            track_pose=True,
+        )
+        self.occ = self.vision_queue.occ
+        self.base_ids, _ = self.contact.find_bodies("base")
+        self.foot_ids, foot_names = self.contact.find_bodies(".*_foot")
+        self.wheel_ids, _ = self.robot.find_bodies(foot_names, preserve_order=True)
+        prim = self.env.sim.stage.GetPrimAtPath("/World/ground/terrain")
+        mesh_prim = next(p for p in Usd.PrimRange(prim) if p.IsA(UsdGeom.Mesh))
+        mesh = UsdGeom.Mesh(mesh_prim)
+        vertices = np.asarray(mesh.GetPointsAttr().Get())
+        transform = np.asarray(UsdGeom.Xformable(mesh_prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()))
+        vertices = (np.c_[vertices, np.ones(len(vertices))] @ transform)[:, :3]
+        faces = np.asarray(mesh.GetFaceVertexIndicesAttr().Get()).reshape(-1, 3)
+        self.mesh = convert_to_warp_mesh(vertices, faces, str(self.device))
+        self.reset(self.ids)
+
+    def _flush_delayed_scans(self):
+        arrived = self.vision_queue.flush(self.steps)
+        if arrived.any():
+            self.scan_version[arrived] += 1
+
+    def _scan(self, ids, elapsed=0.1, *, immediate=False):
+        if not len(ids):
+            return
+        if len(ids) > self.config.sensor_batch_size:
+            for chunk in ids.split(self.config.sensor_batch_size):
+                self._scan(chunk, elapsed, immediate=immediate)
+            return
+        data = self.robot.data
+        pos, quat = data.root_pos_w[ids], data.root_quat_w[ids]
+        starts, dirs = self.grid.world_rays(pos, quat, ids)
+        dist = raycast_mesh(starts, dirs, self.mesh, max_dist=8.0, return_distance=True)[1]
+        occ_new = self.grid.update(pos, quat, dist, dt=elapsed, env_ids=ids, origin_w=starts[:, 0, :], dirs_w=dirs)
+        published = self.vision_queue.push(ids, occ_new, self.steps, pos_w=pos, quat_w=quat, immediate=immediate)
+        if published.any():
+            self.scan_version[ids[published]] += 1
+
+    def reset(self, ids):
+        if not len(ids):
+            return
+        c = self.config
+        variant = torch.randint(c.variants, (len(ids),), device=self.device)
+        self.variant[ids] = variant
+        self.course.reset(ids, self.level[ids], variant)
+        origin = self.terrain.terrain_origins[self.level[ids], variant]
+        self.terrain.env_origins[ids] = origin
+        self.origin[ids] = origin
+        self.origin[ids, 0] -= SPAWN
+        self.env._reset_idx(ids)
+        state = self.robot.data.default_root_state[ids].clone()
+        state[:, :3] += origin
+        jitter = torch.rand(len(ids), 3, device=self.device) * 2 - 1
+        state[:, :2] += jitter[:, :2] * state.new_tensor([0.1, 0.15])
+        half = jitter[:, 2] * 0.05
+        state[:, 3:7] = 0
+        state[:, 3], state[:, 6] = half.cos(), half.sin()
+        self.robot.write_root_pose_to_sim(state[:, :7], env_ids=ids)
+        self.robot.write_root_velocity_to_sim(state[:, 7:], env_ids=ids)
+        self.steps[ids] = 0
+        self.episode_return[ids] = 0
+        self.skills.reset(ids)
+        self.grid.reset(ids)
+        self.vision_queue.reset(ids)
+        self._scan(ids, elapsed=0.0, immediate=True)
+
+    def observe(self):
+        return observation(self)
+
+    @torch.no_grad()
+    def step(self, skill, command):
+        self.mode_free = self.skills.gait_remaining <= 1e-6
+        self.skills.select(skill, command)
+        done = torch.zeros_like(self.ids, dtype=torch.bool)
+        won = done.clone()
+        reward = torch.zeros_like(self.episode_return)
+        stats = {}
+        causes = {}
+        ticks = torch.zeros_like(self.ids)
+        stage = self.course.stage.clone()
+        level = self.level.clone()
+        gait = self.skills.command
+        mode = torch.where(gait[:, 8] == 1, 0, torch.where(gait[:, 5] > gait[:, 7], 1, 2))
+        jump_complete = done.clone()
+        jump_fail = done.clone()
+        d = self.robot.data
+
+        def add(name, values):
+            stats[name] = stats.get(name, 0) + values.sum()
+
+        for _ in range(SUBSTEPS):
+            alive = ~done
+            goal = self.course.goal()
+            before = (goal + self.origin - d.root_pos_w)[:, :2].norm(dim=-1)
+            action = self.skills.act()
+            self.env.step(action)
+            self.skills.after_step()
+            jump_complete |= alive & self.skills.jump_completed
+            jump_fail |= alive & self.skills.jump_failed
+            ticks += alive.long()
+            self.steps += alive.long()
+            root = d.root_pos_w - self.origin
+            if not torch.isfinite(root).all():
+                raise FloatingPointError("Invalid simulation state")
+            feet = d.body_pos_w[:, self.wheel_ids] - self.origin[:, None]
+            force = self.contact.data.net_forces_w.norm(dim=-1)
+            forces = force[:, self.foot_ids]
+            gate, win, failed, flags = self.course.advance(
+                root,
+                feet,
+                forces > 1,
+                d.projected_gravity_b[:, 2],
+                d.root_lin_vel_w[:, 2],
+                force[:, self.base_ids].sum(-1) / self.mass,
+                self.steps,
+                alive,
+            )
+            progress = before - (goal - root)[:, :2].norm(dim=-1)
+            terms = reward_terms(
+                self.config.reward,
+                progress,
+                gate,
+                win,
+                failed,
+                d.root_lin_vel_w,
+                d.root_ang_vel_b,
+                d.applied_torque / d.joint_effort_limits.clamp_min(1.0),
+                forces / self.mass[:, None],
+            )
+            for key, value in terms.items():
+                add("reward_" + key, value * alive)
+            reward += sum(terms.values()) * alive
+            add("ticks", alive)
+            add("gates", gate)
+            for key, value in flags.items():
+                add(key, value)
+                causes[key] = causes.get(key, False) | value
+            won |= win
+            done |= win | failed
+            self._flush_delayed_scans()
+        self.episode_return += reward
+        add("episodes", done)
+        add("wins", won)
+        add("return_sum", self.episode_return * done)
+        add("jump_failed", jump_fail)
+        add("jump_completed", jump_complete)
+        for i, name in enumerate(("rolling", "trot", "bound")):
+            add(name + "_selected", (skill == 0) & (mode == i) & self.mode_free)
+            add(name + "_ticks", ticks * (skill == 0) * (mode == i))
+        self._scan(self.ids[~done])
+        ids = self.ids[done]
+        if self.config.curriculum:
+            self.level[ids], self.episodes[ids], self.wins[ids] = curriculum(
+                self.level[ids], self.episodes[ids], self.wins[ids], won[ids], self.config.course
+            )
+        result = dict(
+            done=done,
+            won=won,
+            steps=self.steps.clone(),
+            returns=self.episode_return.clone(),
+            level=level,
+            layout=self.variant.clone(),
+            stage_before=stage,
+            stage=self.course.stage.clone(),
+            ticks=ticks,
+            jump_landed=jump_complete,
+            jump_failed=jump_fail,
+            **causes,
+        )
+        result["gait_mode"] = torch.where(skill == 0, mode, -1)
+        result["gates_passed"] = result["stage"] + won.long()
+        self.reset(ids)
+        return reward, result, stats

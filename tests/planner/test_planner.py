@@ -1,0 +1,201 @@
+import pytest
+import torch
+
+from go2w_nav.algorithms.common.smdp import option_advantage
+from go2w_nav.perception.latency import VisionLatencyQueue
+from go2w_nav.perception.sliding_window import SlidingWindowPointCloudGrid
+from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+from go2w_nav.planner.skill_interface.contracts import decode_command
+from go2w_nav.planner.skill_interface.gait import gait_clocks
+from go2w_nav.planner.skill_interface.jump import JUMP_GOALS
+from go2w_nav.planner.skill_interface.loader import load_frozen_policy
+from go2w_nav.planner.skill_interface.observations import actor_observation
+
+
+def test_pointcloud_reset_clears_selected_environment_history():
+    grid = SlidingWindowPointCloudGrid(2, "cpu")
+    grid.kf_valid[:] = True
+    grid.sim_time[:] = 10
+    grid.reset(torch.tensor([1]))
+    assert grid.kf_valid[0].all()
+    assert not grid.kf_valid[1].any()
+    assert grid.sim_time[1] == 0
+
+
+def test_uneven_partition_and_terrain_balance():
+    from go2w_nav.algorithms.common.distributed import partition
+
+    parts = [partition(8096, 3, rank) for rank in range(3)]
+    assert parts == [(2699, 0), (2699, 2699), (2698, 5398)]
+    ids = torch.cat([torch.arange(offset, offset + n) for n, offset in parts])
+    assert torch.equal(ids, torch.arange(8096))
+    counts = torch.bincount(ids % 9)
+    assert counts.max() - counts.min() == 1
+
+
+def test_bev_encoder_cached_coords_keep_state_dict_keys_and_match_reference():
+    from go2w_nav.perception.encoder import Mid360BevEncoder
+    from go2w_nav.perception.occupancy import stack_bev_with_coords
+
+    enc = Mid360BevEncoder().eval()
+    assert "_coords" not in enc.state_dict()
+    occ = torch.randint(2, (3, 2, 18, 32, 48), dtype=torch.uint8)
+    with torch.no_grad():
+        fast = enc(occ)
+        ref = enc.net(stack_bev_with_coords(occ, include_coords=True))
+    assert torch.allclose(fast, ref, atol=1e-6)
+
+
+def test_warp_carve_matches_torch_reference_on_gpu():
+    import pytest
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    try:
+        import warp as wp
+
+        wp.init()
+    except (ImportError, RuntimeError):
+        pytest.skip("Warp unavailable")
+    from go2w_nav.perception.mid360 import mid360_rays_in_base
+    from go2w_nav.perception.occupancy import (
+        _carve_known_from_rays_torch,
+        carve_known_from_rays,
+    )
+
+    device = "cuda:0"
+    pos_b, dirs_b, occ_mask = mid360_rays_in_base(device=device)
+    n = 16
+    origins = pos_b.unsqueeze(0).expand(n, -1).contiguous()
+    dirs = dirs_b.unsqueeze(0).expand(n, -1, -1).contiguous()
+    torch.manual_seed(123)
+    dists = torch.empty((n, dirs.shape[1]), device=device).uniform_(0.2, 9.0)
+    dists[dists > 7.5] = float("inf")
+    dists[:, occ_mask] = float("nan")
+    dists[0, :10] = 0.0
+
+    fast = carve_known_from_rays(origins, dirs, dists)
+    ref = _carve_known_from_rays_torch(origins, dirs, dists)
+    assert torch.equal(fast, ref)
+
+
+def test_busy_jump_return_and_terminal_reset():
+    r = torch.tensor([[1.0], [2.0], [3.0], [10.0], [1.0]])
+    v = torch.zeros_like(r)
+    decision = torch.tensor([[1], [0], [0], [1], [1]], dtype=torch.bool)
+    end = torch.tensor([[0], [0], [1], [0], [0]], dtype=torch.bool)
+    nxt = torch.tensor([[0], [0], [1], [1], [0]], dtype=torch.bool)
+    bootstrap = torch.full_like(r, 2.0)
+    adv, _, mask, tau = option_advantage(r, v, bootstrap, end, decision, nxt, 0.5, 0.95)
+    assert mask.flatten().tolist() == [True, False, False, True, False]
+    assert tau[0] == 3 and adv[0] == pytest.approx(2.75)
+    assert adv[3] == 11
+
+
+@pytest.mark.parametrize("delta", [0, 4])
+def test_hybrid_masks_and_exact_ppo_replay(delta):
+    torch.manual_seed(16)
+    net = NavigationActorCritic(delta)
+    obs = {
+        "proprio": torch.zeros(5, 70),
+        "goal": torch.randn(5, 3),
+        "scan_delta": torch.randn(5, 4),
+        "occ": torch.zeros(5, 2, 18, 32, 48, dtype=torch.uint8),
+    }
+    obs["proprio"][0, 62] = 0.2
+    obs["proprio"][3, -1] = 1
+    allowed = torch.eye(3, dtype=torch.bool)[[0, 1, 2, 2, 0]]
+    act = net.sample(obs, allowed)
+    mask = act["command_mask"]
+    assert mask.sum(-1).tolist()[:4] == [6, 2, 4, 0]
+    assert mask[0, 10:].all() and not mask[1, 1]
+    raw = act["raw_command"].clone()
+    raw[~mask] += 10
+    prob, value, entropy = net.evaluate(
+        obs, act["skill"], raw, allowed, command_mask=mask, return_entropy_components=True
+    )
+    torch.testing.assert_close(prob, act["log_prob"])
+    assert entropy["skill"].eq(0).all() and entropy["command"][3] == 0
+    (prob.mean() + value.mean()).backward()
+    assert all(p.grad is not None and p.grad.isfinite().all() for p in net.parameters())
+
+
+@pytest.mark.parametrize("i,n", [(0, 66), (1, 53), (2, 57)])
+def test_real_actor_contract(i, n):
+    model = load_frozen_policy(i, "cpu")
+    assert not model.training and not any(p.requires_grad for p in model.parameters())
+    obs = actor_observation(i, *[torch.zeros(3, k) for k in (3, 3, 12, 16, 16, (12, 3, 7)[i], 4)])
+    assert obs.shape == (3, n)
+    out = model(obs)
+    assert out.shape == (3, 16) and torch.isfinite(out).all()
+
+
+def test_templates_body_commands_and_training_bank():
+    u = torch.zeros(3, 12)
+    u[0, 8] = 1
+    u[1, 5] = 1
+    u[2, 7] = 1
+    u[:, 10:] = 1
+    g = decode_command(0, u)
+    assert g.shape == (3, 12) and g[0, 9] == 0 and g[0, 8] == 1
+    assert g[1, 5] > 0.49 and g[2, 7] > 0.49
+    torch.testing.assert_close(g[:, 10:], torch.full((3, 2), torch.pi / 9))
+    assert gait_clocks(torch.ones(3) * 0.25, g)[0].eq(0).all()
+    assert decode_command(1, u)[:, 1].eq(0).all()
+    assert len(JUMP_GOALS) == 26
+    j = decode_command(2, u, torch.tensor([0.2, 0.8, 1.4]))
+    assert (torch.cdist(j[:, 1:], torch.tensor(JUMP_GOALS)).amin(1) < 1e-3).all()
+    assert j[0, 0] <= 0.45 and j[2, 0] >= 1.15
+
+
+def test_pose_cannot_arrive_before_its_frame_or_cross_reset():
+    q = VisionLatencyQueue(2, (1, 1, 1, 1), "cpu", 2, 2, track_pose=True)
+    ids = torch.arange(2)
+    stamp = torch.zeros(2, dtype=torch.long)
+    quat = torch.tensor([[1.0, 0, 0, 0]]).repeat(2, 1)
+    pos = torch.zeros(2, 3)
+    grid = torch.zeros(2, 1, 1, 1, 1, dtype=torch.uint8)
+    q.push(ids, grid, stamp, pos_w=pos, quat_w=quat, immediate=True)
+    q.push(ids, grid + 1, stamp + 5, pos_w=pos + 1, quat_w=quat)
+    q.reset(ids[:1])
+    assert not q.flush(stamp + 6).any() and q.scan_pos_w.eq(0).all()
+    assert q.flush(stamp + 7).tolist() == [False, True]
+    assert q.scan_pos_w[1].eq(1).all() and q.occ[1].eq(1).all()
+
+
+def test_categorical_gait_free_rolling_and_locked_density():
+    net = NavigationActorCritic(categorical_gait=True)
+    with torch.no_grad():
+        net.mode_head.weight.zero_()
+        net.mode_head.bias.copy_(torch.tensor([1.0, 0, 0]))
+    obs = {
+        "proprio": torch.zeros(2, 70),
+        "goal": torch.zeros(2, 3),
+        "scan_delta": torch.zeros(2, 4),
+        "occ": torch.zeros(2, 2, 18, 32, 48, dtype=torch.uint8),
+    }
+    obs["proprio"][1, 62] = 0.5
+    allowed = torch.tensor([[True, False, False]]).expand(2, -1)
+    act = net.sample(obs, allowed, deterministic=True)
+    assert act["command_mask"].sum(-1).tolist() == [6, 6]
+    old = act["log_prob"].detach()
+    prob, _ = net.evaluate(obs, act["skill"], act["raw_command"], allowed)
+    torch.testing.assert_close(prob, old)
+    with torch.no_grad():
+        net.mode_head.bias.fill_(0.0)
+    new, _, ent = net.evaluate(obs, act["skill"], act["raw_command"], allowed, return_entropy_components=True)
+    assert new[0] < old[0] and new[1] == old[1]
+    assert ent["mode"][0] > 0 and ent["mode"][1] == 0
+
+
+def test_smdp_interval_reward_and_bootstrap():
+    rewards = torch.tensor([[1.0], [2.0], [3.0]])
+    decisions = torch.tensor([[True], [False], [False]])
+    nxt = torch.tensor([[False], [False], [True]])
+    v = torch.zeros_like(rewards)
+    transitions = torch.empty_like(v)
+    _, returns, valid, duration = option_advantage(
+        rewards, v, v + 4, decisions & False, decisions, nxt, 0.5, 0.9, transitions=transitions
+    )
+    assert valid.sum() == 1 and duration[0] == 3
+    assert transitions[0] == 2.75 and returns[0] == 3.25

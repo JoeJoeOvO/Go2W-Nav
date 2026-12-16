@@ -25,15 +25,6 @@
 - 原程序使用完整关闭时，本机 Isaac Sim 在回放结束后发生一次退出阶段崩溃；采用其默认快速关闭后回放成功且正常退出。脚本显式打印完成标记；Python 异常会打印 traceback 并以非零状态退出，防止快速关闭掩盖失败。
 - 每次续训重建环境，未保存仿真或随机数状态，不承诺逐步确定性恢复。
 
-## 暂存产物
-
-`outputs/smoke/`：各阶段短测 checkpoint、配置、指标和 TensorBoard。
-`outputs/migration_checks/`：配置/源码对照、PPO 对照、训练回放日志、来源快照和本轮整理辅助脚本。
-`outputs/test_tmp_*`、`outputs/pytest_cache_*`：CPU 测试产物。
-`outputs/tooling/`：独立安装的格式化工具，不改变训练环境。
-
-以上均被 Git 忽略，并在用户确认前保留。源码目录中的 Python 缓存也属于可清理产物。Isaac Sim 自己的外部日志与缓存不属于项目源码，不应整目录删除而影响其他工作区。
-
 ## 2026-12-02 场景资源更新
 
 公共场景和 Climb 基础场景改用本地 PreviewSurface 材质及无纹理灯光，Jump 地形继承该材质，移除对远端外观资源的依赖。物理材质、奖励和动作配置未改动。此前环境配置一致性结论针对初次迁移版本；此更新存在有意的外观差异。本次仅完成 Python 语法与差异检查，未追加训练或仿真测试。回放专属修改未包含在此次提交中。
@@ -51,35 +42,14 @@
 - `legs_calf`：`effort_limit_sim=23.5`, `velocity_limit_sim=20.0`, `X1=11.0`, `X2=20.0`, `Y1=21.0`, `Y2=23.5`, `stiffness=40.0`, `damping=1.0`, `armature=0.01`, `Fs=0.3`, `Fd=0.03`, `Va=0.01`；
 - `wheels`：`effort_limit_sim=23.5`, `velocity_limit_sim=30.0`, `X1=15.0`, `X2=30.0`, `Y1=18.0`, `Y2=23.5`, `stiffness=0.0`, `damping=0.5`, `armature=0.01`, `Fs=0.1`, `Fd=0.01`, `Va=0.01`。
 - 延迟与回放：全部训练任务开启 `min_delay=1, max_delay=4`（5–20 ms）并在 `LocomotionEventCfg` 中注册 `align_actuators_delay`（`mode="reset"`）；四个 Play 回放配置均关闭 `align_actuators_delay` 并将所有执行器 `min_delay=0, max_delay=0`。
-- 本机验证（RTX 3090）：CPU `pytest` 通过 `8 passed, 2 skipped`（跳过项依赖 `omni.log`）；在 Isaac Lab 无头 GPU 环境下，`tests/test_unitree_actuators.py` 全部 4 项测试与 4 个任务的训练/回放配置隔离校验均通过，且 `Gait`、`Climb-Pretrain`、`Climb`、`Jump` 训练环境及 `Jump` 回放环境均完成 `num_envs=8` 的创建、`reset()` 与 5 步 `step()` 冒烟测试（确认三组执行器均为 `UnitreeActuator`、关节数 `8/4/4`、PhysX `armature=0.01`、训练期 `time_lags` 跨组对齐且落在 `[1, 4]`、回放期 `time_lags=0`、观测/奖励/力矩全有限）。
-- 说明：仓库中已有的 `outputs/sota_model/` 权重训练于先前 `ImplicitActuatorCfg` 配置，不能直接作为 `UnitreeActuatorCfg` 下的重训性能证明。
+- 本机验证（RTX 3090）：CPU `pytest` 通过 `8 passed, 2 skipped`（跳过项依赖 `omni.log`）；在 Isaac Lab 无头 GPU 环境下，`tests/common/test_unitree_actuators.py` 全部 4 项测试与 4 个任务的训练/回放配置隔离校验均通过，且 `Gait`、`Climb-Pretrain`、`Climb`、`Jump` 训练环境及 `Jump` 回放环境均完成 `num_envs=8` 的创建、`reset()` 与 5 步 `step()` 冒烟测试（确认三组执行器均为 `UnitreeActuator`、关节数 `8/4/4`、PhysX `armature=0.01`、训练期 `time_lags` 跨组对齐且落在 `[1, 4]`、回放期 `time_lags=0`、观测/奖励/力矩全有限）。
+- 说明：当时的历史发布权重训练于先前 `ImplicitActuatorCfg` 配置，不能直接作为 `UnitreeActuatorCfg` 下的重训性能证明。
 
 ## 2026-12-03 同步训练与回放电机配置
 
 移除 gait、climb Rough、高台和 jump 回放配置中的零延迟覆盖及延迟对齐禁用；回放继承训练的 1～4 步延迟。移除回放对电机增益和关节摩擦随机化的禁用，电机相关事件继承训练配置。此修改不统一相机、指令分布、观测噪声、质量、恢复系数和外力等其他设置。以上覆盖了此前“回放清零延迟”的约定；已有旧模型未重训。
 
 验证：在本机 Isaac Lab AppLauncher 中分别实例化四个任务的 Train/Play 配置，逐项比较完整 actuator 配置及 align_actuators_delay、randomize_actuator_gains、randomize_joint_friction 三个事件，全部一致。未创建训练环境或运行训练/回放性能测试。
-
-## 2026-12-03 Planner PPO 初步验收
-
-- 新增独立 Planner 模块，occ + 50D proprio + 3D goal → 16D latent → 冻结 Decoder；全部 UnitreeActuatorCfg。
-- `tests/test_planner.py` 与 `tests/test_action_ae.py`：5 passed。覆盖 PPO 重放密度、视觉梯度、Decoder 冻结、超时 bootstrap/GAE 边界、点云 reset。
-- `outputs/planner/20261203_cpu_smoke_v3`：CPU 九地形 level 0，2 次 PPO 更新、144 samples、checkpoint 成功保存。
-- `outputs/planner/20261203_cpu_timeout_v2`：CPU 九地形 level 5，人工缩短 episode 至 0.12 s；18 次超时和重置、2 次更新通过。这个时限仅用于流程测试，不是正式配置。
-- `outputs/planner/20261203_cpu_resume_v1`：从上述 checkpoint 恢复至 iteration 3 / 216 samples，optimizer 和课程状态恢复通过。
-- GPU 短测在 PhysX 初始化阶段出现 kernel launch 错误；当时有另一个 4096 环境 gait 训练占用约 6.4 GB 显存，原因尚未独立定位。仅停止本次 Planner 进程，保留该 gait 训练。CPU 仿真有 PhysX material-face-index 警告，因此这些结果仅为流程验收；GPU 动力学与正式规模吞吐仍待验证。
-- 中间失败目录和日志保留。无已收敛 Planner、无多 GPU 验收、无 BPO 验收。
-- `outputs/planner/20261203_cpu_eval_v1`：独立 seed 1042、level 5 的确定性评估入口通过，18 次人工超时 episode 覆盖全部九地形；运行时确认 AE 全部参数/缓冲未变化。汇总见该目录 `validation_results.json`。
-
-## 2026-12-03 下午 GPU / 多卡 Planner 验收
-
-- 本地 RTX 3080：36 envs × 128 rollout，12 updates / 55,296 transitions，222 个 episode 覆盖九地形；保存并恢复至 14 updates / 64,512 transitions。零成功为初始短测结果，不能表明已经学会导航。
-- 多卡实现后单卡 2 updates 通过；pytest Planner+AE 共 6 passed。
-- 服务器 0/1/3 卡，83 total envs（28/28/27）两轮 NCCL 更新完成，模型参数逐项 bitwise 相同。
-- 8096 total envs（2699/2699/2698），horizon16、1 epoch 的容量短测完成，129,536 transitions、每个 rank 的模型参数相同，无 OOM。
-- 多卡 checkpoint 恢复至 iteration3 / 3984 transitions 验证通过。容量短测及恢复日志均无 [Error]。
-- 修正 CUDA 可见卡重编号与 Vulkan physical GPU 的映射；旧失败/警告日志全部保留。
-- 正式任务根目录：服务器 `/home/xjj/Go2W-Nav/outputs/planner_server/20261203_8096env_1000iter`。独立 source 快照，只同步 AE 权重，未调用三个 skill。正式预算 8096 envs / 1000 iter / horizon128，参数与启动脚本保存在本地 `outputs/planner/server_launch_20261203/`。
 
 ## 2026-12-03 对齐真机小腿执行器与统一随机摩擦（用户指定）
 
@@ -90,3 +60,29 @@
 
 - `scripts/train_skill.py`：`--headless` 时自动关闭所有 command 的 `debug_vis`，避免无头训练访问远程 S3 `arrow_x.usd` 超时。
 - `Go2W-Nav-Jump-v0`（`parkour_jump.py`、`parkour_env_cfg.py`）：开启 `hide_goal_before_active=True`（Actor 在 `active=0` 助跑期隐藏 `[h, dx, dy]`，Critic 保持特权剩余量），地面助跑起点改为标准站姿 `ground_reference_pose=False`，非跳跃期关节约束全部锚定 `default_joint_pos`（`inactive_default_joint_pos` / `inactive_default_thigh_calf`），新增 `inactive_leg_symmetry (-1.0)` 并强化 `inactive_hip (-3.0)`、`inactive_orientation (-5.0)`、`inactive_angular_velocity (-0.5)`、`action_rate (-0.05)`，延长落地收尾 `rolling_exit_duration=2.0 s`（`episode_length_s=12.0`）。
+
+## 2026-12-16 Skill Planner 接口与流程验证
+
+本次检查针对 [Skill Planner](planner.md) 的仿真与训练链路，历史 LatentAction 的成功率和检查点不适用于该接口。
+
+- 三个冻结 Actor 分别加载 Gait 5000、Climb 5000、Jump 6000，输入 66、53、57 维，输出均为 16 维。固定 Jump 探针在平地触发一次并记录一次稳定落地。
+- 每类地形分别用独立 Isaac Lab 进程加载 L0–L5，每级一个环境，检查推进、超时与重置。单元测试另覆盖先上台再下台、半身越沟、通道反向退出和下楼负高度等边界。
+- 高台连续指令、Gap 条件步态分类均完成单卡 PPO 更新。粗糙地面采用 64+32 高层周期、8 环境、0.64 s 人工超时，检查反复重置、续训、点云扰动和固定等级评估。人工超时只用于验证结算。
+- 移除旧版专用测试后，常规测试 53 项通过、11 项在仿真外跳过。启动 Isaac Sim 后执行器测试文件 13 项通过。双进程 CPU/Gloo 在有效样本数为 3/5 和 0/3 时，核对更新后参数一致。
+- 未做多卡 GPU、实机、九类正式收敛或不同方法的性能对比。未发布本次短测权重。
+
+## 2026-12-16 工程重构对照
+
+对照基准是本轮开始时的本地 Skill Planner 工作区，包含当时未提交的更改。保持 Planner 与 Mid-360 10 Hz、Skill 50 Hz、仿真 200 Hz。测试不涉及历史 LatentAction 策略。
+
+| 对照项 | 结果 |
+| --- | --- |
+| Skill 与资产 | `terrain_free_loco/` 全部 58 个文件、`common/` 的 41 个非占位文件、原有 4 个 Skill 脚本、训练结果与视频均通过逐文件 SHA-256 对照。三个冻结模型及原 Climb 4500 模型和来源记录均原样迁移。 |
+| 地形与任务 | 九种任务地形及 Flat，6 级 × 4 布局 × 3 个划分，共 720 组。网格顶点、面索引、导航点与坑区逐项一致。10 类地形各推进 36 步，支撑、关卡、故障、超时和成功判定一致。分项奖励与课程升级、降级一致。 |
+| 感知与动作 | 固定输入和随机种子，分别比较有无点云扰动的 Mid-360 射线与滑窗栅格。三类指令、Gait 时钟和三个冻结 Actor 的输出一致。 |
+| 训练更新 | CPU 单线程对照连续与分类步态、0 维与 4 维位姿补偿的四种组合。初始权重、策略与价值输出、随机与确定性采样、PPO 损失、更新后的参数与 Adam 状态逐张量一致。固定模拟输入下采样缓存、变长决策、SMDP 优势与转移记录一致。 |
+| 分布式 | 双进程 CPU/Gloo，各进程有效样本数分别为 3 和 5、0 和 3。两版的损失、更新后权重以及两进程间的权重一致。 |
+| GPU 仿真 | RTX 3080，Isaac Lab 无头模式。高台 4 环境、seed 42、horizon 8、lookahead 32、1 个 epoch、batch 16，完成 1 轮和 2 次优化。新版从旧检查点续训至第 2 轮，并完成 6 步固定等级评估。Gap 的 YAML 配置启用分类步态、点云扰动与 1–3 步延迟，短训中完成 12 次人工超时重置。 |
+| 自动化测试 | 常规运行 68 通过、11 跳过。启动 Isaac Sim 后单独运行 [执行器测试](../tests/common/test_unitree_actuators.py)，13 项全通过，包含上述全部跳过项。 |
+
+首组高台训练的奖励与技能统计一致，总损失相差 1.10 × 10⁻⁵。旧版独立重复运行的总损失相差 1.05 × 10⁻⁵，新版两次运行相差约 0.00746。限制 cuDNN 算法选择后两版总损失同为 2.9948175，权重最大绝对差约 2.31 × 10⁻⁵。尝试全局强制确定性时，旧版在初始化点云时触发 PyTorch CUDA 索引断言，未将该设置写入工程。以上结果支持固定输入下的逻辑等价，独立仿真进程仍有数值波动。未验证多卡 GPU、长期收敛或实机性能。

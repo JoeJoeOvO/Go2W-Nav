@@ -1,0 +1,18 @@
+num_envs: 160
+seed: 42
+map_seed: 123
+variants: 4
+initial_level: 0
+curriculum: true
+timeout: 30.0
+reward:
+  progress: 0.5
+  intermediate: 5.0
+  finish: 20.0
+  failure: 5.0
+  time: 0.2
+  target_speed: 1.0
+  speed: 2.0
+  load: 0.1
+  angular: 0.02
+  impact: 0.1

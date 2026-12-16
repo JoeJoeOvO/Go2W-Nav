@@ -1,0 +1,11 @@
+horizon: 64
+lookahead: 32
+epochs: 4
+batch_size: 1024
+lr: 0.0003
+gamma: 0.99
+gae_lambda: 0.95
+target_kl: 0.05
+mode_entropy: 0.005
+skill_entropy: 0.005
+command_entropy: 0.005

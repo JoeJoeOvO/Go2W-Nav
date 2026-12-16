@@ -6,32 +6,11 @@ __pycache__/
 build/
 dist/
 /outputs/*
-!/outputs/sota_model/
 logs/
 *.pt
 *.onnx
 
-# Publish SOTA models and unified workflow entry points.
-!/outputs/sota_model/**/*.pt
-!/outputs/sota_model/**/*.onnx
-/scripts/*
-!/scripts/train_skill.py
-!/scripts/play_gait.py
-!/scripts/play_climb.py
-!/scripts/play_jump.py
-!/scripts/collect_skill_actions.py
-!/scripts/train_ae.py
-!/scripts/evaluate_ae.py
-!/scripts/play_ae.py
-!/scripts/train_planner.py
-!/scripts/play_planner.py
-!/scripts/evaluate_planner.py
-!/scripts/train_conditional_flow.py
-!/scripts/evaluate_conditional_flow.py
-
-# Publish the three recorded Planner demonstrations.
-!/outputs/video/
-/outputs/video/*
-!/outputs/video/planner_20261210_162319.mp4
-!/outputs/video/planner_20261210_162953.mp4
-!/outputs/video/planner_20261210_164430.mp4
+# Release models and archived skill snapshots only.
+!/models/skills/**/*.pt
+!/models/skills/**/*.onnx
+!/artifacts/skills/**/*.pt

@@ -1,0 +1,11 @@
+terrain: hf_pyramid_slope_inv
+geometry:
+  rise: 0.12
+  increment: 0.056
+course:
+  window_size: 8
+  promote_wins: 6
+  demote_wins: 2
+  hold_steps: 15
+  support_steps: 10
+reward: {}

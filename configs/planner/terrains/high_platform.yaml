@@ -1,0 +1,16 @@
+terrain: high_platform
+geometry:
+  heights:
+  - 0.2
+  - 0.25
+  - 0.3
+  - 0.4
+  - 0.5
+  - 0.6
+course:
+  window_size: 8
+  promote_wins: 6
+  demote_wins: 2
+  hold_steps: 15
+  support_steps: 10
+reward: {}

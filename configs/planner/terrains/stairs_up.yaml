@@ -1,0 +1,11 @@
+terrain: pyramid_stairs_inv
+geometry:
+  height: 0.05
+  increment: 0.03
+course:
+  window_size: 8
+  promote_wins: 6
+  demote_wins: 2
+  hold_steps: 15
+  support_steps: 10
+reward: {}

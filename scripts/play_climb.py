@@ -15,8 +15,6 @@ parser.add_argument("--checkpoint", type=Path, required=True)
 parser.add_argument("--seconds", type=float, default=45)
 parser.add_argument("--cycles", type=int, default=0, help="0 repeats until the window closes")
 parser.add_argument("--sweep", action="store_true", help="use the former automatic speed/platform sweep in the GUI")
-parser.add_argument("--ae", type=Path)
-parser.add_argument("--record-latents", type=Path)
 parser.add_argument("--small-scene-buffers", action="store_true")
 parser.add_argument("--platform-seed", type=int, default=20261203)
 parser.add_argument("--platform-count", type=int, default=7)
@@ -29,8 +27,6 @@ AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 if args.seconds <= 0 or args.cycles < 0 or not args.checkpoint.is_file():
     parser.error("Provide an existing checkpoint, positive seconds and nonnegative cycles")
-if args.record_latents and not args.ae:
-    parser.error("--record-latents requires --ae")
 if not 2 <= args.platform_count <= 7:
     parser.error("--platform-count must be between 2 and 7")
 if not 0.0 < args.min_platform_height < args.max_platform_height:
@@ -93,7 +89,7 @@ try:
         command_limits.lin_vel_y = (0.0, 0.0)
         command_limits.heading = (0.0, 0.0)
         if args.small_scene_buffers:
-            from go2w_nav.terrain_free_loco.evaluation.latent_recording import configure_small_scene
+            from go2w_nav.terrain_free_loco.evaluation.small_scene import configure_small_scene
 
             configure_small_scene(cfg)
         wrapped = RslRlVecEnvWrapper(gym.make(task, cfg=cfg), clip_actions=agent_cfg.clip_actions)
@@ -235,11 +231,6 @@ try:
     policy.load_state_dict(state["model_state_dict"], strict=True)
     policy.eval()
 
-    adapter = None
-    if args.ae:
-        from go2w_nav.terrain_free_loco.evaluation.latent_recording import LatentRecorder
-
-        adapter = LatentRecorder(args.ae, args.checkpoint, "climb", args.device, args.record_latents)
 
     endings = PlaybackEndings()
     control = None
@@ -418,8 +409,6 @@ try:
             term._update_command()
             obs = env.get_observations()
             action = policy.act_inference(obs)
-            if adapter:
-                action = adapter(action, term.command, case if sweep_mode else applied_revision)
             obs, _, done, _ = env.step(action)
             if endings.record(done, env.unwrapped.termination_manager) and not args.headless:
                 ending_label.text = endings.label()
@@ -444,14 +433,6 @@ try:
             if not args.headless:
                 time.sleep(max(0, env.unwrapped.step_dt - (time.monotonic() - tick)))
 
-    if adapter:
-        adapter.save(
-            complete=sweep_mode and args.cycles > 0 and step >= args.cycles * len(speed_cases) * steps_per_case,
-            speeds=list(speed_cases) if sweep_mode else [current_speed],
-            platform_height=None if sweep_mode else current_height,
-            heading=0.0,
-            **endings.metadata(),
-        )
     print(f"CLIMB_PLAY_OK steps={step} {endings.summary()}", flush=True)
     env.close()
 except Exception:

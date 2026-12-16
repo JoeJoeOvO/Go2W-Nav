@@ -1,0 +1,221 @@
+"""Single-terrain training and evaluation contracts."""
+
+import json
+import math
+from copy import deepcopy
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+CONFIG_ROOT = Path(__file__).resolve().parents[3] / "configs/planner"
+PROFILE_NAMES = {
+    "pyramid_stairs_inv": "stairs_up",
+    "pyramid_stairs": "stairs_down",
+    "hf_pyramid_slope_inv": "slope_up",
+    "hf_pyramid_slope": "slope_down",
+}
+
+NINE_FAMILIES = (
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "gap",
+    "low_pass",
+    "high_platform",
+)
+TERRAINS = (*NINE_FAMILIES, "flat")
+SPLITS = {"train": 0, "validation": 1, "test": 2}
+VERSION = "go2w-skill-v2/10hz/70+3/12-3-4"
+DT = 0.02
+SUBSTEPS = 5
+LEVELS = 6
+
+
+@dataclass
+class Rewards:
+    progress: float = 0.5
+    intermediate: float = 5.0
+    finish: float = 20.0
+    failure: float = 5.0
+    time: float = 0.2
+    target_speed: float = 1.0
+    speed: float = 2.0
+    load: float = 0.1
+    angular: float = 0.02
+    impact: float = 0.1
+
+
+@dataclass
+class CourseConfig:
+    window_size: int = 8
+    promote_wins: int = 6
+    demote_wins: int = 2
+    hold_steps: int = 15
+    support_steps: int = 10
+
+    def validate(self):
+        if any(type(v) is not int for v in vars(self).values()):
+            raise ValueError("Course counts must be integers")
+        if (
+            not 0 <= self.demote_wins < self.promote_wins <= self.window_size
+            or not 1 <= self.support_steps <= self.hold_steps
+        ):
+            raise ValueError("Invalid episode thresholds or support window")
+
+
+def read_mapping(path):
+    text = path.read_text(encoding="utf-8")
+    values = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    if not isinstance(values, dict):
+        raise ValueError(f"Expected a mapping in {path}")
+    return values
+
+
+@lru_cache(maxsize=None)
+def _profile(terrain):
+    if terrain not in TERRAINS:
+        raise ValueError(f"Unknown terrain {terrain}")
+    profile = read_mapping(CONFIG_ROOT / "terrains" / (PROFILE_NAMES.get(terrain, terrain) + ".yaml"))
+    if profile.get("terrain") != terrain:
+        raise ValueError(f"Wrong terrain in profile for {terrain}")
+    return profile
+
+
+def default_geometry(terrain):
+    return deepcopy(_profile(terrain)["geometry"])
+
+
+# The original 10 Hz checkpoints predate configurable meshes. Keep their geometry
+# independent of any subsequent edits to terrain profiles.
+_LEGACY_GEOMETRY = {
+    "boxes": {"height": 0.05, "increment": 0.03},
+    "flat": {},
+    "gap": {"widths": [0.4, 0.4, 0.45, 0.5, 0.55, 0.6], "depth": 1.0},
+    "high_platform": {"heights": [0.2, 0.25, 0.3, 0.4, 0.5, 0.6]},
+    "low_pass": {"clearance": 0.65, "decrement": 0.05},
+    "random_rough": {"amplitude": 0.015, "increment": 0.007},
+    "hf_pyramid_slope": {"rise": 0.12, "increment": 0.056},
+    "hf_pyramid_slope_inv": {"rise": 0.12, "increment": 0.056},
+    "pyramid_stairs": {"height": 0.05, "increment": 0.03},
+    "pyramid_stairs_inv": {"height": 0.05, "increment": 0.03},
+}
+
+
+def resolve_run(terrain, path, saved):
+    """Resume never merges fresh YAML into a saved experiment."""
+    if saved is not None:
+        settings = deepcopy(saved["config"])
+        if "geometry" not in settings:
+            settings["geometry"] = deepcopy(_LEGACY_GEOMETRY[settings["terrain"]])
+        return settings, deepcopy(saved["ppo"])
+    overlay = read_mapping(path) if path else {}
+    if terrain and overlay.get("terrain", terrain) != terrain:
+        if "geometry" in overlay:
+            raise ValueError("--terrain conflicts with terrain-specific geometry")
+        overlay["terrain"] = terrain
+    terrain = terrain or overlay.get("terrain")
+    if not terrain:
+        raise ValueError("Specify a terrain")
+    settings = {}
+    for values in (
+        read_mapping(CONFIG_ROOT / "base.yaml"),
+        read_mapping(CONFIG_ROOT / "skills.yaml"),
+        read_mapping(CONFIG_ROOT / "perception.yaml"),
+        _profile(terrain),
+        overlay,
+    ):
+        for key, value in values.items():
+            if key in ("reward", "course", "geometry", "ppo"):
+                settings[key] = {**settings.get(key, {}), **deepcopy(value)}
+            else:
+                settings[key] = value
+    ppo = {**read_mapping(CONFIG_ROOT / "ppo.yaml"), **settings.pop("ppo", {})}
+    return settings, ppo
+
+
+@dataclass
+class PlannerConfig:
+    terrain: str = "flat"
+    num_envs: int = 160
+    seed: int = 42
+    rank: int = 0
+    map_seed: int = 123
+    variants: int = 4
+    split: str = "train"
+    initial_level: int = 0
+    curriculum: bool = True
+    single_robot_playback: bool = False
+    timeout: float = 30.0
+    categorical_gait: bool = False
+    rolling_hold: float = 0.4
+    pointcloud_dr: bool = False
+    vision_delay_min_steps: int = -1
+    vision_delay_max_steps: int = -1
+    scan_delta: bool = True
+    sensor_batch_size: int = 256
+    reward: Rewards = field(default_factory=Rewards)
+
+    geometry: dict = field(default_factory=dict)
+    course: CourseConfig = field(default_factory=CourseConfig)
+
+    def __post_init__(self):
+        if self.terrain in TERRAINS and self.terrain != "flat" and not self.geometry:
+            self.geometry = default_geometry(self.terrain)
+
+    @classmethod
+    def from_mapping(cls, values):
+        return cls(
+            **{
+                **values,
+                "reward": Rewards(**values.get("reward", {})),
+                "course": CourseConfig(**values.get("course", {})),
+            }
+        )
+
+    def validate(self):
+        if self.terrain not in TERRAINS or self.split not in SPLITS:
+            raise ValueError("Select one terrain and one layout split")
+        if not 0 <= self.initial_level < LEVELS or self.split != "train" and self.curriculum:
+            raise ValueError("Invalid level or curriculum on held-out split")
+        if min(self.num_envs, self.variants, self.sensor_batch_size) < 1 or self.timeout < 0.1 or self.rolling_hold < 0:
+            raise ValueError("Invalid environment size or time budget")
+        lo, hi = self.vision_delay_min_steps, self.vision_delay_max_steps
+        if (lo, hi) != (-1, -1) and not 0 <= lo <= hi <= SUBSTEPS:
+            raise ValueError("Delivery delay must be 0..5 low-level ticks")
+
+        self.course.validate()
+        for key, val in vars(self.reward).items():
+            if type(val) not in (int, float) or not math.isfinite(val):
+                raise ValueError(f"Invalid reward {key}")
+        shapes = {
+            "gap": {"widths", "depth"},
+            "high_platform": {"heights"},
+            "low_pass": {"clearance", "decrement"},
+            "random_rough": {"amplitude", "increment"},
+            "flat": set(),
+        }
+        expected = shapes.get(self.terrain, {"rise" if "slope" in self.terrain else "height", "increment"})
+        if set(self.geometry) != expected:
+            raise ValueError(f"Expected {expected} for {self.terrain}")
+        for key, val in self.geometry.items():
+            vector = key in ("widths", "heights")
+            vals = val if vector else [val]
+            if (
+                not isinstance(vals, (list, tuple))
+                or len(vals) != (LEVELS if vector else 1)
+                or any(
+                    type(x) not in (float, int)
+                    or not math.isfinite(x)
+                    or x < 0
+                    or (x == 0 and key not in {"increment", "decrement"})
+                    for x in vals
+                )
+            ):
+                raise ValueError(f"Invalid {key} for {self.terrain}")
+        if self.terrain == "low_pass" and self.geometry["clearance"] - (LEVELS - 1) * self.geometry["decrement"] <= 0:
+            raise ValueError("Nonpositive clearance")

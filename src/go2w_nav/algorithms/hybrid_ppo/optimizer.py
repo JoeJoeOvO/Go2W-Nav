@@ -1,0 +1,84 @@
+"""Hybrid PPO with sample-weighted distributed updates."""
+
+import torch
+
+from ..common import distributed as dd
+from .loss import ppo_loss_terms
+
+
+def update(model, frames, args, data, optimizer):
+    adv = data["adv"]
+    device = adv.device
+    moments = dd.summed(torch.stack((adv.sum(), adv.square().sum(), adv.new_tensor(len(adv)))))
+    if not moments[2]:
+        return {"updates": 0}
+    mean = moments[0] / moments[2]
+    data["adv"] = (adv - mean) / ((moments[1] / moments[2] - mean.square()).clamp_min(0) + 1e-8).sqrt()
+    # Identical number of collectives even when some ranks have only locked jumps.
+    batches = torch.tensor((len(adv) + args.batch_size - 1) // args.batch_size, device=device)
+    if dd.active():
+        torch.distributed.all_reduce(batches, op=torch.distributed.ReduceOp.MAX)
+    sums = adv.new_zeros(9)
+    updates = 0
+    stop = False
+    for _ in range(args.epochs):
+        for ids in torch.randperm(len(adv), device=device).tensor_split(int(batches)):
+            optimizer.zero_grad(set_to_none=True)
+            if len(ids):
+                b = {k: v[ids] for k, v in data.items()}
+                b["occ"] = frames[b["occ_id"].to(frames.device)].to(device)
+                prob, value, entropy = model.evaluate(
+                    b,
+                    b["skill"],
+                    b["raw_command"],
+                    b["allowed"],
+                    return_entropy_components=True,
+                    command_mask=b["command_mask"],
+                )
+                bonus = (
+                    args.skill_entropy * entropy["skill"]
+                    + args.command_entropy * entropy["command"]
+                    + args.mode_entropy * entropy["mode"]
+                )
+                losses = ppo_loss_terms(prob, value, b["log_prob"], b["value"], b["returns"], b["adv"], bonus)
+                totals = torch.stack(
+                    (
+                        *losses,
+                        entropy["skill"].mean(),
+                        entropy["command"].mean(),
+                        entropy["mode"].mean(),
+                        adv.new_ones(()),
+                    )
+                ).detach() * len(ids)
+            else:
+                totals = torch.zeros_like(sums)
+            dd.summed(totals)
+            if not totals.isfinite().all():
+                raise FloatingPointError("Invalid PPO loss")
+            sums += totals
+            if totals[3] > args.target_kl * totals[-1]:
+                stop = True
+                break
+            if len(ids):
+                (losses[0] * (len(ids) / totals[-1])).backward()
+            else:
+                for param in model.parameters():
+                    param.grad = torch.zeros_like(param)
+            if dd.active():
+                dd.sync_gradients(model.parameters())
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
+            optimizer.step()
+            updates += 1
+        if stop:
+            break
+    names = (
+        "loss",
+        "policy_loss",
+        "value_loss",
+        "kl",
+        "clip_fraction",
+        "skill_entropy",
+        "command_entropy",
+        "mode_entropy",
+    )
+    return dict(zip(names, (sums[:-1] / sums[-1]).tolist()), updates=updates, early_stop=stop)

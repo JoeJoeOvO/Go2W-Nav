@@ -1,1 +1,1 @@
-"""Offline action-space diagnostics and closed-loop evaluation utilities."""
+"""Utilities for direct playback of frozen Go2W skills."""
