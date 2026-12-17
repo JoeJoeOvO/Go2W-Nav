@@ -137,7 +137,13 @@ class FrozenSkills:
             if not len(ids):
                 continue
             decoded = decode_command(index, normalized[ids], tensors=self._command_tensors)
-            if self.legacy and index == 2:
+            if index == 2 and not self.legacy:
+                # Snapshot the last delivered vx before replacing the command. Climb uses its ramped vx.
+                previous_vx = torch.where(self.skill[ids] == 0, self.command[ids, 0], self.vx_slew[ids])
+                vx = previous_vx.clamp(0.2, 2.0)
+                self.vx_slew[ids] = vx
+                decoded = torch.cat((vx[:, None], decoded), -1)
+            elif index == 2:
                 vx = self.robot.data.root_lin_vel_b[ids, 0]
                 decoded[:, 0] = decoded[:, 0].clamp((vx - 0.25).clamp_min(0.2), (vx + 0.25).clamp_max(1.5))
             if index == 0:
@@ -169,9 +175,10 @@ class FrozenSkills:
                     self.jump_completed,
                 ):
                     value[ids] = 0
-        if switched.any():
-            sw_ids = switched.nonzero().flatten()
-            # Only Climb and Jump use vx_slew. Gait consumes its decoded command directly.
+        # Only Climb and legacy Jump initialize their speed ramp from measured motion.
+        ramp = switched & ((self.skill == 1) | ((self.skill == 2) & self.legacy))
+        if ramp.any():
+            sw_ids = ramp.nonzero().flatten()
             vx_upper = torch.where(self.skill[sw_ids] == 2, 1.5, 1.0)
             self.vx_slew[sw_ids] = torch.minimum(self.robot.data.root_lin_vel_b[sw_ids, 0].clamp_min(-1.0), vx_upper)
         self._groups = [*groups, (self.skill == 2).nonzero().flatten()]
@@ -187,7 +194,6 @@ class FrozenSkills:
         )
         return torch.cat(
             (
-                data.root_lin_vel_b,
                 data.root_ang_vel_b * 0.2,
                 data.projected_gravity_b,
                 data.joint_pos[:, self.legs] - data.default_joint_pos[:, self.legs],

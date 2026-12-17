@@ -150,3 +150,13 @@ def test_json_commands_and_resume_without_profiles(tmp_path, monkeypatch):
 def test_bad_ppo_settings(invalid):
     with pytest.raises(ValueError):
         apply_ppo(SimpleNamespace(**dict.fromkeys(DEFAULTS)), invalid)
+
+
+def test_base_collision_cost_for_new_and_saved_runs():
+    for name in TERRAINS:
+        settings, ppo = resolve_run(name, None, None)
+        assert settings["reward"]["base_collision"] == 2.0
+    del settings["reward"]["base_collision"]
+    restored, _ = resolve_run(None, None, {"config": settings, "ppo": ppo})
+    assert PlannerConfig.from_mapping(restored).reward.base_collision == 0.0
+    assert "base_collision" not in settings["reward"]

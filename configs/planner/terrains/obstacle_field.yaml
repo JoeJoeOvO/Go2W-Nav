@@ -1,0 +1,12 @@
+terrain: obstacle_field
+geometry:
+  counts: [12, 18, 24, 30, 36, 44]
+  widths: [1.45, 1.35, 1.26, 1.18, 1.10, 1.02]
+  height: 2.0
+course:
+  window_size: 8
+  promote_wins: 6
+  demote_wins: 2
+  hold_steps: 15
+  support_steps: 10
+reward: {}

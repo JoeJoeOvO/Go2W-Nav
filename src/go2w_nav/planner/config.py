@@ -29,9 +29,10 @@ NINE_FAMILIES = (
     "low_pass",
     "high_platform",
 )
-TERRAINS = (*NINE_FAMILIES, "flat")
+NEW_FAMILIES = ("bar", "slanted_landing", "stepping_stones", "boulder", "double_bridge", "obstacle_field")
+TERRAINS = (*NINE_FAMILIES, "flat", *NEW_FAMILIES)
 SPLITS = {"train": 0, "validation": 1, "test": 2}
-VERSION = "go2w-skill-v2/10hz/70+3/12-3-4"
+VERSION = "go2w-skill-v3/10hz/67+3/12-3-3"
 DT = 0.02
 SUBSTEPS = 5
 LEVELS = 6
@@ -48,6 +49,7 @@ class Rewards:
     load: float = 0.1
     angular: float = 0.02
     impact: float = 0.1
+    base_collision: float = 2.0
 
 
 @dataclass
@@ -121,7 +123,9 @@ def resolve_run(terrain, path, saved):
     """Resume never merges fresh YAML into a saved experiment."""
     if saved is not None:
         settings = deepcopy(saved["config"])
-        reward = settings.get("reward", {})
+        reward = settings.setdefault("reward", {})
+        # Preserve the scoring of checkpoints from before the onset penalty.
+        reward.setdefault("base_collision", 0.0)
         if "speed" in reward or "target_speed" in reward:
             reward.pop("speed", None)
             reward.pop("target_speed", None)
@@ -130,7 +134,10 @@ def resolve_run(terrain, path, saved):
                 stacklevel=2,
             )
         if "geometry" not in settings:
-            settings["geometry"] = deepcopy(_LEGACY_GEOMETRY[settings["terrain"]])
+            terrain_key = settings["terrain"]
+            settings["geometry"] = (
+                deepcopy(_LEGACY_GEOMETRY[terrain_key]) if terrain_key in _LEGACY_GEOMETRY else default_geometry(terrain_key)
+            )
         settings.setdefault("course", {}).setdefault("goal_radii", None)
         settings.setdefault("legacy_skill_commands", True)
         settings.setdefault("randomize_navigation", False)
@@ -233,6 +240,12 @@ class PlannerConfig:
             "low_pass": {"clearance", "decrement"},
             "random_rough": {"amplitude", "increment"},
             "flat": set(),
+            "bar": {"heights", "thickness"},
+            "slanted_landing": {"widths", "angles_deg", "depth", "deck"},
+            "stepping_stones": {"counts", "sides", "gaps", "offsets", "depth"},
+            "boulder": {"heights", "top_spans"},
+            "double_bridge": {"widths", "distances", "spacing", "depth"},
+            "obstacle_field": {"counts", "widths", "height"},
         }
         if "slope" in self.terrain:
             # Checkpoints saved before the angle curriculum specify vertical rise in metres.
@@ -242,7 +255,7 @@ class PlannerConfig:
         if set(self.geometry) != expected:
             raise ValueError(f"Expected {expected} for {self.terrain}")
         for key, val in self.geometry.items():
-            vector = key in ("widths", "heights", "angles_deg")
+            vector = key in ("widths", "heights", "angles_deg", "counts", "sides", "offsets", "gaps", "distances", "top_spans")
             vals = val if vector else [val]
             if (
                 not isinstance(vals, (list, tuple))
@@ -252,7 +265,8 @@ class PlannerConfig:
                     or not math.isfinite(x)
                     or x < 0
                     or (key == "angles_deg" and x >= 90)
-                    or (x == 0 and key not in {"increment", "decrement"})
+                    or (key == "counts" and type(x) is not int)
+                    or (x == 0 and key not in {"increment", "decrement", "offsets"})
                     for x in vals
                 )
             ):

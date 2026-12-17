@@ -38,9 +38,12 @@ def jump_command(u, tensors):
     if tensors is None:
         tensors = jump_tensors(u)
     low, high = tensors["jump_low"], tensors["jump_high"]
+    if "jump_goals" not in tensors:
+        return low + (u[:, :3] + 1) * (high - low) / 2
+
+    # Historical four-output decoder, only for the original goal bank.
     command = torch.cat((0.85 + 0.65 * u[:, :1], low + (u[:, 1:4] + 1) * (high - low) / 2), -1)
-    if "jump_goals" in tensors:
-        goals = tensors["jump_goals"]
-        distance = ((command[:, None, 1:4] - goals[None]) / tensors["jump_scale"]).square().sum(-1)
-        command[:, 1:4] = goals[distance.argmin(-1)]
+    goals = tensors["jump_goals"]
+    distance = ((command[:, None, 1:4] - goals[None]) / tensors["jump_scale"]).square().sum(-1)
+    command[:, 1:4] = goals[distance.argmin(-1)]
     return command

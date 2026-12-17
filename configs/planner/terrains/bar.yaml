@@ -1,0 +1,11 @@
+terrain: bar
+geometry:
+  heights: [0.04, 0.08, 0.12, 0.16, 0.20, 0.24]
+  thickness: 0.02
+course:
+  window_size: 8
+  promote_wins: 6
+  demote_wins: 2
+  hold_steps: 15
+  support_steps: 10
+reward: {}

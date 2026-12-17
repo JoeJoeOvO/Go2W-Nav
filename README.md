@@ -105,7 +105,7 @@ python scripts/planner/train_planner.py --headless --device cuda:0 \
   --output outputs/planner/skill_v2/gap_s42
 ```
 
-从下表选择一个 `--terrain`。`flat` 单独用于调试。`--config` 支持 [YAML 地形配置](configs/planner/terrains/) 和 JSON 覆盖参数，例如 `{"terrain":"high_platform","reward":{"progress":0.8}}`，每次运行的实际参数写入 `config.json`。正式对照需固定奖励与任务预算。
+从下表选择一个 `--terrain`。`--config` 支持 [YAML 地形配置](configs/planner/terrains/) 和 JSON 覆盖参数，例如 `{"terrain":"high_platform","reward":{"progress":0.8}}`，每次运行的实际参数写入 `config.json`。正式对照需固定奖励与任务预算。
 
 | 任务 | 参数 |
 | --- | --- |
@@ -113,6 +113,9 @@ python scripts/planner/train_planner.py --headless --device cuda:0 \
 | 粗糙地面、方块 | `random_rough`、`boxes` |
 | 上楼、下楼 | `pyramid_stairs_inv`、`pyramid_stairs` |
 | 上坡、下坡 | `hf_pyramid_slope_inv`、`hf_pyramid_slope` |
+| 平地、横杆、侧斜坡落脚跳 | `flat`、`bar`、`slanted_landing` |
+| 梅花桩、巨石攀爬 | `stepping_stones`、`boulder` |
+| 双独木桥、密集柱群 | `double_bridge`、`obstacle_field` |
 
 - 默认使用连续 Gait 指令。新训练加 `--categorical-gait` 可以单独学习 Rolling、Trot、Bound 分类，底层仍使用同一个 Gait Actor。
 - 默认使用 4 维扫描位姿差。`--no-scan-delta` 用于新训消融。`--pointcloud-dr` 开启点云扰动和默认 1–2 个底层步延迟。`--vision-delay 1 2` 可以独立设置延迟。

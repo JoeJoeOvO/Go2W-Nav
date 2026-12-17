@@ -5,7 +5,7 @@ import torch
 from go2w_nav.planner.config import NINE_FAMILIES, PlannerConfig, Rewards
 from go2w_nav.tasks.navigation.curriculum import curriculum
 from go2w_nav.tasks.navigation.gates import Course
-from go2w_nav.tasks.navigation.goals import NAVIGATION
+from go2w_nav.tasks.navigation.goals import navigation_bounds
 from go2w_nav.tasks.rewards.manager import reward_terms
 from go2w_nav.tasks.terrains import make_lane
 
@@ -159,7 +159,7 @@ def test_random_routes_by_level_and_partial_reset(terrain):
     c.reset(ids, levels, variants)
     spawn, goals = c.spawn.clone(), c.targets.clone()
     x, y, yaw = spawn.unbind(-1)
-    bounds = torch.tensor(NAVIGATION)[levels]
+    bounds = torch.tensor(navigation_bounds(terrain))[levels]
     edge = c.edges[c.tile]
     assert ((x >= 0.85) & (x <= edge - 1.25)).all()
     assert (y.abs() <= bounds[:, 1]).all()
@@ -230,6 +230,7 @@ def test_uncapped_signed_progress_and_no_speed_penalty():
         torch.zeros(5, 3),
         torch.zeros(5, 16),
         torch.zeros(5, 4),
+        base_collision=no_event,
     )
     assert "speed" not in costs
     torch.testing.assert_close(costs["progress"], 0.5 * progress)
@@ -241,8 +242,8 @@ def test_legacy_speed_terms_restore_only_cap_and_horizontal_speed_cost():
     velocity = torch.tensor([[3., 0., 0.], [0., 0.5, 0.], [-1., 0., 1.], [0., 0., 4.]])
     off = torch.zeros(4, dtype=torch.bool)
     args = (progress, off, off, off, velocity, torch.ones(4, 3), torch.ones(4, 16), torch.ones(4, 4))
-    new = reward_terms(Rewards(), *args)
-    old = reward_terms(Rewards(legacy_speed_terms=True), *args)
+    new = reward_terms(Rewards(), *args, base_collision=off)
+    old = reward_terms(Rewards(legacy_speed_terms=True), *args, base_collision=off)
     torch.testing.assert_close(old["progress"], torch.tensor([0.01, 0.005, -0.02, 0.0]))
     torch.testing.assert_close(old["speed"], torch.tensor([-0.16, -0.01, 0.0, -0.04]))
     for key in new.keys() - {"progress"}:
@@ -263,6 +264,7 @@ def test_timeout_cost_once_and_gate_replaces_target_without_bonus():
         torch.zeros(1, 3),
         torch.zeros(1, 16),
         torch.zeros(1, 4),
+        base_collision=torch.zeros_like(failed),
     )
     assert sum(costs.values()).item() == pytest.approx(-5.004)
 
@@ -277,3 +279,32 @@ def test_full_episodes_drive_curriculum_only():
     assert l.tolist() == [1, 2, 4, 5] and e.tolist() == [0, 0, 7, 0] and w.tolist() == [0, 0, 7, 0]
     with pytest.raises(ValueError):
         PlannerConfig(terrain="mixed").validate()
+
+
+def test_base_impact_is_once_per_contact_even_between_controller_ticks():
+    from go2w_nav.tasks.rewards.contact import base_collision_onset
+
+    was_touching = torch.zeros(3, dtype=torch.bool)
+    off = torch.zeros_like(was_touching)
+    z = torch.zeros(3)
+    history = torch.zeros(3, 4, 3)
+    history[0, 2, :2] = 0.8  # One transient sample with norm > 1 N.
+    history[1, :, 2] = 1.0  # Exactly at threshold.
+    history[2, :, 0] = -100
+
+    def tick(forces):
+        nonlocal was_touching
+        hit, was_touching = base_collision_onset(forces, was_touching)
+        costs = reward_terms(
+            Rewards(), z, off, off, off, torch.zeros(3, 3), torch.zeros(3, 3),
+            torch.zeros(3, 16), torch.zeros(3, 4), base_collision=hit,
+        )
+        return costs["base_collision"].tolist()
+
+    assert tick(history) == [-2, 0, -2]
+    for _ in range(6):
+        assert tick(history) == [0, 0, 0]
+    was_touching[0] = False  # Reset only the first environment.
+    assert tick(history) == [-2, 0, 0]
+    assert tick(torch.zeros_like(history)) == [0, 0, 0]
+    assert tick(history) == [-2, 0, -2]

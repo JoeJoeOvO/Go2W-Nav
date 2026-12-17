@@ -5,9 +5,9 @@ from .motion import motion_terms
 from .navigation import navigation_terms
 
 
-def reward_terms(r, progress, gate, win, failed, velocity, angular, load, forces):
+def reward_terms(r, progress, gate, win, failed, velocity, angular, load, forces, *, base_collision):
     return {
         **navigation_terms(r, progress, gate, win, failed),
         **motion_terms(r, velocity, angular, load),
-        **contact_terms(r, forces),
+        **contact_terms(r, forces, base_collision),
     }

@@ -6,20 +6,31 @@ from ..terrains import SPAWN
 # Rows N0..N5. Metres and degrees. The last two columns bound the gap approach.
 #   start dx, |y|, yaw, |goal y|, exit dx min/max, bearing, inner dx, approach min, crossing
 NAVIGATION = (
-    (0.12, 0.12,  6, 0.12, 0.9, 1.2, 12, 0.12, 3.9,  6),
-    (0.30, 0.30, 14, 0.30, 0.8, 1.5, 24, 0.20, 3.3, 12),
-    (0.55, 0.55, 24, 0.50, 0.8, 1.9, 36, 0.28, 2.8, 18),
-    (0.80, 0.80, 38, 0.75, 0.8, 2.4, 52, 0.34, 2.2, 25),
-    (1.10, 1.00, 55, 0.95, 0.8, 2.9, 70, 0.40, 1.7, 32),
-    (1.40, 1.20, 75, 1.10, 0.8, 3.5, 85, 0.45, 1.3, 38),
+    (0.12, 0.15,  6, 0.15, 0.9, 1.2, 12, 0.12, 3.9,  6),
+    (0.30, 0.45, 14, 0.45, 0.8, 1.5, 24, 0.20, 3.3, 12),
+    (0.55, 0.85, 24, 0.85, 0.8, 1.9, 36, 0.28, 2.8, 18),
+    (0.80, 1.25, 38, 1.25, 0.8, 2.4, 52, 0.34, 2.2, 25),
+    (1.10, 1.70, 55, 1.70, 0.8, 2.9, 70, 0.40, 1.7, 32),
+    (1.40, 2.10, 75, 2.10, 0.8, 3.5, 85, 0.45, 1.3, 38),
 )
 
 
-def sample_route(terrain, bounds, edge, gates):
+# Keep the narrower route where extra space would bypass an obstacle or miss a constrained approach.
+NARROW_ROUTES = frozenset({"low_pass", "boxes", "double_bridge", "obstacle_field"})
+NARROW_Y = ((0.12, 0.12), (0.30, 0.30), (0.55, 0.50), (0.80, 0.75), (1.00, 0.95), (1.20, 1.10))
+
+
+def navigation_bounds(terrain):
+    if terrain not in NARROW_ROUTES:
+        return NAVIGATION
+    return tuple((r[0], dy, r[2], gy, *r[4:]) for r, (dy, gy) in zip(NAVIGATION, NARROW_Y))
+
+
+def sample_route(terrain, bounds, edge, gates, *, summit_half_width=None):
     """Sample the spawn and all targets together, in the same lane frame as support."""
     dx, dy, yaw, gy, near, far, bearing, inner, approach, crossing = bounds.unbind(-1)
     u = torch.rand((len(edge), 7), device=edge.device)
-    if terrain == "gap":
+    if terrain in ("gap", "slanted_landing"):
         left = (edge - 4.9).clamp_min(0.85)
         right = edge - approach
     else:
@@ -39,9 +50,15 @@ def sample_route(terrain, bounds, edge, gates):
     goals[:, :, 2] = gates[:, :, 1]
     goals[:, -1, 0] = exit_x
     ymin, ymax = -gy, gy
-    if terrain == "gap":
+    if terrain in ("gap", "slanted_landing"):
         lateral = (exit_x - x) * torch.deg2rad(crossing).tan()
         ymin, ymax = torch.maximum(ymin, y - lateral), torch.minimum(ymax, y + lateral)
+    elif terrain == "boulder":
+        from ..terrains.boulder import WHEEL_MARGIN
+
+        room = (gates[:, 0, 3] - gates[:, 0, 2]) / 2 - WHEEL_MARGIN
+        goals[:, 0, 0] = gates[:, 0, 0] + (2 * u[:, 3] - 1) * torch.minimum(inner, room)
+        goals[:, 0, 1] = (2 * u[:, 4] - 1) * torch.minimum(gy, summit_half_width - WHEEL_MARGIN)
     elif terrain in ("high_platform", "low_pass"):
         goals[:, 0, 0] = gates[:, 0, 0] + (2 * u[:, 3] - 1) * inner
         inner_y = gy if terrain == "high_platform" else gy * 0.75

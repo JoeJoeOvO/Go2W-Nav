@@ -116,6 +116,8 @@ def main(play=False):
         settings, ppo = resolve_run(args.terrain, args.config, saved)
         apply_ppo(args, ppo)
         cfg = PlannerConfig.from_mapping(settings)
+        if cfg.legacy_skill_commands:
+            raise ValueError("The three-output Jump head is incompatible with legacy_skill_commands")
         cfg.rank = rank
         for name in ("terrain", "num_envs", "pointcloud_dr", "seed"):
             if getattr(args, name) is not None:

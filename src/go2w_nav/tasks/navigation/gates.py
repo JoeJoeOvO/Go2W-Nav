@@ -4,8 +4,8 @@ from go2w_nav.planner.config import DT, LEVELS
 
 from ..terminations import physical_failures
 from ..terrains import make_lane
-from .goals import NAVIGATION, current_goal, sample_route
-from .support import Support
+from .goals import NARROW_ROUTES, current_goal, navigation_bounds, sample_route
+from .support import Support, summit_height
 
 
 class Course:
@@ -16,15 +16,37 @@ class Course:
             for l in range(LEVELS)
             for v in range(c.variants)
         ]
-        self.table = torch.tensor([a.gates for a in lanes], device=ids.device)
+        # Stone counts vary across levels. Right-align
+        # the exit at the last slot for sampling, but never require padded gates.
+        counts = [len(a.gates) for a in lanes]
+        self.counts = torch.tensor(counts, device=ids.device)
+        width = max(counts)
+        self.table = torch.tensor(
+            [a.gates + [a.gates[-1]] * (width - len(a.gates)) for a in lanes], device=ids.device, dtype=torch.float32
+        )
+        self.surfaces = None
+        self.touch_intermediates = c.terrain in ("stepping_stones", "slanted_landing")
+        if self.touch_intermediates or c.terrain == "boulder":
+            self.surfaces = self.table.new_tensor(
+                [a.surfaces + [a.surfaces[-1]] * (width - len(a.gates)) for a in lanes]
+            )
+        self.summit_planes = None
+        if c.terrain == "boulder":
+            size = max(len(a.summit_planes) for a in lanes)
+            self.summit_planes = self.table.new_tensor(
+                [a.summit_planes + [a.summit_planes[-1]] * (size - len(a.summit_planes)) for a in lanes]
+            )
         self.pits = torch.tensor([a.pit for a in lanes], device=ids.device)
+        self.exit_pits = None
+        if c.terrain == "slanted_landing":
+            self.exit_pits = self.table.new_tensor([a.exit_pit for a in lanes])
         self.tile = torch.zeros_like(ids)
         self.stage = torch.zeros_like(ids)
         self.ids = ids
-        self.randomized = c.randomize_navigation and c.terrain != "flat"
+        self.randomized = c.randomize_navigation or c.terrain == "double_bridge"
         if self.randomized:
             self.edges = self.table.new_tensor([lane.obstacle_start for lane in lanes])
-            self.bounds = self.table.new_tensor(NAVIGATION)
+            self.bounds = self.table.new_tensor(navigation_bounds(c.terrain))
             self.targets = self.table.new_zeros(len(ids), self.table.shape[1], 3)
             self.route_gates = self.table.new_zeros(len(ids), *self.table.shape[1:])
             self.spawn = self.table.new_zeros(len(ids), 3)
@@ -32,7 +54,8 @@ class Course:
         if c.course.goal_radii is not None:
             self.radii = torch.tensor(c.course.goal_radii, device=ids.device, dtype=torch.float32)
             self.goal_radius = torch.zeros_like(ids, dtype=torch.float32)
-        self.support = Support(ids, c.course)
+        self.half_width = 1.5 if c.terrain in NARROW_ROUTES else 2.5
+        self.support = Support(ids, c.course, half_width=self.half_width)
         self.unstable = torch.zeros_like(ids)
         self.inverted = torch.zeros_like(ids)
         self.body_load = torch.zeros_like(ids)
@@ -45,10 +68,51 @@ class Course:
             self.goal_radius[ids] = self.radii[nav]
         if self.randomized:
             gates = self.table[tile]
-            spawn, goals = sample_route(self.c.terrain, self.bounds[nav], self.edges[tile], gates)
+            if self.c.terrain == "flat":
+                from ..terrains.flat import LATERAL
+
+                spawn = gates.new_zeros((len(ids), 3))
+                spawn[:, 0] = self.edges[tile] - 2.5
+                goals = current_goal(gates[:, 0])[:, None]
+                goals[:, 0, 1] = (torch.rand_like(level, dtype=torch.float32) * 2 - 1) * gates.new_tensor(LATERAL)[nav]
+            elif self.c.terrain in ("double_bridge", "obstacle_field"):
+                spawn = gates.new_zeros((len(ids), 3))
+                goals = current_goal(gates[:, 0])[:, None]
+                if self.c.terrain == "double_bridge":
+                    from ..terrains.double_bridge import APPROACH
+
+                    spawn[:, 0] = self.edges[tile] - APPROACH
+                    spawn[:, 2] = torch.pi / 2
+                    if self.c.randomize_navigation:
+                        spawn[torch.rand_like(spawn[:, 0]) < 0.5, 2] *= -1
+                else:
+                    spawn[:, 0] = gates[:, 0, 0] - 12.4
+            else:
+                half_width = None if self.summit_planes is None else self.surfaces[tile, 0, 1]
+                spawn, goals = sample_route(
+                    self.c.terrain, self.bounds[nav], self.edges[tile], gates, summit_half_width=half_width
+                )
+                if self.summit_planes is not None:
+                    goals[:, 0, 2] = summit_height(self.summit_planes[tile], goals[:, :1, :2])[:, 0]
+                    gates[:, 0, 1] = goals[:, 0, 2]
+                elif self.touch_intermediates:
+                    # Preserve the physical gate centres, including the offset
+                    # of each stone. Only the exit is randomly sampled.
+                    end = torch.arange(gates.size(1), device=ids.device)[None] >= self.counts[tile, None] - 1
+                    goals[:, :, 0] = torch.where(end, goals[:, -1:, 0], gates[:, :, 0])
+                    goals[:, :, 1] = torch.where(end, goals[:, -1:, 1], self.surfaces[tile, :, 0])
+                    direction = torch.atan2(goals[:, 0, 1] - spawn[:, 1], goals[:, 0, 0] - spawn[:, 0])
+                    cone = self.bounds[nav, 6].deg2rad()
+                    spawn[:, 2] = spawn[:, 2].clamp(direction - cone, direction + cone)
             gates[:, :, 0] = goals[:, :, 0]
             # Extend only the far end of the exit pad for the longest routes.
-            gates[:, -1, 3] = torch.maximum(gates[:, -1, 3], goals[:, -1, 0] + 0.45)
+            if self.surfaces is None:
+                gates[:, :, 3] = torch.maximum(gates[:, :, 3], goals[:, :, 0] + 0.45)
+            else:
+                # Keep each intermediate surface at its actual physical extent.
+                exit_idx = self.counts[tile] - 1
+                rows = torch.arange(len(ids), device=ids.device)
+                gates[rows, exit_idx, 3] = torch.maximum(gates[rows, exit_idx, 3], goals[rows, exit_idx, 0] + 0.45)
             self.spawn[ids], self.targets[ids], self.route_gates[ids] = spawn, goals, gates
         for value in (self.stage, self.unstable, self.inverted, self.body_load, self.support.age, self.support.window):
             value[ids] = 0
@@ -62,20 +126,28 @@ class Course:
     def goal(self):
         if self.randomized:
             return self.targets[self.ids, self.stage]
-        return current_goal(self.gate)
+        goal = current_goal(self.gate)
+        if self.surfaces is not None:
+            goal[:, 1] = self.surfaces[self.tile, self.stage, 0]
+        return goal
 
     def advance(self, root, feet, contacts, gz, vz, base_load, steps, alive, *, goal_distance=None):
         target = self.gate
-        gate = self.support.check(target, root, feet, contacts, gz, vz)
+        surface = None if self.surfaces is None else self.surfaces[self.tile, self.stage]
+        planes = None if self.summit_planes is None else self.summit_planes[self.tile]
+        last = self.stage + 1 == self.counts[self.tile]
+        touch_only = ~last if self.touch_intermediates else None
+        gate = self.support.check(target, root, feet, contacts, gz, vz, surface, planes, touch_only=touch_only)
         # Keep the support history independent of the current distance to the waypoint.
         if self.radii is not None:
             if goal_distance is None:
                 goal_distance = (self.goal() - root)[:, :2].norm(dim=-1)
-            gate &= goal_distance <= self.goal_radius
+            near = goal_distance <= self.goal_radius
+            gate &= near if touch_only is None else (near | touch_only)
         flags = physical_failures(self, root, feet, contacts, gz, vz, base_load)
         unsafe = torch.stack(list(flags.values())).any(0)
         gate &= alive & ~unsafe
-        win = gate & (self.stage + 1 == self.table.shape[1])
+        win = gate & last
         flags["timeout"] = (steps >= round(self.c.timeout / DT)) & ~win
         failed = alive & (unsafe | flags["timeout"])
         gate &= ~failed

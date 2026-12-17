@@ -6,10 +6,17 @@ import numpy as np
 
 from go2w_nav.planner.config import LEVELS, SPLITS, default_geometry
 
-from . import boxes, flat, gap, high_platform, low_pass, random_rough, slope, stairs
+from . import bar, boulder, boxes, flat, gap, high_platform, low_pass, obstacle_field, random_rough
+from . import double_bridge, slanted_landing, slope, stairs, stepping_stones
 from .base import SIZE, SPAWN, Lane
 
 BUILDERS = {
+    "bar": bar.build,
+    "boulder": boulder.build,
+    "obstacle_field": obstacle_field.build,
+    "double_bridge": double_bridge.build,
+    "slanted_landing": slanted_landing.build,
+    "stepping_stones": stepping_stones.build,
     "gap": gap.build,
     "high_platform": high_platform.build,
     "low_pass": low_pass.build,
@@ -27,7 +34,7 @@ def make_lane(terrain, level, variant, seed, split, geometry=None):
     rng = np.random.default_rng([seed, SPLITS[split], level, variant])
     # Keep the canonical training layout. Held-out courses translate the whole obstacle.
     shift = 0.0 if split == "train" and variant == 0 else rng.uniform(-0.35, 0.35)
-    lane = Lane(obstacle_start=(6.0 if terrain == "gap" else 4.0) + shift)
+    lane = Lane(obstacle_start=(6.0 if terrain in ("gap", "slanted_landing") else 4.0) + shift)
     params = default_geometry(terrain) if geometry is None else geometry
     BUILDERS[terrain](lane, terrain, level, shift, rng, params)
     return lane

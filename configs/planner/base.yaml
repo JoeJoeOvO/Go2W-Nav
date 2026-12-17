@@ -15,3 +15,4 @@ reward:
   load: 0.1
   angular: 0.02
   impact: 0.1
+  base_collision: 2.0

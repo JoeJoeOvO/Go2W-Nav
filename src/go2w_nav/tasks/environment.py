@@ -23,6 +23,7 @@ from .events import navigation_events
 from .navigation.curriculum import curriculum
 from .navigation.gates import Course
 from .observations import observation
+from .rewards.contact import base_collision_onset
 from .rewards.manager import reward_terms
 from .terrains import SPAWN, terrain_config
 
@@ -40,13 +41,16 @@ class NavigationEnv:
         scene.terrain.terrain_type = "generator"
         scene.terrain.terrain_generator = terrain_config(config)
         scene.terrain.max_init_terrain_level = 0
+        # Keep all physics samples in one control tick, including transient impacts.
+        decimation = 4
         scene.contact_forces.update_period = 0.005
+        scene.contact_forces.history_length = decimation
         for motor in scene.robot.actuators.values():
             if not isinstance(motor, UnitreeActuatorCfg) or (motor.min_delay, motor.max_delay) != (1, 4):
                 raise ValueError("All motors must use UnitreeActuatorCfg with delays 1..4")
         events = navigation_events()
         cfg = ManagerBasedEnvCfg(
-            scene=scene, actions=Go2WActionsCfg(), observations=SimpleNamespace(), events=events, decimation=4
+            scene=scene, actions=Go2WActionsCfg(), observations=SimpleNamespace(), events=events, decimation=decimation
         )
         cfg.seed = config.seed + config.rank * 100003
         cfg.sim.dt, cfg.sim.render_interval, cfg.sim.device = 0.005, 4, device
@@ -97,7 +101,8 @@ class NavigationEnv:
             track_pose=True,
         )
         self.occ = self.vision_queue.occ
-        self.base_ids, _ = self.contact.find_bodies("base")
+        (self.base_id,), _ = self.contact.find_bodies("base")
+        self.base_touching = torch.zeros_like(self.ids, dtype=torch.bool)
         self.foot_ids, foot_names = self.contact.find_bodies(".*_foot")
         self.wheel_ids, _ = self.robot.find_bodies(foot_names, preserve_order=True)
         prim = self.env.sim.stage.GetPrimAtPath("/World/ground/terrain")
@@ -169,6 +174,7 @@ class NavigationEnv:
         self.robot.write_root_pose_to_sim(state[:, :7], env_ids=ids)
         self.robot.write_root_velocity_to_sim(state[:, 7:], env_ids=ids)
         self.steps[ids] = 0
+        self.base_touching[ids] = False
         self.episode_return[ids] = 0
         self.skills.reset(ids)
         self.grid.reset(ids)
@@ -215,7 +221,11 @@ class NavigationEnv:
             root = d.root_pos_w - self.origin
             nonfinite |= ~torch.isfinite(root).all()
             feet = d.body_pos_w[:, self.wheel_ids] - self.origin[:, None]
-            force = self.contact.data.net_forces_w.norm(dim=-1)
+            contact = self.contact.data
+            force = contact.net_forces_w.norm(dim=-1)
+            base_collision, self.base_touching = base_collision_onset(
+                contact.net_forces_w_history[:, :, self.base_id], self.base_touching
+            )
             forces = force[:, self.foot_ids]
             # Arrival and progress must use the same goal, even on a gate transition.
             goal_distance = (goal - root)[:, :2].norm(dim=-1)
@@ -225,7 +235,7 @@ class NavigationEnv:
                 forces > 1,
                 d.projected_gravity_b[:, 2],
                 d.root_lin_vel_w[:, 2],
-                force[:, self.base_ids].sum(-1) / self.mass,
+                force[:, self.base_id] / self.mass,
                 self.steps,
                 alive,
                 goal_distance=goal_distance,
@@ -241,6 +251,7 @@ class NavigationEnv:
                 d.root_ang_vel_b,
                 d.applied_torque / d.joint_effort_limits.clamp_min(1.0),
                 forces / self.mass[:, None],
+                base_collision=base_collision,
             )
             for key, value in terms.items():
                 add("reward_" + key, value * alive)

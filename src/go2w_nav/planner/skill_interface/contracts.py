@@ -6,10 +6,10 @@ from .climb import climb_command
 from .gait import gait_bounds, gait_command
 from .jump import jump_command, jump_tensors
 
-CMD_DIMS = (12, 3, 4)
+CMD_DIMS = (12, 3, 3)
 SKILL_NAMES = ("gait", "climb", "jump")
-GAIT_PROPRIO_DIM = 70
-GAIT_REMAINING_INDEX = 62
+GAIT_PROPRIO_DIM = 67
+GAIT_REMAINING_INDEX = GAIT_PROPRIO_DIM - 8  # Remaining time, six gait parameters, busy flag.
 
 
 def command_tensors(reference, legacy=False):

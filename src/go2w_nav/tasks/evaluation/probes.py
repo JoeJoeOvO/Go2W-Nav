@@ -2,9 +2,11 @@ def probe(name, allowed, started, *, legacy=False, steps=None):
     """Prescribed calibration commands. Not reachable from training or scored as a Planner."""
     import torch
 
+    from go2w_nav.planner.skill_interface.gait import GAIT_VX_LIMIT
+
     command = torch.zeros(len(allowed), 12, device=allowed.device)
     skill = torch.zeros_like(started, dtype=torch.long)
-    command[:, 0] = 0.75 if legacy else 0.25  # Preserve 0.75 m/s Gait calibration.
+    command[:, 0] = 0.75 if legacy else 0.75 / GAIT_VX_LIMIT
     command[:, 8] = 1
     if name == "climb":
         skill.fill_(1)

@@ -13,6 +13,7 @@ from go2w_nav.perception.config import LocalGridSpec
 from go2w_nav.perception.occupancy import _points_to_occupied_grid_torch, points_to_occupied_grid
 from go2w_nav.perception.sliding_window import SlidingWindowPointCloudGrid
 from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+from go2w_nav.planner.skill_interface.contracts import GAIT_PROPRIO_DIM
 
 
 def test_warp_voxelizer_and_sliding_window_match_torch_reference_on_gpu():
@@ -61,7 +62,7 @@ def test_option_stream_matches_smdp_in_window_and_carries_across_iterations():
     packed0 = frames0.pack(raw_occ)
 
     def make_obs(busy_flags):
-        proprio = torch.zeros(n, 70)
+        proprio = torch.zeros(n, GAIT_PROPRIO_DIM)
         proprio[:, -1] = busy_flags.float()
         return {"proprio": proprio, "goal": torch.zeros(n, 3), "scan_delta": torch.zeros(n, 4)}
 
@@ -199,7 +200,7 @@ def test_bf16_compile_preserves_state_dict_and_updates_cleanly_on_gpu():
     frames = PackedOccupancy(n, raw_occ)
     frames.write(0, raw_occ)
     obs = {
-        "proprio": torch.zeros(n, 70, device=device),
+        "proprio": torch.zeros(n, GAIT_PROPRIO_DIM, device=device),
         "goal": torch.randn(n, 3, device=device),
         "scan_delta": torch.randn(n, 4, device=device),
         "occ": raw_occ,
