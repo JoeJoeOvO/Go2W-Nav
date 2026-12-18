@@ -1,0 +1,23 @@
+# Machine-specific settings, secrets and recordings
+*.local
+.env
+.env.*
+*.pem
+*.key
+*.pcap*
+*.db3
+*.mcap
+*.bag
+*.raw
+*.npz
+*.g2wvox
+*.bin
+*.engine
+*.log
+/data/
+/models/
+/recordings/
+/ros2_ws/install/
+/ros2_ws/log/
+.cache/
+.tmp/
