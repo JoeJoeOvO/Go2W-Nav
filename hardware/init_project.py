@@ -32,6 +32,8 @@ cd "$GO2W_ROOT" || exit 1
 if [[ -r /opt/ros/foxy/setup.bash ]]; then
     source /opt/ros/foxy/setup.bash </dev/null || exit 2
 fi
+overlay="$GO2W_ROOT/standalone-v1/localization/install/local_setup.bash"
+if [[ -f "$overlay" ]]; then source "$overlay" </dev/null || exit 2; fi
 export VIRTUAL_ENV="$GO2W_ROOT/.venv"
 export PATH="$VIRTUAL_ENV/bin:$PATH"
 export PS1='(Go2W-Parkour) \w $ '
@@ -64,9 +66,10 @@ DOC = """# Go2W-Parkour 机载工作区
 在普通 SSH 窗口运行 bash /home/unitree/Go2W-Parkour/scripts/enter.sh 进入子终端。
 运行 exit 退出，附加 --check 可只做环境核对。子终端中的 ~ 指向项目内 .home。
 目录为脚本和数据分区。ros2_ws/src 用于项目自己的 ROS 2 包。
-仅加载系统 Foxy，新的进程默认使用本机 ROS 域 67，不自动加载其他工作空间。
-项目不启动驱动、不接管控制、不使用共享网络端口，未安装运动或定位程序。
-既有只读状态探测在项目终端之外单独运行。不要修改他人的禾赛驱动、启动项或时钟。
+仅加载系统 Foxy 及本项目独立构建的消息包，默认使用本机 ROS 域 67。
+进入项目环境不会启动驱动或控制器。独立工具入口为 standalone-v1/tools/onboard.bash。
+状态读取仅通过独立入口启用域 0 的只读订阅。不要修改他人的禾赛驱动、启动项或时钟。
+从普通 SSH 终端运行 bash /home/unitree/Go2W-Parkour/standalone-v1/tools/onboard.bash audit 可检查独立依赖。
 同一账号仍能访问彼此文件。网络端口、硬件及算力仍共享。
 """
 

@@ -10,6 +10,8 @@ exec timeout 90s /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 USER=unitree LO
     ROS_DOMAIN_ID=67 ROS_LOCALHOST_ONLY=1 OPENBLAS_NUM_THREADS=1 \
     /bin/bash --noprofile --norc -c '
     source /opt/ros/foxy/setup.bash </dev/null || exit 2
+    overlay="$GO2W_ROOT/standalone-v1/localization/install/local_setup.bash"
+    if [ -f "$overlay" ]; then source "$overlay" </dev/null || exit 2; fi
     export VIRTUAL_ENV="$GO2W_ROOT/.venv"
     export PATH="$VIRTUAL_ENV/bin:$PATH"
     cd / || exit 1

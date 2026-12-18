@@ -96,11 +96,11 @@ class Samples:
             for i in [i for i,d in enumerate(dt) if d <= 0][:3]:
                 print('  异常附近 tick', self.ticks[max(i-1,0):i+3],
                       '两次回调相隔 %.3f ms' % ((self.times[i+1]-self.times[i])/1e6))
-        print('数值合格且 tick 严格递增 %d 条，另排除非新消息 %d 条' %
+        print('数值合格且 tick 严格递增 %d 条，按 tick 规则排除 %d 条' %
               (len(self.accepted), sum(self.bins)-len(self.accepted)))
         for stride in (1, 5):
             counts = [sum(self.fresh[i:i+stride]) for i in range(0, len(self.fresh), stride)]
-            print('%d ms 窗口 %d 个，新消息最少/最多 %d/%d 条，空窗 %d' %
+            print('%d ms 窗口 %d 个，递增消息最少/最多 %d/%d 条，空窗 %d' %
                   (stride*20, len(counts), min(counts), max(counts), counts.count(0)))
         ages = self.ages()
         if ages:

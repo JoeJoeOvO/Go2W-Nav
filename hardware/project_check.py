@@ -34,44 +34,6 @@ def report(label, fn, *args):
         print(label, '待核对', type(exc).__name__, str(exc).split('\n')[0][:120])
 
 
-def probe_unitree():
-    """Try only the installed message package in a disposable child process."""
-    if importlib.util.find_spec('unitree_go') is not None:
-        return
-    install = Path('/home/unitree/cyclonedds_ws/install')
-    paths = [base / sub / 'python3.8' / suffix
-             for base in (install / 'unitree_go', install)
-             for sub in ('lib', 'local/lib')
-             for suffix in ('site-packages', 'dist-packages')
-             if (base / sub / 'python3.8' / suffix / 'unitree_go/msg').is_dir()]
-    if len(paths) != 1:
-        print('原厂消息目录候选数', len(paths), '跳过额外检查。')
-        return
-    package = paths[0]
-    lib = package.parents[2] / 'lib'
-    if lib.parent.name == 'local':
-        lib = lib.parent.parent / 'lib'
-    env = os.environ.copy()
-    for key, folder in [('PYTHONPATH', package), ('LD_LIBRARY_PATH', lib)]:
-        env[key] = os.pathsep.join(filter(None, [env.get(key), str(folder)]))
-    print('=== 仅子进程临时读取原厂消息包 ===', package, flush=True)
-    code = """
-from rclpy.serialization import serialize_message, deserialize_message
-from unitree_go.msg import LowState, SportModeState
-for cls in (LowState, SportModeState):
-    msg = deserialize_message(serialize_message(cls()), cls)
-    if not isinstance(msg, cls):
-        raise ValueError('消息类型不符')
-    print(cls.__name__, '内存编解码通过')
-"""
-    result = subprocess.run([sys.executable, '-B', '-c', code], env=env, cwd='/',
-                            capture_output=True, text=True, timeout=10)
-    if result.returncode:
-        print('原厂消息临时检查待核对', result.returncode, result.stderr.strip()[-180:])
-    else:
-        print(result.stdout.strip())
-
-
 def main():
     root = Path('/home/unitree/Go2W-Parkour')
     if (Path(sys.prefix) != root/'.venv' or sys.prefix == sys.base_prefix
@@ -84,10 +46,6 @@ def main():
                           ('nav_msgs', 'Odometry'), ('unitree_go', 'LowState'),
                           ('unitree_go', 'SportModeState')]:
         report(name, message, package, name)
-    try:
-        probe_unitree()
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        print('原厂消息检查未完成', type(exc).__name__)
     print('=== 仅查可见性，未加载模型或使用 GPU ===')
     for name in ('torch', 'tensorrt', 'onnxruntime', 'livox_ros_driver2'):
         print(name, '可见' if importlib.util.find_spec(name) else '项目内未找到')

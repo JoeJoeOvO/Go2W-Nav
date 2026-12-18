@@ -41,18 +41,7 @@ orin_ssh() {
         "unitree@$host" "$@"
 }
 
-# Only the two telemetry readers use the existing ROS environment.
-read_ros_state() {
-    orin_ssh 'timeout 22s bash --noprofile --norc -c "
-    cd / || exit 1
-    export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 PYTHONIOENCODING=utf-8
-    source /opt/ros/foxy/setup.bash </dev/null || exit 1
-    if test -r ~/cyclonedds_ws/install/local_setup.bash; then
-        source ~/cyclonedds_ws/install/local_setup.bash </dev/null || exit 1
-    fi
-    if test -d ~/cyclonedds_ws/install/rmw_cyclonedds_cpp || test -f /opt/ros/foxy/lib/librmw_cyclonedds_cpp.so; then
-        export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-    fi
-    exec /usr/bin/python3 -Bu -
-    "' < "$1"
+# Clean remote environment is created by the deployed entry point.
+project_run() {
+    orin_ssh "/bin/bash /home/unitree/Go2W-Parkour/standalone-v1/tools/onboard.bash $*"
 }
