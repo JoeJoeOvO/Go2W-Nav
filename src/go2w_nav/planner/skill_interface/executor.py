@@ -146,6 +146,11 @@ class FrozenSkills:
         self.jump_failed.zero_()
         available = ~self.busy
         switched = available & (self.skill != skill)
+        if not self.archive_jump:
+            # Gait delivers command[:, 0] directly. Read it before replacing the command.
+            entering_climb = switched & (skill == 1)
+            previous_vx = self.command[:, 0].clamp(-1.0, self.climb_vx_max)
+            self.vx_slew.copy_(torch.where(entering_climb, previous_vx, self.vx_slew))
         groups = []
         for index in range(len(self.models)):
             ids = (available & (skill == index)).nonzero().flatten()
@@ -194,12 +199,14 @@ class FrozenSkills:
                     self.jump_completed,
                 ):
                     value[ids] = 0
-        # Only Climb and legacy Jump initialize their speed ramp from measured motion.
-        ramp = switched & ((self.skill == 1) | ((self.skill == 2) & self.legacy))
-        if ramp.any():
-            sw_ids = ramp.nonzero().flatten()
-            vx_upper = torch.where(self.skill[sw_ids] == 2, 1.5, self.climb_vx_max)
-            self.vx_slew[sw_ids] = torch.minimum(self.robot.data.root_lin_vel_b[sw_ids, 0].clamp_min(-1.0), vx_upper)
+        if self.archive_jump:
+            # Preserve the measured-speed handoff for archived three-skill replays.
+            ramp = switched & ((self.skill == 1) | ((self.skill == 2) & self.legacy))
+            if ramp.any():
+                sw_ids = ramp.nonzero().flatten()
+                vx_upper = torch.where(self.skill[sw_ids] == 2, 1.5, self.climb_vx_max)
+                measured = self.robot.data.root_lin_vel_b[sw_ids, 0]
+                self.vx_slew[sw_ids] = torch.minimum(measured.clamp_min(-1.0), vx_upper)
         self._groups = [*groups, (self.skill == 2).nonzero().flatten()] if self.archive_jump else groups
 
     def proprio(self):

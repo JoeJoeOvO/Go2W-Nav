@@ -24,7 +24,8 @@ class Offline(unittest.TestCase):
         self.assertEqual(trace.shape, (80,33))
         self.assertEqual([d["skill"] for d in rows], [0]*4 + [1]*2 + [0]*8 + [1]*2)
         self.assertEqual([rows[k]["proprio"][0,54:57].argmax().item() for k in (1,7,11)], [0,1,2])
-        torch.testing.assert_close(trace[20:30,-1], .3 + .04*torch.arange(1,11))
+        for start in (20, 70):
+            torch.testing.assert_close(trace[start:start+10,-1], .4 + .04*torch.arange(1,11))
         torch.testing.assert_close(rows[0]["goal"], torch.tensor([[2.,0.,-.45]]))
         for i, row in enumerate(rows):
             prev = trace[5*i-1,:16] if i else torch.zeros(16)
@@ -43,9 +44,14 @@ class Offline(unittest.TestCase):
         s.select(g, -torch.ones(1,12))
         torch.testing.assert_close(s.command[:,4:10], before[:,4:10])
         self.assertEqual(s.command[0,0], -2)
-        for v, start in ((-3.,-1.), (3.,1.5)):
+        for v, start in ((-2.,-1.), (2.,1.5), (.75,.75), (None,0.)):
             s.reset(torch.tensor([0]))
-            s.robot.data.root_lin_vel_b = torch.tensor([[v,0.,0.]])
+            if v is not None:
+                cmd = torch.zeros(1,12)
+                cmd[0,0], cmd[0,8] = v / 2, 1.
+                s.select(g, cmd)
+                for _ in range(20):
+                    s.after_step()
             s.select(c, torch.full((1,12), 2.))
             self.assertEqual(s.vx_slew.item(), start)
             torch.testing.assert_close(s.command[0,:3], torch.tensor([1.5,0.,math.pi]))
@@ -101,6 +107,8 @@ class Offline(unittest.TestCase):
             return read_record(f)
         rows, _ = replay(record(NAMES))
         torch.testing.assert_close(rows[1]["delta"], torch.tensor([[.006,.000012,0.,.004]]), atol=1e-6, rtol=0)
+        r["vx_com_b"] = torch.full((10,), -1.)
+        self.assertNotIn("vx_com_b", record(NAMES))
         with self.assertRaisesRegex(ValueError,"order"):
             record(NAMES[::-1])
 
@@ -115,7 +123,7 @@ class Offline(unittest.TestCase):
                     validate_record(r)
         for key, value in (("delivered_ns", 301_000_000),
                            ("estop", True), ("valid", False), ("q", torch.nan), ("quat_w",0.),
-                           ("vx_com_b", torch.nan), ("ranges", torch.nan), ("t_ns",0)):
+                           ("ranges", torch.nan), ("t_ns",0)):
             with self.subTest(key=key):
                 r = synthetic(20)
                 r[key][15 if len(r[key]) == 20 else 3] = value

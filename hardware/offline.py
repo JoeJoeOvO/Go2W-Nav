@@ -33,7 +33,7 @@ def synthetic(n=80):
     return dict(t_ns=stamps, state_ns=stamps.clone(), odom_ns=stamps.clone(),
                 scan_ns=stamps[::5].clone(), delivered_ns=stamps[::5].clone(),
                 pos_w=pos, quat_w=quat, scan_pos_w=pos[::5].clone(), scan_quat_w=quat[::5].clone(),
-                omega_b=torch.stack((zero, zero, zero+.2), 1), vx_com_b=zero+.3,
+                omega_b=torch.stack((zero, zero, zero+.2), 1),
                 q=Q0+.01*a.sin(), dq=.03*a.cos(), ranges=ranges,
                 goal_w=torch.tensor([[2., 0., 0.]]).repeat(n//5, 1),
                 valid=torch.ones(n, dtype=torch.bool), estop=torch.zeros(n, dtype=torch.bool))
@@ -43,14 +43,14 @@ def read_record(path):
     with np.load(path, allow_pickle=False) as data:
         require(data["schema"].item() == "go2w-offline-1", "record format")
         require(data["names"].tolist() == NAMES, "joint order")
-        return {k: torch.from_numpy(data[k]) for k in data.files if k not in ("schema", "names")}
+        return {k: torch.from_numpy(data[k]) for k in data.files if k not in ("schema", "names", "vx_com_b")}
 
 
 def validate_record(r):
     n = len(r["t_ns"])
     require(n >= 5 and n % 5 == 0, "whole 100 ms windows required")
     m = n // 5
-    for k, shape in dict(pos_w=(n,3), quat_w=(n,4), omega_b=(n,3), vx_com_b=(n,),
+    for k, shape in dict(pos_w=(n,3), quat_w=(n,4), omega_b=(n,3),
                          q=(n,16), dq=(n,16), scan_pos_w=(m,3), scan_quat_w=(m,4),
                          goal_w=(m,3), ranges=(m,3840)).items():
         x = r[k]
@@ -126,7 +126,6 @@ def replay(r, model=None):
         d.root_pos_w, d.root_quat_w = r["pos_w"][i:i+1], r["quat_w"][i:i+1]
         d.root_ang_vel_b = r["omega_b"][i:i+1]
         d.projected_gravity_b = -quat_to_matrix(d.root_quat_w)[:,2,:]
-        d.root_lin_vel_b = r["vx_com_b"][i:i+1,None]
         d.joint_pos, d.joint_vel = r["q"][i:i+1], r["dq"][i:i+1]
         if i % 5 == 0:
             j = i // 5

@@ -230,6 +230,34 @@ def test_bound_probe_is_gait_and_jump_is_not_a_planner_command():
     assert gait[0, 7] > gait[0, 5] and gait[0, 8] == 0.5
 
 
+@pytest.mark.parametrize("archive", [False, True])
+def test_climb_handoff_in_batched_selection(archive):
+    # Fast Gait, reverse Gait, reset, continuing Climb and Climb -> Gait.
+    n = 5
+    skills = FrozenSkills.__new__(FrozenSkills)
+    skills.archive_jump = archive
+    skills.models = [None] * (3 if archive else 2)
+    skills.legacy = skills.categorical_gait = False
+    skills.climb_vx_max, skills.rolling_hold = 1.5, 0.4
+    skills.env = SimpleNamespace(num_envs=n, device="cpu")
+    if archive:
+        skills.robot = SimpleNamespace(data=SimpleNamespace(root_lin_vel_b=torch.full((n, 3), 0.25)))
+    skills._allowed = None
+    skills.skill = torch.tensor([0, 0, 0, 1, 1])
+    skills.command = torch.zeros(n, 12)
+    skills.command[:, 0] = torch.tensor([2., -2., 0., 1.2, 1.])
+    skills.vx_slew = torch.tensor([0.1, 0.3, 0., 0.56, 1.4])
+    skills._command_tensors = command_tensors(skills.command, archive_jump=archive)
+    skills.gait_remaining, skills.phase = torch.zeros(n), torch.zeros(n)
+    for key in ("locked", "jump_completed", "jump_failed"):
+        setattr(skills, key, torch.zeros(n, dtype=torch.bool))
+
+    skills.select(torch.tensor([1, 1, 1, 1, 0]), torch.zeros(n, 12))
+    start = [0.25] * 3 if archive else [1.5, -1., 0.]
+    torch.testing.assert_close(skills.vx_slew[:4], torch.tensor([*start, 0.56]))
+    torch.testing.assert_close(skills.command[:, 0], torch.tensor([1., 1., 1., 1., 0.]))
+
+
 def test_jump_inherits_delivered_vx_and_holds_active_command():
     # Previous commands: fast Gait, reverse, reset, ramping Climb, consecutive Jump.
     n = 5

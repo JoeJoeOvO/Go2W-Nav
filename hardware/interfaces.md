@@ -52,7 +52,7 @@ python -B offline.py --record "$ALIGNED_NPZ" --planner "$TRUSTED_CHECKPOINT" --s
 两个技能 logits 经 allowed 掩码再取最大，选中分支均值经 tanh，传给执行器的命令宽度补齐到 12。下列范围是仿真命令解码，不能推定硬件安全边界。
 
 - Gait 命令依次为 vx ±2 m/s、vy ±1 m/s、wz ±π rad/s、高度 0.22–0.46 m、频率 1.5–4 Hz、三相位、支撑比例、摆腿高度 0–0.10 m、Roll/Pitch 各 ±20°（输入 rad）。Rolling 频率置 2.5，支撑比 1，相位参数、摆高和时钟清零，保持 0.4 s。Trot/Bound 由最近相位模板及受限偏移确定，支撑比 0.5，保持一周期。保持时锁定 [4:10]，只允许 Gait，速度、高度和姿态可改。
-- Climb 命令为 vx 0.5–1.5 m/s、vy 恒零、wz ±π rad/s。切入以 `root_lin_vel_b[:,0]` 初始化至 [−1,1.5]，随后每个底层步最多改变 0.04 m/s，包括切入首步。连续选中不重新初始化。按 Isaac Lab 的 `ArticulationData.root_com_lin_vel_b` 定义，位姿取 root link，速度取 root **质心**并转到 B 系。若里程计给出 S 点速度，先统一坐标和时刻，再用 v_C=v_S+ω×(p_C−p_S) 校正杆臂。轮速、目标速度和世界系 X 速度均不可直接替代。定位重置、速度无效和时基不明时拒绝该段记录。
+- Climb 目标命令为 vx 0.5–1.5 m/s、vy 恒零、wz ±π rad/s。切入时取上一拍下发的 Gait vx 命令（单位 m/s，未乘观测缩放系数），限幅至 [−1, 1.5] m/s 作为起点。重置后直接切入从 0 开始。自切入首步起，50 Hz 每步最多向目标变化 0.04 m/s，连续选中时沿用上一拍平滑值。双技能执行无需机身线速度估计。
 - [Skill 观测](../src/go2w_nav/planner/skill_interface/observations.py)由角速度、重力、命令、腿角偏差、关节速度偏差、上次动作组成。公共原始分量先限至 ±100，角速度和关节速度再分别乘 0.2 与 0.05。Gait 命令前四项乘 [2,2,0.25,2]，末尾追加四个时钟，共 66 项。Climb 使用斜坡后的实际速度命令，共 53 项。
 
 ## 关节和物理目标
@@ -75,11 +75,11 @@ python -B offline.py --record "$ALIGNED_NPZ" --planner "$TRUSTED_CHECKPOINT" --s
 | schema、names | Unicode 标量、[16] | schema 为 go2w-offline-1，names 必须与 [NAMES](contract.py) 一致，如 FL_hip_joint |
 | t_ns、state_ns、odom_ns | int64 [N] | 统一单调时钟，20 ms 回放时间网格及对应本体、里程计源时间 |
 | scan_ns、delivered_ns | int64 [M] | 扫描参考时刻、进入可用缓存时刻，两者依次不晚于决策。各流严格递增，每次决策须有新扫描 |
-| pos_w、quat_w、omega_b、vx_com_b | float32 [N,3]、[N,4]、[N,3]、[N] | m、单位 wxyz、rad/s、m/s。状态应在上游对齐到回放时刻 |
+| pos_w、quat_w、omega_b | float32 [N,3]、[N,4]、[N,3] | m、单位 wxyz、rad/s。状态应在上游对齐到回放时刻。旧记录中的 vx_com_b 会被忽略 |
 | q、dq | float32 [N,16] | 按资产顺序转换的绝对关节角 rad 和角速度 rad/s |
 | scan_pos_w、scan_quat_w、goal_w | float32 [M,3]、[M,4]、[M,3] | 雷达扫描参考时刻的基座位姿及决策时刻世界目标 |
 | ranges | float32 [M,3840] | 规则射线距离 m，未知填 NaN，明确无命中至量程才用 +∞，不允许整帧未知 |
-| valid、estop | bool [N] | 上游对状态、时钟、速度估计等的有效性判定和记录的急停标志。未知不得伪造为通过 |
+| valid、estop | bool [N] | 上游对本体、位姿、时钟等的有效性判定和记录的急停标志。未知不得伪造为通过 |
 
 本轮自定的**离线筛查**上限为本体 20 ms、里程计 40 ms、扫描 100 ms。数据时间倒退、超龄、非有限本体、无效状态或急停触发时整段停止，不补零续跑。上线期限需另测。该格式暂不接受重复扫描、原始异步包或跨段重置，不能用于推断原始丢帧率。请保留源消息时钟域、逐点时间/质量标志、接收时间、序号、变换树、定位有效性与复位、状态字段定义、控制权和故障记录。
 
