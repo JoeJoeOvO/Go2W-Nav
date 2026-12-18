@@ -28,7 +28,7 @@ class OptionStream:
             "command_mask": torch.zeros(n, max_cmd, dtype=torch.bool, device=device),
             "log_prob": torch.zeros(n, device=device),
             "value": torch.zeros(n, device=device),
-            "allowed": torch.zeros(n, 3, dtype=torch.bool, device=device),
+            "allowed": torch.zeros(n, len(CMD_DIMS), dtype=torch.bool, device=device),
         }
         self.active = torch.zeros(n, dtype=torch.bool, device=device)
         self.total = torch.zeros(n, device=device)

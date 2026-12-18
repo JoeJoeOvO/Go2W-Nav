@@ -4,14 +4,23 @@ import os
 
 import torch
 
-from go2w_nav.planner.config import VERSION
-from go2w_nav.planner.skill_interface.loader import HASHES
+from go2w_nav.planner.config import ARCHIVE_VERSION, VERSION
+from go2w_nav.planner.skill_interface.contracts import ARCHIVE_SKILL_NAMES, SKILL_NAMES
+from go2w_nav.planner.skill_interface.loader import ARCHIVE_HASHES, HASHES
 
 
-def load(path):
+def load(path, *, evaluation=False):
     saved = torch.load(path, map_location="cpu", weights_only=False)
-    if saved.get("version") != VERSION or saved.get("skills") != HASHES:
+    if saved.get("version") == ARCHIVE_VERSION:
+        if not evaluation:
+            raise ValueError("Three-skill checkpoints are for evaluation and replay only. Start a new dual-skill run.")
+        if saved.get("skills") != ARCHIVE_HASHES:
+            raise ValueError("Archived frozen skill hashes differ")
+    elif saved.get("version") != VERSION or saved.get("skills") != HASHES:
         raise ValueError("Checkpoint version or frozen Skill hashes mismatch. Use the matching planner.")
+    names = ARCHIVE_SKILL_NAMES if saved["version"] == ARCHIVE_VERSION else SKILL_NAMES
+    if tuple(saved.get("enabled_skills", names)) != names:
+        raise ValueError("Checkpoint skill order mismatch")
     return saved
 
 

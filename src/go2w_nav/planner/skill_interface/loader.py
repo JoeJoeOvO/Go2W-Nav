@@ -7,23 +7,24 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .contracts import SKILL_NAMES
+from .contracts import ARCHIVE_SKILL_NAMES, SKILL_NAMES
 
 WEIGHTS = Path(__file__).resolve().parents[4] / "models/skills"
-HASHES = (
+ARCHIVE_HASHES = (
     "0ff5cf75f9be19ec9dac915614893b40274d3635aacbbe2deb6b7971f297b4e1",
     "2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b",
     "36bf6f3da6a42fd72cfd8ce09d95bf2f6125f99d2735b4f4914e857e0db2dd75",
 )
+HASHES = ARCHIVE_HASHES[:len(SKILL_NAMES)]
 
 
 def load_frozen_policy(index, device, root=WEIGHTS):
-    name = SKILL_NAMES[index]
+    name = ARCHIVE_SKILL_NAMES[index]
     path = Path(root) / name
     step = (5000, 5000, 6000)[index]
     meta = json.loads((path / "provenance.json").read_text())
     file = path / f"model_{step:06d}.pt"
-    if hashlib.sha256(file.read_bytes()).hexdigest() != HASHES[index] or meta["sha256"] != HASHES[index]:
+    if hashlib.sha256(file.read_bytes()).hexdigest() != ARCHIVE_HASHES[index] or meta["sha256"] != ARCHIVE_HASHES[index]:
         raise ValueError(f"Skill checksum mismatch: {file}")
     state = torch.load(file, map_location="cpu", weights_only=False)
     if meta["task"] != state["task"] or state["task"] != f"Go2W-Nav-{name.title()}-v0" or state["updates"] != step:

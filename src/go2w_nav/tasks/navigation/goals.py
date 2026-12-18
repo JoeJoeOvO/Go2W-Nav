@@ -17,13 +17,50 @@ NAVIGATION = (
 
 # Keep the narrower route where extra space would bypass an obstacle or miss a constrained approach.
 NARROW_ROUTES = frozenset({"low_pass", "boxes", "double_bridge", "obstacle_field"})
-NARROW_Y = ((0.12, 0.12), (0.30, 0.30), (0.55, 0.50), (0.80, 0.75), (1.00, 0.95), (1.20, 1.10))
+LEGACY_NARROW_Y = ((0.12, 0.12), (0.30, 0.30), (0.55, 0.50), (0.80, 0.75), (1.00, 0.95), (1.20, 1.10))
+NARROW_Y = ((0.15, 0.15), (0.40, 0.40), (0.70, 0.70), (0.90, 0.90), (1.05, 1.05), (1.20, 1.15))
 
 
-def navigation_bounds(terrain):
+def navigation_bounds(terrain, version=2):
+    if terrain == "flat":
+        from ..terrains.flat import LATERAL
+
+        return tuple((*row[:3], gy, *row[4:]) for row, gy in zip(NAVIGATION, LATERAL))
     if terrain not in NARROW_ROUTES:
         return NAVIGATION
-    return tuple((r[0], dy, r[2], gy, *r[4:]) for r, (dy, gy) in zip(NAVIGATION, NARROW_Y))
+    limits = LEGACY_NARROW_Y if version == 1 else NARROW_Y
+    return tuple((r[0], dy, r[2], gy, *r[4:]) for r, (dy, gy) in zip(NAVIGATION, limits))
+
+
+def sample_endpoints(terrain, bounds, edge, gates):
+    """Sample on the clear approach and exit pads of single-goal routes."""
+    from ..terrains.double_bridge import APPROACH
+
+    dx, dy, yaw, gy, _, _, bearing, *_ = bounds.unbind(-1)
+    u = torch.rand((len(edge), 5), device=edge.device) * 2 - 1
+    goals = current_goal(gates[:, 0])[:, None]
+    goals[:, 0, 1] = u[:, 1] * gy
+    y = u[:, 0] * dy
+    if terrain == "flat":
+        # Translate both ends together so the level still defines the exact run length.
+        delta = u[:, 2] * (dx * 0.4).clamp_max(0.30)
+        x = edge - 2.5 + delta
+        goals[:, 0, 0] += delta
+    elif terrain == "double_bridge":
+        # Always face +X and keep the entire robot on the bank, even at N5.
+        x = (edge - APPROACH - u[:, 2].abs() * dx * 0.30).clamp_min(0.85)
+        y *= 0.25
+        goals[:, 0, 0] += u[:, 3] * (dx * 0.15)
+        return torch.stack((x, y, torch.zeros_like(x)), -1), goals
+    elif terrain == "obstacle_field":
+        # Posts end at least 0.8 m from both nominal endpoints.
+        delta = dx * 0.14
+        x = goals[:, 0, 0] - 12.4 + u[:, 2] * delta
+        goals[:, 0, 0] += u[:, 3] * delta
+    else:
+        raise ValueError(f"No endpoint sampler for {terrain}")
+    heading = sample_heading(x, y, goals, yaw, bearing, (u[:, 4] + 1) / 2)
+    return torch.stack((x, y, heading), -1), goals
 
 
 def sample_route(terrain, bounds, edge, gates, *, summit_half_width=None):
@@ -68,12 +105,16 @@ def sample_route(terrain, bounds, edge, gates, *, summit_half_width=None):
         ymin, ymax = torch.maximum(ymin, first_y - lateral), torch.minimum(ymax, first_y + lateral)
     goals[:, -1, 1] = torch.lerp(ymin, ymax, u[:, 5])
 
+    heading = sample_heading(x, y, goals, yaw, bearing, u[:, 6])
+    return torch.stack((x, y, heading), -1), goals
+
+
+def sample_heading(x, y, goals, yaw, bearing, uniform):
     # Intersect yaw limits with the forward cone about the first target.
     direction = torch.atan2(goals[:, 0, 1] - y, goals[:, 0, 0] - x)
     yaw, bearing = torch.deg2rad(yaw), torch.deg2rad(bearing)
     lo, hi = torch.maximum(-yaw, direction - bearing), torch.minimum(yaw, direction + bearing)
-    heading = torch.lerp(lo, hi, u[:, 6])
-    return torch.stack((x, y, heading), -1), goals
+    return torch.lerp(lo, hi, uniform)
 
 
 def current_goal(gate):

@@ -1,6 +1,6 @@
 # Go2W-Nav · Skill Planner
 
-本项目研究宇树 Go2W 如何复用同一组运动技能完成不同地形的导航。第一阶段固定 Gait、Climb、Jump，**每种地形独立训练一个 Planner**，在同类留出布局上验收。第二阶段研究共享策略的训练冲突，BPO 暂未接入训练。
+本项目研究宇树 Go2W 如何复用同一组运动技能完成不同地形的导航。第一阶段固定 Gait 和 Climb，**每种地形独立训练一个 Planner**，在同类留出布局上验收。第二阶段用 16 地形 Mixed PPO 研究共享策略的训练冲突，BPO 暂未接入训练。
 
 ## 从哪里开始
 
@@ -12,7 +12,7 @@
 
 每 100 ms，Planner 读取 Mid-360 局部占据栅格、当前本体状态、目标相对位置和扫描位姿差，选择一个技能并生成该技能的命令。接下来的五个 20 ms 控制步中，冻结的技能 Actor 分别读取实时本体状态并输出 16 维动作。每步进行四次物理仿真。
 
-每次只显示当前关的目标。以高台为例，机器人先在台顶站稳，随后目标切到远端地面。只有完成两关才记一次成功。奖励由运动和通关结果决定，不给特定技能、步态或切换行为加分。
+每次只显示当前关的目标。以高台为例，机器人进入台顶目标范围并触及台面后，目标切到远端地面。只有完成两关才记一次成功。奖励由运动和通关结果决定，不给特定技能、步态或切换行为加分。
 
 ## 安装
 
@@ -39,7 +39,7 @@ python -m pip install PyYAML imageio imageio-ffmpeg pillow
 | [configs/planner](configs/planner/) | 公共参数与十份地形配置，详见[覆盖规则](docs/planner.md#配置与复现)。 |
 | [tests](tests/) | 按模块组织的回归测试，结果见[验证记录](docs/validation.md)。 |
 
-新命令使用 [scripts/skill](scripts/skill/) 和 [scripts/planner](scripts/planner/)。原有 `scripts/*.py` 路径仍可用。训练数据、冻结模型与历史归档见[输出目录](docs/output_layout.md)。
+Skill 训练与回放使用 [scripts/skill](scripts/skill/)，Planner 训练、评估与回放使用 [scripts/planner](scripts/planner/)。旧命令中的 `scripts/*.py` 需改为对应子目录下的路径。训练数据、冻结模型与历史归档见[输出目录](docs/output_layout.md)。
 
 ## 已发布模型与快速回放
 
@@ -49,7 +49,7 @@ python -m pip install PyYAML imageio imageio-ffmpeg pillow
 | --- | --- |
 | Gait | `gait/model_005000.pt` |
 | Climb（新 Planner） | `climb/model_005000.pt` |
-| Jump | `jump/model_006000.pt` |
+| Jump（独立技能和旧模型回放） | `jump/model_006000.pt` |
 
 **新版 Planner 需要自行训练。** 使用[第 2 节](#2-planner-训练)的命令生成检查点，再进行导航评估或回放。
 
@@ -93,7 +93,7 @@ python scripts/skill/train_skill.py \
 
 ## 2. Planner 训练
 
-每次运行需要新的输出目录。首次使用推荐先以小批量跑通闭环，再按显存提高并行度。
+单地形与 Mixed 共用 Gait、Climb 双技能 Planner。Gait 下的 Bound 可用于跨越障碍，实际步态由策略决定。每次运行需要新的输出目录。首次使用推荐先以小批量跑通闭环，再按显存提高并行度。
 
 ```bash
 python scripts/planner/train_planner.py --headless --device cuda:0 \
@@ -102,7 +102,7 @@ python scripts/planner/train_planner.py --headless --device cuda:0 \
 
 python scripts/planner/train_planner.py --headless --device cuda:0 \
   --terrain gap --num-envs 160 --iterations 1000 --seed 42 \
-  --output outputs/planner/skill_v2/gap_s42
+  --output outputs/planner/gait_climb/single/gap
 ```
 
 从下表选择一个 `--terrain`。`--config` 支持 [YAML 地形配置](configs/planner/terrains/) 和 JSON 覆盖参数，例如 `{"terrain":"high_platform","reward":{"progress":0.8}}`，每次运行的实际参数写入 `config.json`。正式对照需固定奖励与任务预算。
@@ -119,14 +119,35 @@ python scripts/planner/train_planner.py --headless --device cuda:0 \
 
 - 默认使用连续 Gait 指令。新训练加 `--categorical-gait` 可以单独学习 Rolling、Trot、Bound 分类，底层仍使用同一个 Gait Actor。
 - 默认使用 4 维扫描位姿差。`--no-scan-delta` 用于新训消融。`--pointcloud-dr` 开启点云扰动和默认 1–2 个底层步延迟。`--vision-delay 1 2` 可以独立设置延迟。
-- 新训练默认 `--horizon 24`，另采 32 个周期计算后续收益。采样缓存按每通道每体素 1 bit 无损打包，优先保存在 GPU，`--cpu-occ` 可指定主存。显存不足时还可调低 `--batch-size`、`--num-envs` 或配置中的 `sensor_batch_size`。
+- 新训练默认 `--horizon 24 --lookahead 0`。采样缓存按每通道每体素 1 bit 无损打包，优先保存在 GPU，`--cpu-occ` 可指定主存。显存不足时还可调低 `--batch-size`、`--num-envs` 或配置中的 `sensor_batch_size`。
+
+### 16 地形 Mixed PPO
+
+`--mixed16` 在单卡上等分环境，8192 个环境对应每类 512 个。16 类使用各自的地形配置和独立课程，所有样本共同更新一个双技能策略。环境数需为 16 的倍数。分地形指标写入 `terrains/<地形 ID>/metrics.jsonl`。
+
+```bash
+RUN=outputs/planner/gait_climb/mixed1024
+python scripts/planner/train_planner.py --headless --device cuda:0 --mixed16 \
+  --num-envs 8192 --iterations 1000 --seed 42 --output "$RUN"
+python scripts/planner/evaluate_planner.py --headless --resume "$RUN/last.pt" \
+  --eval-family gap --level 5 --nav-level 5 --num-envs 32 --output "$RUN-gap-val"
+python scripts/planner/play_planner.py --root outputs/planner/gait_climb --mixed 1024 --terrain gap
+```
+
+Mixed 续训加 `--mixed16 --resume "$RUN/last.pt"`，使用单独的输出目录。旧三技能权重可用于评估和回放。新双技能训练请从头启动或使用匹配的双技能权重续训。
 
 ### 续训、评估和回放
+
+在 Isaac Lab 环境下运行 `python scripts/planner/play_planner.py` 打开[交互回放面板](docs/planner.md#planner-交互回放)。默认读取最新本地归档。右侧可切换地形、模型、轮次、地形等级和导航等级。也可以直接打开单地形权重。
+
+```bash
+python scripts/planner/play_planner.py --checkpoint outputs/planner/gait_climb/single/gap/last.pt
+```
 
 续训继承原地形、模型结构和课程状态，`--iterations` 为新增轮数。评估固定等级，默认使用验证集和确定性动作。每个环境分别完成 `--eval-attempts` 次，达到步数上限后剩余尝试记作未完成。
 
 ```bash
-RUN=outputs/planner/skill_v2/gap_s42
+RUN=outputs/planner/gait_climb/single/gap
 python scripts/planner/train_planner.py --headless --resume "$RUN/last.pt" \
   --iterations 100 --output "$RUN-continue"
 python scripts/planner/evaluate_planner.py --headless --resume "$RUN/last.pt" \
@@ -136,11 +157,11 @@ python scripts/planner/play_planner.py --headless --resume "$RUN/last.pt" \
   --level 2 --steps 300 --video --output "$RUN-replay"
 ```
 
-去掉 `--headless --video` 可在本机窗口观看。无 Planner 权重时可以用固定命令验证执行接口。以下命令用平地助跑触发一次 Jump，不能作为学习策略成绩。
+带 `--output` 的回放命令用于导出轨迹或录像。无 Planner 权重时可以用固定命令验证执行接口。以下命令在平地验证 Gait 的 Bound 步态，不能作为学习策略成绩。
 
 ```bash
-python scripts/planner/play_planner.py --headless --terrain flat --calibrate jump \
-  --steps 60 --video --output outputs/planner/skill_v2/jump_probe
+python scripts/planner/play_planner.py --headless --terrain flat --calibrate bound \
+  --steps 60 --video --output outputs/planner/skill_v2/bound_probe
 ```
 
 ### 单服务器多卡

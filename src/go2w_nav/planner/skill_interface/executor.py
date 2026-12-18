@@ -2,9 +2,9 @@
 
 import torch
 
-from go2w_nav.planner.config import SUBSTEPS
+from go2w_nav.planner.config import CLIMB_VX_MAX, SUBSTEPS
 
-from .contracts import command_tensors, decode_command
+from .contracts import SKILL_NAMES, command_tensors, decode_command
 from .gait import gait_clocks
 from .loader import load_frozen_policy
 from .observations import (
@@ -15,14 +15,18 @@ from .observations import (
 
 
 class FrozenSkills:
-    def __init__(self, env, rolling_hold=0.4, categorical_gait=False, *, legacy=False):
+    def __init__(
+        self, env, rolling_hold=0.4, categorical_gait=False, *, legacy=False, climb_vx_max=CLIMB_VX_MAX, archive_jump=False
+    ):
+        self.climb_vx_max = 1.0 if legacy else climb_vx_max
         self.legacy = legacy
         self.categorical_gait = categorical_gait
         self.env, self.robot = env, env.scene["robot"]
         self.rolling_hold = rolling_hold
         if abs(env.step_dt - 0.02) > 1e-8:
             raise ValueError("Frozen skills require 50 Hz control")
-        self.models = [load_frozen_policy(i, env.device) for i in range(3)]
+        self.archive_jump = archive_jump
+        self.models = [load_frozen_policy(i, env.device) for i in range(len(SKILL_NAMES) + int(archive_jump))]
         self.legs, _ = self.robot.find_joints([".*_hip_.*", ".*_thigh_.*", ".*_calf_.*"])
         self.joints, _ = self.robot.find_joints([".*_hip_.*", ".*_thigh_.*", ".*_calf_.*", ".*_foot_.*"])
         self.wheels, _ = self.robot.find_joints(".*_foot_.*")
@@ -62,7 +66,20 @@ class FrozenSkills:
         self._groups = None
         self._allowed = None
         self._gait_scales = self.command.new_tensor([2, 2, 0.25, 2, 1, 1, 1, 1, 1, 1, 1, 1])
-        self._command_tensors = command_tensors(self.command, legacy)
+        self._command_tensors = command_tensors(self.command, legacy, archive_jump=archive_jump)
+
+    def set_archive_jump(self, enabled):
+        """Switch replay format only at a full reset. New training never loads Jump."""
+        if enabled == self.archive_jump:
+            return
+        if enabled:
+            self.models.append(load_frozen_policy(2, self.env.device))
+        else:
+            self.models.pop()
+        self._command_tensors = command_tensors(self.command, self.legacy, archive_jump=enabled)
+        self.archive_jump = enabled
+        self._allowed = None
+        self._groups = None
 
     def reset(self, ids):
         self._groups = None
@@ -102,8 +119,8 @@ class FrozenSkills:
     def allowed(self):
         if self._allowed is not None:
             return self._allowed
-        result = torch.ones(self.env.num_envs, 3, dtype=torch.bool, device=self.env.device)
-        if self.legacy:
+        result = torch.ones(self.env.num_envs, len(self.models), dtype=torch.bool, device=self.env.device)
+        if self.legacy and self.archive_jump:
             data = self.robot.data
             height = data.root_pos_w[:, 2] - data.body_pos_w[:, self.feet, 2].mean(-1) + 0.086
             ready = (
@@ -130,13 +147,15 @@ class FrozenSkills:
         available = ~self.busy
         switched = available & (self.skill != skill)
         groups = []
-        for index in range(3):
+        for index in range(len(self.models)):
             ids = (available & (skill == index)).nonzero().flatten()
             if index < 2:
                 groups.append(ids)
             if not len(ids):
                 continue
-            decoded = decode_command(index, normalized[ids], tensors=self._command_tensors)
+            decoded = decode_command(
+                index, normalized[ids], tensors=self._command_tensors, climb_vx_max=self.climb_vx_max
+            )
             if index == 2 and not self.legacy:
                 # Snapshot the last delivered vx before replacing the command. Climb uses its ramped vx.
                 previous_vx = torch.where(self.skill[ids] == 0, self.command[ids, 0], self.vx_slew[ids])
@@ -179,9 +198,9 @@ class FrozenSkills:
         ramp = switched & ((self.skill == 1) | ((self.skill == 2) & self.legacy))
         if ramp.any():
             sw_ids = ramp.nonzero().flatten()
-            vx_upper = torch.where(self.skill[sw_ids] == 2, 1.5, 1.0)
+            vx_upper = torch.where(self.skill[sw_ids] == 2, 1.5, self.climb_vx_max)
             self.vx_slew[sw_ids] = torch.minimum(self.robot.data.root_lin_vel_b[sw_ids, 0].clamp_min(-1.0), vx_upper)
-        self._groups = [*groups, (self.skill == 2).nonzero().flatten()]
+        self._groups = [*groups, (self.skill == 2).nonzero().flatten()] if self.archive_jump else groups
 
     def proprio(self):
         data = self.robot.data
@@ -192,6 +211,7 @@ class FrozenSkills:
             self.gait_remaining[:, None],
             self.command[:, 4:10],
         )
+        # Keep the existing 67-D interface. The third skill bit, timer and lock stay zero in dual runs.
         return torch.cat(
             (
                 data.root_ang_vel_b * 0.2,
@@ -210,7 +230,7 @@ class FrozenSkills:
     def observations(self, index, common=None):
         data = self.robot.data
         if self._groups is None:
-            self._groups = [(self.skill == i).nonzero().flatten() for i in range(3)]
+            self._groups = [(self.skill == i).nonzero().flatten() for i in range(len(self.models))]
         ids = self._groups[index]
         command = self.command[ids, : 12 if index == 0 else 3]
         clocks = None
@@ -290,6 +310,8 @@ class FrozenSkills:
         advance = self.env.step_dt * self.command[:, 4] * (self.skill == 0)
         self.phase.copy_(torch.remainder(self.phase + advance, 1))
         self.gait_remaining.sub_(advance).clamp_min_(0)
+        if not self.archive_jump:
+            return
         active = self.locked.clone()
         self.jump_steps[active] += 1
         self.timer.copy_(((self.jump_duration_steps - self.jump_steps) * self.env.step_dt).clamp_min(0) * active)

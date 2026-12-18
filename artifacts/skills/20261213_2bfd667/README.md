@@ -17,7 +17,7 @@
 
 ```bash
 run=artifacts/skills/20261213_2bfd667/climb
-python scripts/play_climb.py --checkpoint "$run/model_005000.pt"
+python scripts/skill/play_climb.py --checkpoint "$run/model_005000.pt"
 gzip -dc "$run/metrics.jsonl.gz" | tail -n 1
 ```
 

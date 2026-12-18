@@ -2,12 +2,13 @@
 
 import json
 
-from go2w_nav.planner.skill_interface.contracts import SKILL_NAMES
+from go2w_nav.planner.skill_interface.contracts import ARCHIVE_SKILL_NAMES, SKILL_NAMES
 
 from .probes import probe
 
 
 def evaluate(env, model, args, app):
+    skill_names = ARCHIVE_SKILL_NAMES if env.skills.archive_jump else SKILL_NAMES
     from contextlib import ExitStack
 
     import torch
@@ -49,7 +50,6 @@ def evaluate(env, model, args, app):
         rows = stack.enter_context((args.output / "episodes.jsonl").open("w"))
         trace = stack.enter_context((args.output / "trace.jsonl").open("w")) if args.play or args.calibrate else None
         count = torch.zeros_like(env.ids)
-        started = torch.zeros_like(count, dtype=torch.bool)
         wins = 0
         metrics = {}
 
@@ -66,9 +66,7 @@ def evaluate(env, model, args, app):
             allowed = env.skills.allowed()
             busy = env.skills.busy.clone()
             if args.calibrate:
-                skill, command = probe(
-                    args.calibrate, allowed, started, legacy=env.config.legacy_skill_commands, steps=env.steps
-                )
+                skill, command = probe(args.calibrate, allowed)
             else:
                 action = model.sample(obs, allowed, deterministic=args.eval_mode == "mean")
                 skill, command = action["skill"], action["command"]
@@ -78,20 +76,22 @@ def evaluate(env, model, args, app):
                 goal_marker.visualize(translations=target)
                 pos = env.robot.data.root_pos_w[0].cpu().tolist()
                 env.env.sim.set_camera_view([pos[0] - 1.1, pos[1] - 3.6, pos[2] + 1.35], [pos[0] + 0.7, pos[1], pos[2]])
-            probes += int(((skill == 2) & ~busy & (count < args.eval_attempts)).sum())
+            if env.skills.archive_jump:
+                probes += int(((skill == 2) & ~busy & (count < args.eval_attempts)).sum())
             reward, result, _ = env.step(skill, command)
             free = allowed.sum(-1) > 1
-            for i, name in enumerate(SKILL_NAMES):
+            for i, name in enumerate(skill_names):
                 count_event(name + "_legal", allowed[:, i] & free)
                 count_event(name + "_selected", (skill == i) & free)
                 count_event(name + "_ticks", result["ticks"] * (skill == i))
             for i, name in enumerate(("rolling", "trot", "bound")):
                 count_event(name + "_ticks", result["ticks"] * (result["gait_mode"] == i))
-            for name in ("outside", "pit", "fall", "timeout", "jump_failed"):
+            for name in ("outside", "pit", "fall", "timeout"):
                 count_event(name, result[name])
-            landed += int((result["jump_landed"] & (count < args.eval_attempts)).sum())
+            if env.skills.archive_jump:
+                count_event("jump_failed", result["jump_failed"])
+                landed += int((result["jump_landed"] & (count < args.eval_attempts)).sum())
             done = result["done"]
-            started[done] = False
             ids = env.ids[done & (count < args.eval_attempts)]
             for i in ids.tolist():
                 win = bool(result["won"][i])
@@ -105,7 +105,7 @@ def evaluate(env, model, args, app):
                     json.dumps(
                         {
                             "t": t,
-                            "skill": SKILL_NAMES[int(skill[0])],
+                            "skill": skill_names[int(skill[0])],
                             "allowed": allowed[0].tolist(),
                             "goal": obs["goal"][0].tolist(),
                             "scan_delta": obs["scan_delta"][0].tolist(),
@@ -126,7 +126,7 @@ def evaluate(env, model, args, app):
                 pixels = rgb.get_data()
                 if pixels.size:
                     frame = Image.fromarray(np.asarray(pixels)[:, :, :3].copy())
-                    current = SKILL_NAMES[int(skill[0])]
+                    current = skill_names[int(skill[0])]
                     if current == "gait":
                         current += " / " + ("rolling", "trot", "bound")[int(result["gait_mode"][0])]
                     label = (
@@ -151,12 +151,13 @@ def evaluate(env, model, args, app):
             "wins": wins,
             "success_rate": wins / attempts if attempts else None,
             "incomplete": int((count < args.eval_attempts).sum()),
-            "jump_starts": probes,
-            "jump_landings": landed,
+            "enabled_skills": list(skill_names),
             "video_frames": num_frames,
             "calibration": args.calibrate,
             "mode": args.eval_mode,
         }
+        if env.skills.archive_jump:
+            summary.update(jump_starts=probes, jump_landings=landed)
         if video and not num_frames:
             raise RuntimeError("Camera returned no video frames")
         (args.output / "evaluation.json").write_text(json.dumps(summary, indent=2))

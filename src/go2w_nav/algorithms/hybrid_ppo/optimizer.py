@@ -88,6 +88,8 @@ def update(model, frames, args, data, optimizer):
                 dd.sync_gradients(model.parameters())
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
             optimizer.step()
+            if "sample_uses" in data:
+                data["sample_uses"][ids] += 1
             updates += 1
         if stop:
             break

@@ -81,7 +81,7 @@ def test_option_stream_matches_smdp_in_window_and_carries_across_iterations():
     stream = OptionStream(make_obs(torch.zeros(n, dtype=torch.bool)), packed0, gamma=gamma, max_ticks=32)
     st0 = stream.allocate(h)
     size0 = 0
-    allowed = torch.ones(n, 3, dtype=torch.bool)
+    allowed = torch.ones(n, 2, dtype=torch.bool)
 
     busy_seq = [
         torch.tensor([False, False]),
@@ -205,7 +205,7 @@ def test_bf16_compile_preserves_state_dict_and_updates_cleanly_on_gpu():
         "scan_delta": torch.randn(n, 4, device=device),
         "occ": raw_occ,
     }
-    allowed = torch.ones(n, 3, dtype=torch.bool, device=device)
+    allowed = torch.ones(n, 2, dtype=torch.bool, device=device)
     with torch.no_grad():
         act = model.sample(obs, allowed)
     data = {

@@ -39,7 +39,9 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     assert not legacy.randomize_navigation and legacy.legacy_skill_commands
     current.randomize_navigation = False
     current.legacy_skill_commands = True
-    assert current.course.goal_radii == [1.0, 0.85, 0.70, 0.60, 0.50, 0.40]
+    assert current.course.goal_radii == [0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
+    assert current.course.navigation_version == 2 and legacy.course.navigation_version == 1
+    current.course.navigation_version = 1
     current.course.goal_radii = None
     assert current == legacy
     assert ppo == old_ppo == DEFAULTS
@@ -50,6 +52,17 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
 def test_invalid_slope_angles(angles):
     with pytest.raises(ValueError, match="angles_deg"):
         PlannerConfig(terrain="hf_pyramid_slope", geometry={"angles_deg": angles}).validate()
+
+
+def test_climb_speed_limit_round_trips_and_old_checkpoints_keep_their_range():
+    settings, ppo = resolve_run("high_platform", None, None)
+    cfg = PlannerConfig.from_mapping(settings)
+    assert cfg.climb_vx_max == 1.5
+    saved = dict(config=asdict(cfg), ppo=ppo)
+    assert resolve_run(None, None, saved)[0]["climb_vx_max"] == 1.5
+    del saved["config"]["climb_vx_max"]
+    assert resolve_run(None, None, saved)[0]["climb_vx_max"] == 1.0
+    assert "climb_vx_max" not in saved["config"]
 
 
 def test_rough_speed_control_only_changes_reward_mode_and_survives_resume():

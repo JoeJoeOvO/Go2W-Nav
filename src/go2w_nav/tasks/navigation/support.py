@@ -49,5 +49,6 @@ class Support:
         if touch_only is None:
             return held
         # The same wheel must be in bounds, at surface height and in contact.
-        touched = (inside & grounded & contacts).any(-1)
+        # Keep the low-pass clearance check even when passing at speed.
+        touched = (inside & grounded & contacts).any(-1) & (height < ceiling - 0.06)
         return torch.where(touch_only, touched, held)

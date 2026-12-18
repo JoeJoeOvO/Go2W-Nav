@@ -82,3 +82,26 @@ def terrain_config(c):
             for i in range(c.variants)
         },
     )
+
+
+def world_config(configs):
+    """Translate intact 6 x 4 grids. Keep neighbouring families outside the 8 m scan."""
+    import trimesh
+
+    class World:
+        def __init__(self, cfg, device):
+            meshes, origins = [], []
+            for i, config in enumerate(configs.values()):
+                sub = terrain_config(config)
+                grid = sub.class_type(cfg=sub, device=device)
+                offset = np.array([128 * (i // 4 - 1.5), 64 * (i % 4 - 1.5), 0.0])
+                meshes.append(grid.terrain_mesh.apply_translation(offset))
+                origins.append(grid.terrain_origins + offset)
+            self.terrain_mesh = trimesh.util.concatenate(meshes)
+            self.terrain_origins = np.concatenate(origins, axis=1)
+            self.flat_patches = {}
+
+    cfg = terrain_config(next(iter(configs.values())))
+    cfg.class_type = World
+    cfg.num_cols *= len(configs)
+    return cfg

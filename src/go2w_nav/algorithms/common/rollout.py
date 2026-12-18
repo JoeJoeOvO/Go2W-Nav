@@ -11,17 +11,31 @@ from .stream import OptionStream, completed_option_advantage
 
 class Rollout(ObservationStore):
     def _accumulate_step_stats(self, action, allowed, result, stats, extra=False):
+        mixed = getattr(self.env, "mixed", False)
+
+        def total(values):
+            return values.reshape(self.env.family_count, -1).sum(1) if mixed else values.sum()
+
         if extra:
-            stats["extra_ticks"] = result["ticks"].sum()
+            stats["extra_ticks"] = total(result["ticks"])
         free = allowed.sum(-1) > 1
-        stats["free"] = free.sum()
+        stats["free"] = total(free)
         for i, name in enumerate(SKILL_NAMES):
             selected = action["skill"] == i
-            stats[name + "_legal"] = (free & allowed[:, i]).sum()
-            stats[name + "_selected"] = (free & selected).sum()
-            stats[name + "_ticks"] = (selected * result["ticks"]).sum()
-        for key, v in stats.items():
-            self.stats[key] = self.stats.get(key, 0) + v
+            stats[name + "_legal"] = total(free & allowed[:, i])
+            stats[name + "_selected"] = total(free & selected)
+            stats[name + "_ticks"] = total(selected * result["ticks"])
+        if mixed:
+            stats["gate_first"] = total((result["stage_before"] == 0) & (result["gates_passed"] > 0))
+            for k in range(6):
+                at = result["level"] == k
+                stats[f"episodes_l{k}"] = total(at & result["done"])
+                stats[f"wins_l{k}"] = total(at & result["won"])
+            if not hasattr(self, "group_stats"):
+                self.group_stats = {}
+        counters = self.group_stats if mixed else self.stats
+        for key, value in stats.items():
+            counters[key] = counters.get(key, 0) + value
 
     @torch.no_grad()
     def _collect_streaming(self, stream):
@@ -93,6 +107,11 @@ class Rollout(ObservationStore):
             extra_ticks=valid.new_zeros((), dtype=torch.long),
         )
         end, agent = valid.nonzero(as_tuple=True)
+        if getattr(env, "mixed", False):
+            self.stats.update({k: v.sum() for k, v in self.group_stats.items()})
+            self.group_stats["decisions"] = valid.reshape(h, -1, env.course.size).sum((0, 2))
+            self.group_stats["duration_sum"] = (storage["duration"] * valid).reshape(h, -1, env.course.size).sum((0, 2))
+            data["sample_uses"] = torch.zeros_like(agent, dtype=torch.int32)
         terminal = done[end, agent]
         self.transitions = {
             "terrain": env.config.terrain,
@@ -109,6 +128,9 @@ class Rollout(ObservationStore):
         }
         for key in ("won", "outside", "pit", "fall", "timeout", "level", "layout"):
             self.transitions[key] = torch.stack([event[key] for event in events])[end, agent]
+        if getattr(env, "mixed", False):
+            self.transitions["terrain"] = "mixed16"
+            self.transitions["terrain_id"] = env.course.family[agent]
         self.stream = stream
         return data
 
@@ -189,5 +211,8 @@ class Rollout(ObservationStore):
         for key in ("won", "outside", "pit", "fall", "timeout", "level", "layout"):
             self.transitions[key] = torch.stack([event[key] for event in events])[end, agent]
         self.stats.setdefault("extra_ticks", mask.new_zeros((), dtype=torch.long))
+        if getattr(env, "mixed", False):
+            self.transitions["terrain"] = "mixed16"
+            self.transitions["terrain_id"] = env.course.family[agent]
         self.stream = stream
         return data

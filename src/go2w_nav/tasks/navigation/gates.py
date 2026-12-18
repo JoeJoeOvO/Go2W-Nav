@@ -4,7 +4,7 @@ from go2w_nav.planner.config import DT, LEVELS
 
 from ..terminations import physical_failures
 from ..terrains import make_lane
-from .goals import NARROW_ROUTES, current_goal, navigation_bounds, sample_route
+from .goals import NARROW_ROUTES, current_goal, navigation_bounds, sample_endpoints, sample_route
 from .support import Support, summit_height
 
 
@@ -25,7 +25,9 @@ class Course:
             [a.gates + [a.gates[-1]] * (width - len(a.gates)) for a in lanes], device=ids.device, dtype=torch.float32
         )
         self.surfaces = None
+        self.legacy_navigation = c.course.navigation_version == 1
         self.touch_intermediates = c.terrain in ("stepping_stones", "slanted_landing")
+        self.instant_intermediates = width > 1 and (self.touch_intermediates or not self.legacy_navigation)
         if self.touch_intermediates or c.terrain == "boulder":
             self.surfaces = self.table.new_tensor(
                 [a.surfaces + [a.surfaces[-1]] * (width - len(a.gates)) for a in lanes]
@@ -46,7 +48,7 @@ class Course:
         self.randomized = c.randomize_navigation or c.terrain == "double_bridge"
         if self.randomized:
             self.edges = self.table.new_tensor([lane.obstacle_start for lane in lanes])
-            self.bounds = self.table.new_tensor(navigation_bounds(c.terrain))
+            self.bounds = self.table.new_tensor(navigation_bounds(c.terrain, c.course.navigation_version))
             self.targets = self.table.new_zeros(len(ids), self.table.shape[1], 3)
             self.route_gates = self.table.new_zeros(len(ids), *self.table.shape[1:])
             self.spawn = self.table.new_zeros(len(ids), 3)
@@ -68,7 +70,13 @@ class Course:
             self.goal_radius[ids] = self.radii[nav]
         if self.randomized:
             gates = self.table[tile]
-            if self.c.terrain == "flat":
+            if (
+                not self.legacy_navigation
+                and self.c.randomize_navigation
+                and self.c.terrain in ("flat", "double_bridge", "obstacle_field")
+            ):
+                spawn, goals = sample_endpoints(self.c.terrain, self.bounds[nav], self.edges[tile], gates)
+            elif self.c.terrain == "flat":
                 from ..terrains.flat import LATERAL
 
                 spawn = gates.new_zeros((len(ids), 3))
@@ -82,9 +90,10 @@ class Course:
                     from ..terrains.double_bridge import APPROACH
 
                     spawn[:, 0] = self.edges[tile] - APPROACH
-                    spawn[:, 2] = torch.pi / 2
-                    if self.c.randomize_navigation:
-                        spawn[torch.rand_like(spawn[:, 0]) < 0.5, 2] *= -1
+                    if self.legacy_navigation:
+                        spawn[:, 2] = torch.pi / 2
+                        if self.c.randomize_navigation:
+                            spawn[torch.rand_like(spawn[:, 0]) < 0.5, 2] *= -1
                 else:
                     spawn[:, 0] = gates[:, 0, 0] - 12.4
             else:
@@ -136,14 +145,18 @@ class Course:
         surface = None if self.surfaces is None else self.surfaces[self.tile, self.stage]
         planes = None if self.summit_planes is None else self.summit_planes[self.tile]
         last = self.stage + 1 == self.counts[self.tile]
-        touch_only = ~last if self.touch_intermediates else None
-        gate = self.support.check(target, root, feet, contacts, gz, vz, surface, planes, touch_only=touch_only)
+        if torch.is_tensor(self.instant_intermediates):
+            immediate = ~last & self.instant_intermediates
+        else:
+            immediate = ~last if self.instant_intermediates else None
+        gate = self.support.check(target, root, feet, contacts, gz, vz, surface, planes, touch_only=immediate)
         # Keep the support history independent of the current distance to the waypoint.
         if self.radii is not None:
             if goal_distance is None:
                 goal_distance = (self.goal() - root)[:, :2].norm(dim=-1)
             near = goal_distance <= self.goal_radius
-            gate &= near if touch_only is None else (near | touch_only)
+            # Stone and slanted-deck targets represent the entire landing surface.
+            gate &= near | (~last & self.touch_intermediates)
         flags = physical_failures(self, root, feet, contacts, gz, vz, base_load)
         unsafe = torch.stack(list(flags.values())).any(0)
         gate &= alive & ~unsafe

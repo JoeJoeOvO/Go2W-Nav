@@ -1,0 +1,188 @@
+"""Offline checks for the single-terrain Isaac Lab replay selector."""
+
+from dataclasses import asdict
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from go2w_nav.planner.config import TERRAINS, VERSION
+from go2w_nav.planner.skill_interface.loader import HASHES
+from go2w_nav.tasks.evaluation.replay import LABELS, catalog, policy, profile
+
+
+def test_catalog_keeps_pending_terrains_and_refreshes(tmp_path):
+    assert set(LABELS) == set(TERRAINS)
+    assert catalog(tmp_path) == {name: {} for name in TERRAINS}
+    for name in ("stairs_up", "stairs_up.try02", "mixed16"):
+        folder = tmp_path / name
+        folder.mkdir()
+        for file in ("last.pt", "checkpoint_000500.pt", "checkpoint_000600.pt.tmp"):
+            (folder / file).touch()
+    files = catalog(tmp_path)
+    assert files["pyramid_stairs_inv"] == {500: tmp_path / "stairs_up.try02/checkpoint_000500.pt"}
+    assert sum(map(len, files.values())) == 1
+
+
+def test_fixed_replay_profiles_and_checkpoint_mismatch(tmp_path):
+    args = SimpleNamespace(level=4, nav_level=2, seed=1042, split="validation")
+    for name in TERRAINS:
+        cfg = profile(name, args)
+        assert cfg.terrain == name and cfg.num_envs == 1 and not cfg.curriculum
+        assert (cfg.initial_level, cfg.nav_level) == (4, 2)
+    file = tmp_path / "checkpoint_000100.pt"
+    saved = dict(version=VERSION, skills=HASHES, config={"terrain": "gap"}, iteration=100)
+    torch.save(saved, file)
+    with pytest.raises(ValueError, match="single-terrain"):
+        policy(file, "bar", 100, args)
+    with pytest.raises(ValueError, match="Iteration"):
+        policy(file, "gap", 200, args)
+    torch.save(dict(saved, mixed16=True), file)
+    with pytest.raises(ValueError, match="single-terrain"):
+        policy(file, "gap", 100, args)
+
+
+def test_mixed_catalog_and_profile_guards(tmp_path):
+    args = SimpleNamespace(level=5, nav_level=5, seed=1042, split="validation")
+    folder = tmp_path / "mixed16384"
+    folder.mkdir()
+    file = folder / "checkpoint_000800.pt"
+    saved = dict(version=VERSION, skills=HASHES, mixed16=True, iteration=800,
+                 terrain_configs={}, ppo={"batch_size": 16384})
+    torch.save(saved, file)
+    assert all(v == {800: file} for v in catalog(tmp_path, 16384).values())
+    assert not any(catalog(tmp_path, 1024).values())
+    assert not any(catalog(tmp_path).values())
+    with pytest.raises(ValueError, match="16-terrain"):
+        policy(file, "gap", 800, args, 16384)
+    saved["terrain_configs"] = {t: asdict(profile(t, args)) for t in TERRAINS}
+    saved["terrain_configs"]["bar"]["map_seed"] += 1
+    torch.save(saved, file)
+    with pytest.raises(ValueError, match="mini-batch"):
+        policy(file, "gap", 800, args, 1024)
+    with pytest.raises(ValueError, match="bar"):
+        policy(file, "gap", 800, args, 16384)
+
+
+def test_archive_catalog_keeps_single_and_shared_separate(tmp_path):
+    single = tmp_path / "single/gap/checkpoint_000200.pt"
+    shared = tmp_path / "mixed1024/checkpoint_001000.pt"
+    for path in (single, shared):
+        path.parent.mkdir(parents=True)
+        path.touch()
+    assert catalog(tmp_path)["gap"] == {200: single}
+    assert catalog(tmp_path, 1024)["gap"] == {1000: shared}
+
+
+@pytest.mark.parametrize("count,version", [
+    (1, "go2w-gait-only-f4f5d7e/10hz/67+3/12"),
+    (2, "go2w-gait-climb-v3/10hz/67+3/12-3"),
+])
+def test_replay_reduced_skill_heads(tmp_path, count, version):
+    from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+
+    args = SimpleNamespace(level=5, nav_level=5, seed=1042, split="validation")
+    model = NavigationActorCritic(archive_jump=True)
+    # Build the on-disk layout from a full policy. The Gait-only actor has no router.
+    state = model.state_dict()
+    for i in range(count, 3):
+        for key in (f"cmd_heads.{i}.weight", f"cmd_heads.{i}.bias", f"log_std.{i}"):
+            del state[key]
+    for key in ("skill_head.weight", "skill_head.bias"):
+        if count == 1:
+            del state[key]
+        else:
+            state[key] = state[key][:count]
+    file = tmp_path / "last.pt"
+    torch.save(dict(version=version, skills=HASHES[:count], iteration=500, model=state,
+                    config=asdict(profile("gap", args))), file)
+    replay = policy(file, "gap", 500, args)
+    assert len(replay.cmd_heads) == len(replay.log_std) == count
+    obs = dict(proprio=torch.zeros(4, 67), goal=torch.zeros(4, 3), scan_delta=torch.zeros(4, 4))
+    vis = torch.zeros(4, 128)
+    prediction = replay.forward_from_vis(vis, obs)
+    assert prediction[0].shape == (4, count)
+    for deterministic in (False, True):
+        allowed = torch.ones(4, 3, dtype=torch.bool)
+        allowed[0, 1:] = False
+        act = replay.sample(obs, allowed[:, :count], deterministic=deterministic, prediction=prediction)
+        assert act["skill"][0] == 0 and (act["skill"] < count).all()
+        assert torch.isfinite(act["command"]).all()
+
+
+def test_route_map_world_coordinates_reset_and_targets():
+    from go2w_nav.tasks.evaluation.route_map import RouteMap
+    from go2w_nav.tasks.navigation.gates import Course
+
+    args = SimpleNamespace(level=5, nav_level=5, seed=1042, split="validation")
+    plot = RouteMap()
+    assert plot.point(8, 0) == (plot.width, plot.height)
+    ids = torch.tensor([0])
+    origin = torch.tensor([[100., -56., 0.]])
+    root = SimpleNamespace(root_quat_w=torch.tensor([[1., 0., 0., 0.]]))
+    for name in TERRAINS:
+        cfg = profile(name, args)
+        course = Course(cfg, ids)
+        level, variant = torch.tensor([5]), torch.tensor([1])
+        course.reset(ids, level, variant)
+        env = SimpleNamespace(config=cfg, course=course, level=level, variant=variant, origin=origin,
+                              robot=SimpleNamespace(data=root))
+        root.root_pos_w = origin + torch.tensor([[1., 1., 0.]])
+        plot.reset(env)
+        assert plot.update(env).size == (304, 114)
+        assert plot.path == [plot.point(1, 1)]
+        root.root_pos_w[0, 0] += 0.5
+        plot.update(env)
+        assert plot.path[-1] == plot.point(1.5, 1)
+
+
+def test_stairs_use_surface_shading_without_modifying_geometry():
+    import numpy as np
+    import trimesh
+
+    from go2w_nav.tasks.evaluation.replay import surface_colors
+    from go2w_nav.tasks.terrains import make_lane
+
+    for name in ("pyramid_stairs_inv", "pyramid_stairs"):
+        assert LABELS[name] in ("Stairs Up", "Stairs Down")
+        lane = make_lane(name, 5, 2, 123, "validation")
+        mesh = trimesh.util.concatenate(lane.meshes)
+        triangles = mesh.triangles.copy()
+        colors = surface_colors(triangles)
+        np.testing.assert_array_equal(triangles, mesh.triangles)
+        tops = colors[mesh.face_normals[:, 2] > 0.99]
+        sides = colors[abs(mesh.face_normals[:, 2]) < 1e-6]
+        assert np.all(tops.min(axis=0) > sides.max(axis=0))
+        assert np.unique(tops[:, 0].round(4)).size == 6
+
+
+def test_replay_readout_uses_delivered_commands_and_wheel_names():
+    from go2w_nav.tasks.evaluation.replay import ReplayTelemetry
+
+    skills = SimpleNamespace(
+        sensor=SimpleNamespace(body_names=["RR_foot", "RL_foot", "FR_foot", "FL_foot"]),
+        contact_ids=[0, 1, 2, 3],
+        contacts=lambda: torch.tensor([[True, False, True, False]]),
+        models=[torch.nn.Identity() for _ in range(3)],
+        command=torch.tensor([[1., .2, -.1, .34, 3., 0, 0, 0, .5, 0, 0, 0]]),
+        skill=torch.tensor([0]), air_time=torch.tensor([.12]),
+    )
+    data = SimpleNamespace(root_lin_vel_b=torch.tensor([[.7, -.3, 1.]]),
+                           root_ang_vel_b=torch.tensor([[0., 0., .5]]),
+                           projected_gravity_b=torch.tensor([[.5, 0., -.866]]))
+    env = SimpleNamespace(skills=skills, robot=SimpleNamespace(data=data), episode_return=torch.tensor([4.5]))
+    monitor = ReplayTelemetry(skills)
+    cmd, actual, roll, pitch, contacts, score, detail = monitor.read(env)
+    assert cmd == pytest.approx([1., .2, -.1])
+    assert actual == pytest.approx([.7, -.3, .5])
+    assert (roll, pitch, score) == pytest.approx((0, 30, 4.5))
+    assert contacts == [False, True, False, True]
+    assert "3.0 Hz" in detail
+    for index, expected in ((1, [.6, 0, -.1]), (2, [1.2, 0, .4])):
+        skills.skill.fill_(index)
+        obs = torch.zeros(1, 53 if index == 1 else 57)
+        obs[0, 6:9] = torch.tensor(expected)
+        assert skills.models[index](obs) is obs
+        assert monitor.read(env)[0] == pytest.approx(expected)
+    assert "Air 0.12 s" in monitor.read(env)[-1]
+    monitor.close()

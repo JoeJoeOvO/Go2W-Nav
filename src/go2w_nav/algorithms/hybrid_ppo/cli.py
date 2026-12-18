@@ -1,4 +1,4 @@
-"""Train or evaluate one Go2W terrain with the same 10 Hz skill controller."""
+"""Train a single-terrain or shared 16-terrain Planner, or evaluate one terrain."""
 
 import argparse
 import json
@@ -7,6 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from go2w_nav.planner.config import (
+    ARCHIVE_VERSION,
     DT,
     SUBSTEPS,
     TERRAINS,
@@ -26,6 +27,8 @@ def main(play=False):
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--config", type=Path, help="Fresh run PlannerConfig YAML or JSON with optional reward overrides")
     p.add_argument("--terrain", choices=TERRAINS)
+    p.add_argument("--mixed16", action="store_true")
+    p.add_argument("--eval-family", choices=TERRAINS)
     p.add_argument("--resume", "--checkpoint", type=Path)
     p.add_argument("--num-envs", type=int, help="Per GPU")
     p.add_argument("--seed", "--eval-seed", type=int)
@@ -58,7 +61,7 @@ def main(play=False):
     p.add_argument("--eval-attempts", type=int, default=1)
     p.add_argument("--video", action="store_true")
     p.add_argument(
-        "--calibrate", choices=("rolling", "trot", "bound", "climb", "jump"), help="Fixed execution probe only"
+        "--calibrate", choices=("rolling", "trot", "bound", "climb"), help="Fixed execution probe only"
     )
     defaults = DEFAULTS
     for name, value in defaults.items():
@@ -75,6 +78,13 @@ def main(play=False):
         p.error("Evaluation requires --resume or --calibrate")
     if args.resume and (args.calibrate or args.terrain or args.config or args.categorical_gait or args.no_scan_delta):
         p.error("Checkpoint determines the terrain and architecture")
+    if args.eval_family and not (args.evaluate and args.resume):
+        p.error("--eval-family selects one terrain for a Mixed checkpoint evaluation")
+    if args.mixed16:
+        if args.evaluate or args.distributed or args.terrain or args.config:
+            p.error("Mixed16 uses the full set of single-terrain profiles on one device")
+        if not args.resume:
+            args.terrain = "flat"
     if not args.resume and not (args.terrain or args.config):
         p.error("Specify a single --terrain")
     if args.video and not args.evaluate:
@@ -101,7 +111,8 @@ def main(play=False):
         import torch.distributed as dist
 
         from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
-        from go2w_nav.planner.skill_interface.loader import HASHES
+        from go2w_nav.planner.skill_interface.contracts import ARCHIVE_SKILL_NAMES, SKILL_NAMES
+        from go2w_nav.planner.skill_interface.loader import ARCHIVE_HASHES, HASHES
         from go2w_nav.tasks.environment import NavigationEnv
 
         from ..common.checkpoint import load
@@ -112,12 +123,22 @@ def main(play=False):
 
             torch.cuda.set_device(local)
             dist.init_process_group("nccl", timeout=timedelta(minutes=30))
-        saved = load(args.resume) if args.resume else None
+        saved = load(args.resume, evaluation=args.evaluate) if args.resume else None
+        archive_jump = saved is not None and saved["version"] == ARCHIVE_VERSION
+        if saved and "terrain_configs" in saved:
+            if args.evaluate:
+                if not args.eval_family:
+                    p.error("Mixed checkpoint requires --eval-family")
+                saved["config"] = saved["terrain_configs"][args.eval_family]
+            elif not args.mixed16:
+                p.error("Mixed checkpoint requires --mixed16")
+        elif args.eval_family or (saved and args.mixed16):
+            p.error("Expected a mixed checkpoint")
         settings, ppo = resolve_run(args.terrain, args.config, saved)
         apply_ppo(args, ppo)
         cfg = PlannerConfig.from_mapping(settings)
         if cfg.legacy_skill_commands:
-            raise ValueError("The three-output Jump head is incompatible with legacy_skill_commands")
+            raise ValueError("This Planner requires the current Gait and Climb commands")
         cfg.rank = rank
         for name in ("terrain", "num_envs", "pointcloud_dr", "seed"):
             if getattr(args, name) is not None:
@@ -150,8 +171,9 @@ def main(play=False):
         cfg.validate()
         args.ppo = {k: getattr(args, k) for k in defaults}
         metadata = {
-            "version": VERSION,
-            "skills": HASHES,
+            "version": ARCHIVE_VERSION if archive_jump else VERSION,
+            "skills": ARCHIVE_HASHES if archive_jump else HASHES,
+            "enabled_skills": list(ARCHIVE_SKILL_NAMES if archive_jump else SKILL_NAMES),
             "config": asdict(cfg),
             "ppo": args.ppo,
             "world": world,
@@ -164,9 +186,23 @@ def main(play=False):
             "eval_attempts": args.eval_attempts if args.evaluate else None,
             "eval_steps": args.eval_steps if args.evaluate else None,
         }
+        families = None
+        if args.mixed16:
+            from go2w_nav.tasks.mixed16 import profiles
+
+            if args.lookahead != 0:
+                raise ValueError("Mixed16 requires streaming rollouts (--lookahead 0)")
+            families = profiles(cfg, saved)
+            metadata.update(
+                mixed16=True,
+                terrain_configs={n: asdict(c) for n, c in families.items()},
+                family_counts={n: c.num_envs for n, c in families.items()},
+            )
         (args.output / "config.json").write_text(json.dumps(metadata, indent=2))
-        env = NavigationEnv(cfg, args.device)
-        model = NavigationActorCritic(4 if cfg.scan_delta else 0, cfg.categorical_gait).to(env.device)
+        env = NavigationEnv(cfg, args.device, families=families, archive_jump=archive_jump)
+        model = NavigationActorCritic(
+            4 if cfg.scan_delta else 0, cfg.categorical_gait, archive_jump=archive_jump
+        ).to(env.device)
         if saved:
             model.load_state_dict(saved["model"])
         if world > 1:

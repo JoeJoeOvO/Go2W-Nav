@@ -32,9 +32,11 @@ NINE_FAMILIES = (
 NEW_FAMILIES = ("bar", "slanted_landing", "stepping_stones", "boulder", "double_bridge", "obstacle_field")
 TERRAINS = (*NINE_FAMILIES, "flat", *NEW_FAMILIES)
 SPLITS = {"train": 0, "validation": 1, "test": 2}
-VERSION = "go2w-skill-v3/10hz/67+3/12-3-3"
+VERSION = "go2w-gait-climb-v3/10hz/67+3/12-3"
+ARCHIVE_VERSION = "go2w-skill-v3/10hz/67+3/12-3-3"
 DT = 0.02
 SUBSTEPS = 5
+CLIMB_VX_MAX = 1.5
 LEVELS = 6
 
 
@@ -60,12 +62,16 @@ class CourseConfig:
     hold_steps: int = 15
     support_steps: int = 10
     # Horizontal root-to-goal distance in metres. None preserves legacy area-only scoring.
-    goal_radii: list[float] | None = field(default_factory=lambda: [1.0, 0.85, 0.70, 0.60, 0.50, 0.40])
+    goal_radii: list[float] | None = field(default_factory=lambda: [0.60, 0.50, 0.40, 0.30, 0.20, 0.10])
+    # V1 used narrower sampling, sideways bridge starts and held intermediate gates.
+    navigation_version: int = 2
 
     def validate(self):
         counts = (self.window_size, self.promote_wins, self.demote_wins, self.hold_steps, self.support_steps)
         if any(type(v) is not int for v in counts):
             raise ValueError("Course counts must be integers")
+        if type(self.navigation_version) is not int or self.navigation_version not in (1, 2):
+            raise ValueError("navigation_version must be 1 or 2")
         radii = self.goal_radii
         if radii is not None and (
             not isinstance(radii, (list, tuple))
@@ -139,7 +145,9 @@ def resolve_run(terrain, path, saved):
                 deepcopy(_LEGACY_GEOMETRY[terrain_key]) if terrain_key in _LEGACY_GEOMETRY else default_geometry(terrain_key)
             )
         settings.setdefault("course", {}).setdefault("goal_radii", None)
+        settings["course"].setdefault("navigation_version", 1)
         settings.setdefault("legacy_skill_commands", True)
+        settings.setdefault("climb_vx_max", 1.0)  # Checkpoints predating the wider command range.
         settings.setdefault("randomize_navigation", False)
         return settings, deepcopy(saved["ppo"])
     overlay = read_mapping(path) if path else {}
@@ -185,6 +193,7 @@ class PlannerConfig:
     timeout: float = 30.0
     categorical_gait: bool = False
     rolling_hold: float = 0.4
+    climb_vx_max: float = CLIMB_VX_MAX
     pointcloud_dr: bool = False
     vision_delay_min_steps: int = -1
     vision_delay_max_steps: int = -1
@@ -220,6 +229,8 @@ class PlannerConfig:
         if (lo, hi) != (-1, -1) and not 0 <= lo <= hi <= SUBSTEPS:
             raise ValueError("Delivery delay must be 0..5 low-level ticks")
 
+        if isinstance(self.climb_vx_max, bool) or self.climb_vx_max not in (1.0, CLIMB_VX_MAX):
+            raise ValueError("climb_vx_max must match the original 1.0 or current 1.5 m/s interface")
         self.course.validate()
         if type(self.randomize_navigation) is not bool or type(self.legacy_skill_commands) is not bool:
             raise ValueError("randomize_navigation and legacy_skill_commands must be booleans")

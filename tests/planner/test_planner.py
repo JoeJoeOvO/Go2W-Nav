@@ -145,10 +145,13 @@ def test_hybrid_masks_and_exact_ppo_replay(delta):
     }
     obs["proprio"][0, GAIT_REMAINING_INDEX] = 0.2
     obs["proprio"][3, -1] = 1
-    allowed = torch.eye(3, dtype=torch.bool)[[0, 1, 2, 2, 0]]
+    assert net.skill_head.out_features == 2
+    assert [m.out_features for m in net.cmd_heads] == [12, 3]
+    assert [s.numel() for s in net.log_std] == [12, 3]
+    allowed = torch.eye(2, dtype=torch.bool)[[0, 1, 1, 1, 0]]
     act = net.sample(obs, allowed)
     mask = act["command_mask"]
-    assert mask.sum(-1).tolist()[:4] == [6, 2, 3, 0]
+    assert mask.sum(-1).tolist()[:4] == [6, 2, 2, 0]
     assert mask[0, 10:].all() and not mask[1, 1]
     raw = act["raw_command"].clone()
     raw[~mask] += 10
@@ -191,30 +194,50 @@ def test_templates_body_commands_and_training_bank():
     torch.testing.assert_close(gait[:, :2], u[:, :2] * torch.tensor([2.0, 1.0]))
     torch.testing.assert_close(decode_command(0, u, tensors=new), gait)
     u[:, :3] = torch.tensor([[-1., -1., -1.], [0.2, 0.4, 0.3], [1., 1., 1.]])
-    j = decode_command(2, u[:, :3])
+    with pytest.raises(ValueError, match="Unknown skill"):
+        decode_command(2, u[:, :3], tensors=new)
+    archive = command_tensors(u, archive_jump=True)
+    j = decode_command(2, u[:, :3], tensors=archive)
     torch.testing.assert_close(j, torch.tensor([[.15, .4, -.15], [.21, .68, .045], [.25, .8, .15]]))
-    torch.testing.assert_close(decode_command(2, u, tensors=new), j)
+    torch.testing.assert_close(decode_command(2, u, tensors=archive), j)
     old = command_tensors(u, legacy=True)
     torch.testing.assert_close(decode_command(0, u, tensors=old)[:, :2], u[:, :2] * torch.tensor([1., .5]))
     projected = decode_command(2, u, tensors=old)
     assert (torch.cdist(projected[:, 1:], torch.tensor(load_goals())).amin(1) < 1e-3).all()
 
 
-def test_gait_calibration_preserves_run_up_speed():
+def test_climb_forward_range_and_unchanged_lateral_and_yaw_commands():
+    u = torch.tensor([[-2., .5, -1.], [0., -.2, 0.], [2., .1, 1.]])
+    cmd = decode_command(1, u)
+    torch.testing.assert_close(cmd[:, 0], torch.tensor([.5, 1., 1.5]))
+    torch.testing.assert_close(cmd[:, 1], torch.zeros(3))
+    torch.testing.assert_close(cmd[:, 2], torch.tensor([-torch.pi, 0., torch.pi]))
+    torch.testing.assert_close(decode_command(1, u, tensors=command_tensors(u)), cmd)
+    old = decode_command(1, u, climb_vx_max=1.0)
+    torch.testing.assert_close(old[:, 0], torch.tensor([.5, .75, 1.]))
+
+
+def test_bound_probe_is_gait_and_jump_is_not_a_planner_command():
     from go2w_nav.tasks.evaluation.probes import probe
 
-    allowed = torch.ones(1, 3, dtype=torch.bool)
-    skill, u = probe("jump", allowed, torch.zeros(1, dtype=torch.bool), steps=torch.zeros(1))
+    allowed = torch.ones(1, 2, dtype=torch.bool)
+    with pytest.raises(ValueError):
+        probe("jump", allowed)
+    skill, u = probe("bound", allowed)
     assert skill.item() == 0
     gait = decode_command(0, u, tensors=command_tensors(u))
     torch.testing.assert_close(gait[:, 0], torch.tensor([0.75]))
+    assert gait[0, 7] > gait[0, 5] and gait[0, 8] == 0.5
 
 
 def test_jump_inherits_delivered_vx_and_holds_active_command():
     # Previous commands: fast Gait, reverse, reset, ramping Climb, consecutive Jump.
     n = 5
     skills = FrozenSkills.__new__(FrozenSkills)
+    skills.archive_jump = True
+    skills.models = [None] * 3
     skills.legacy = False
+    skills.climb_vx_max = 1.5
     skills.env = SimpleNamespace(num_envs=n, device="cpu", step_dt=0.02)
     skills.robot = SimpleNamespace(data=SimpleNamespace(
         root_pos_w=torch.zeros(n, 3), root_quat_w=torch.tensor([[1., 0., 0., 0.]]).repeat(n, 1)
@@ -225,7 +248,7 @@ def test_jump_inherits_delivered_vx_and_holds_active_command():
     skills.command = torch.zeros(n, 12)
     skills.command[:, 0] = torch.tensor([2., -1., 0., 1., 1.4])
     skills.vx_slew = torch.tensor([0.1, 0.3, 0., 0.56, 1.4])
-    skills._command_tensors = command_tensors(skills.command)
+    skills._command_tensors = command_tensors(skills.command, archive_jump=True)
     skills.jump_steps = torch.zeros(n, dtype=torch.long)
     skills.jump_duration_steps = 75
     skills.jump_heading = torch.zeros(n, 4)
@@ -261,6 +284,7 @@ def test_jump_entry_only_respects_ongoing_skill_locks():
     data.root_lin_vel_w[3, 2] = 0.25
     skills = SimpleNamespace(
         legacy=False,
+        archive_jump=True, models=[None] * 3,
         env=SimpleNamespace(num_envs=5, device="cpu"),
         robot=SimpleNamespace(data=data),
         feet=list(range(4)),
@@ -285,7 +309,7 @@ def test_jump_timeout_and_landing_release_at_planner_boundaries(takeoff, landing
     )
     contacts = torch.ones(3, 4, dtype=torch.bool)
     skills = SimpleNamespace(
-        legacy=False, robot=SimpleNamespace(data=data), env=SimpleNamespace(step_dt=0.02),
+        archive_jump=True, legacy=False, robot=SimpleNamespace(data=data), env=SimpleNamespace(step_dt=0.02),
         command=torch.zeros(3, 12), skill=torch.full((3,), 2), contacts=lambda: contacts,
         jump_steps=torch.zeros(3, dtype=torch.long), jump_duration_steps=75,
         locked=torch.ones(3, dtype=torch.bool),
@@ -341,7 +365,7 @@ def test_categorical_gait_free_rolling_and_locked_density():
         "occ": torch.zeros(2, 2, 18, 32, 48, dtype=torch.uint8),
     }
     obs["proprio"][1, GAIT_REMAINING_INDEX] = 0.5
-    allowed = torch.tensor([[True, False, False]]).expand(2, -1)
+    allowed = torch.tensor([[True, False]]).expand(2, -1)
     act = net.sample(obs, allowed, deterministic=True)
     assert act["command_mask"].sum(-1).tolist() == [6, 6]
     old = act["log_prob"].detach()

@@ -60,9 +60,15 @@ class NavigationEnv:
         cfg.sim.physx.gpu_collision_stack_size = max(2**26, config.num_envs * 32768)
         return cfg
 
-    def __init__(self, config, device):
+    def __init__(self, config, device, *, families=None, archive_jump=False):
         cfg = self._env_cfg(config, device)
         self.config = config
+        self.mixed = families is not None
+        self.family_count = len(families) if self.mixed else 1
+        if self.mixed:
+            from .terrains import world_config
+
+            cfg.scene.terrain.terrain_generator = world_config(families)
         self.env = ManagerBasedEnv(cfg)
         self.device = self.env.device
         self.robot = self.env.scene["robot"]
@@ -76,9 +82,15 @@ class NavigationEnv:
         self.steps = torch.zeros_like(self.ids)
 
         self.scan_version = torch.zeros_like(self.ids)
-        self.course = Course(config, self.ids)
+        if self.mixed:
+            from .mixed16 import MixedCourse
+
+            self.course = MixedCourse(families, self.ids)
+        else:
+            self.course = Course(config, self.ids)
         self.skills = FrozenSkills(
-            self.env, config.rolling_hold, config.categorical_gait, legacy=config.legacy_skill_commands
+            self.env, config.rolling_hold, config.categorical_gait,
+            legacy=config.legacy_skill_commands, climb_vx_max=config.climb_vx_max, archive_jump=archive_jump,
         )
         self.origin = torch.zeros(n, 3, device=self.device)
         self.mass = self.robot.data.default_mass.sum(-1).to(self.device) * 9.81
@@ -154,7 +166,8 @@ class NavigationEnv:
         variant = torch.randint(c.variants, (len(ids),), device=self.device)
         self.variant[ids] = variant
         self.course.reset(ids, self.level[ids], variant)
-        origin = self.terrain.terrain_origins[self.level[ids], variant]
+        column = variant + self.course.col_offset[ids] if self.mixed else variant
+        origin = self.terrain.terrain_origins[self.level[ids], column]
         self.terrain.env_origins[ids] = origin
         self.origin[ids] = origin
         self.origin[ids, 0] -= SPAWN
@@ -198,12 +211,14 @@ class NavigationEnv:
         level = self.level.clone()
         gait = self.skills.command
         mode = torch.where(gait[:, 8] == 1, 0, torch.where(gait[:, 5] > gait[:, 7], 1, 2))
-        jump_complete = done.clone()
-        jump_fail = done.clone()
+        if self.skills.archive_jump:
+            jump_complete = done.clone()
+            jump_fail = done.clone()
         d = self.robot.data
 
         def add(name, values):
-            stats[name] = stats.get(name, 0) + values.sum()
+            value = values.reshape(self.family_count, -1).sum(1) if self.mixed else values.sum()
+            stats[name] = stats.get(name, 0) + value
 
         nonfinite = torch.zeros((), dtype=torch.bool, device=self.device)
         for _ in range(SUBSTEPS):
@@ -214,8 +229,9 @@ class NavigationEnv:
             nonfinite |= ~action.isfinite().all()
             self.env.step(action)
             self.skills.after_step()
-            jump_complete |= alive & self.skills.jump_completed
-            jump_fail |= alive & self.skills.jump_failed
+            if self.skills.archive_jump:
+                jump_complete |= alive & self.skills.jump_completed
+                jump_fail |= alive & self.skills.jump_failed
             ticks += alive.long()
             self.steps += alive.long()
             root = d.root_pos_w - self.origin
@@ -270,8 +286,6 @@ class NavigationEnv:
         add("episodes", done)
         add("wins", won)
         add("return_sum", self.episode_return * done)
-        add("jump_failed", jump_fail)
-        add("jump_completed", jump_complete)
         for i, name in enumerate(("rolling", "trot", "bound")):
             add(name + "_selected", (skill == 0) & (mode == i) & self.mode_free)
             add(name + "_ticks", ticks * (skill == 0) * (mode == i))
@@ -295,10 +309,10 @@ class NavigationEnv:
             stage_before=stage,
             stage=self.course.stage.clone(),
             ticks=ticks,
-            jump_landed=jump_complete,
-            jump_failed=jump_fail,
             **causes,
         )
+        if self.skills.archive_jump:
+            result.update(jump_landed=jump_complete, jump_failed=jump_fail)
         result["gait_mode"] = torch.where(skill == 0, mode, -1)
         result["gates_passed"] = result["stage"] + won.long()
         if ids is not None:

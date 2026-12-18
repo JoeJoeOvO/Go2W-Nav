@@ -9,7 +9,7 @@ import torch
 from torch.distributions import Categorical, Normal
 from torch.nn import functional as F
 
-from ..skill_interface.contracts import CMD_DIMS, GAIT_PROPRIO_DIM, GAIT_REMAINING_INDEX
+from ..skill_interface.contracts import GAIT_PROPRIO_DIM, GAIT_REMAINING_INDEX
 from ..skill_interface.gait import ROLL_THRESHOLD
 
 
@@ -26,8 +26,8 @@ class HybridDistribution:
             yield index, Normal(mean, std, validate_args=False)
 
     def command_mask(self, observation, skill, raw=None):
-        dimensions = skill.new_tensor(CMD_DIMS)[skill]
-        mask = torch.arange(max(CMD_DIMS), device=skill.device)[None] < dimensions[:, None]
+        dimensions = skill.new_tensor(self.cmd_dims)[skill]
+        mask = torch.arange(max(self.cmd_dims), device=skill.device)[None] < dimensions[:, None]
         mask[:, 1] &= skill != 1  # Climb vy is fixed.
         if self.proprio_dim == GAIT_PROPRIO_DIM:
             holding = (observation["proprio"][:, GAIT_REMAINING_INDEX] > 1e-6) & (skill == 0)
@@ -57,7 +57,7 @@ class HybridDistribution:
             logits = logits.masked_fill(~allowed, -torch.inf)
         categorical = Categorical(logits=logits, validate_args=False)
         skill = logits.argmax(-1) if deterministic else categorical.sample()
-        raw = logits.new_zeros((len(logits), max(CMD_DIMS)))
+        raw = logits.new_zeros((len(logits), max(self.cmd_dims)))
         for index, normal in self._distributions(means):
             sample = normal.mean
             if not deterministic:
@@ -68,7 +68,7 @@ class HybridDistribution:
                     sample = normal.rsample()
             # Fixed-shape selection avoids two boolean-index/nonzero operations
             # per head, while drawing exactly the original samples in order.
-            raw = torch.where((skill == index)[:, None], F.pad(sample, (0, max(CMD_DIMS) - CMD_DIMS[index])), raw)
+            raw = torch.where((skill == index)[:, None], F.pad(sample, (0, max(self.cmd_dims) - self.cmd_dims[index])), raw)
         if self.mode_head is not None:
             modes = Categorical(logits=means[-1], validate_args=False)
             mode = means[-1].argmax(-1) if deterministic else modes.sample()
@@ -89,11 +89,11 @@ class HybridDistribution:
     def _log_prob(self, logits, means, skill, raw, command_mask, observation):
         result = Categorical(logits=logits, validate_args=False).log_prob(skill)
         for index, normal in self._distributions(means):
-            u = raw[:, : CMD_DIMS[index]]
+            u = raw[:, : self.cmd_dims[index]]
             # Stable log(1-tanh(u)^2), including the squash Jacobian.
             log_jacobian = 2 * (torch.log(u.new_tensor(2.0)) - u - F.softplus(-2 * u))
             density = normal.log_prob(u) - log_jacobian
-            density = density * command_mask[:, : CMD_DIMS[index]]
+            density = density * command_mask[:, : self.cmd_dims[index]]
             term = density.sum(-1)
             result = result + torch.where(skill == index, term, torch.zeros_like(term))
         if self.mode_head is not None:

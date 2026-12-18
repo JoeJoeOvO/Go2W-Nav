@@ -47,6 +47,10 @@ def train(env, model, args, metadata, saved):
             )
             ticks += int(row["ticks"])
             row.update(losses, iteration=iteration, total_ticks=ticks, wall_seconds=time.monotonic() - begin)
+            if getattr(env, "mixed", False):
+                from ..common.metrics import record_mixed
+
+                record_mixed(env, rollout, data, row, args.output, writer)
             del data, rollout
             if writer:
                 with (args.output / "metrics.jsonl").open("a") as f:

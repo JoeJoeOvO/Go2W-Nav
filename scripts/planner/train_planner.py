@@ -1,4 +1,4 @@
-"""Train a single-terrain Skill Planner with hybrid PPO."""
+"""Train a single-terrain or shared 16-terrain Gait/Climb Planner with hybrid PPO."""
 
 import sys
 from pathlib import Path

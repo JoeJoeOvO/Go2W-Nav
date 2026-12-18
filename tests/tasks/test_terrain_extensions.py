@@ -33,7 +33,7 @@ def test_training_tiles_and_ordered_targets(name):
         assert 0.3 < x < targets[0, 0] < 15.7 and abs(y) < course.half_width
         assert targets[-1, 0] < 15.7
         if name == "double_bridge":
-            assert abs(yaw) == pytest.approx(math.pi / 2)
+            assert yaw == 0
             a, b = lane.pit
             assert x + 0.4 < a < b < targets[0, 0] and gates[0, 2] > b and gates[0, 4] == 1
             assert b - a == pytest.approx(cfg.geometry["distances"][level])
@@ -247,13 +247,15 @@ def test_boulder_requires_ordered_summit_and_exit(randomized):
     exit_feet[:, :, 2] = 0.086
     assert not hold(exit_root, exit_feet, 15)[0].any()
     off_edge = feet.clone()
-    off_edge[:, 0, 1] = 0.75
+    off_edge[:, :, 1] = 0.75
     assert not hold(root, off_edge, 15)[0].any()
-    assert not hold(root, feet, 14)[0].any()
+    contacts[:, 1:] = False
     gate, won = hold(root, feet, 1)
     assert gate.all() and not won.any()
     torch.testing.assert_close(c.goal()[:, :2], exit_root[:, :2])
-    assert hold(exit_root, exit_feet, 15)[1].all()
+    contacts[:] = True
+    assert not hold(exit_root, exit_feet, 14)[1].any()
+    assert hold(exit_root, exit_feet, 1)[1].all()
 
 
 @pytest.mark.parametrize("name", ["bar", "gap", "high_platform", "random_rough", "boulder", "stepping_stones"])
@@ -274,10 +276,54 @@ def test_wide_y_sampling_and_boundaries(name):
 
 
 @pytest.mark.parametrize("name", ["low_pass", "boxes", "double_bridge", "obstacle_field"])
-def test_narrow_routes_keep_original_limits(name):
+def test_narrow_routes_randomize_within_safe_limits(name):
     ids = torch.arange(128)
     c = Course(PlannerConfig(terrain=name), ids)
     c.reset(ids, ids * 0 + 5, ids % 4)
     assert c.half_width == c.support.half_width == 1.5
     assert c.spawn[:, 1].abs().max() <= 1.2
-    assert c.targets[:, :, 1].abs().max() <= 1.1
+    assert c.targets[:, :, 1].abs().max() <= 1.15
+    assert c.spawn[:, 1].std() > 0.05 and c.targets[:, -1, 1].std() > 0.2
+
+
+@pytest.mark.parametrize("name", ["flat", "double_bridge", "obstacle_field"])
+def test_endpoint_sampling_respects_approach_exit_and_partial_reset(name):
+    ids = torch.arange(6 * 4 * 8)
+    c = Course(PlannerConfig(terrain=name), ids)
+    levels, variants = ids % 6, (ids // 6) % 4
+    c.reset(ids, levels, variants)
+    spawn, targets = c.spawn.clone(), c.targets.clone()
+    assert (spawn[:, 0] >= 0.85).all()
+    assert (targets[:, 0, 0] > c.gate[:, 2] + 0.44).all()
+    assert (targets[:, 0, 0] < c.gate[:, 3] - 0.44).all()
+    if name == "double_bridge":
+        assert (spawn[:, 2] == 0).all()
+        assert (spawn[:, 0] <= c.pits[c.tile, 0] - 0.65 + 1e-6).all()
+        assert spawn[:, 1].abs().max() <= 0.30
+    elif name == "obstacle_field":
+        assert (spawn[:, 0] < c.edges[c.tile] - 0.60).all()
+    c.reset(ids[::2], levels[::2], variants[::2])
+    for prev, now in ((spawn, c.spawn), (targets, c.targets)):
+        assert torch.equal(prev[1::2], now[1::2])
+        assert not torch.equal(prev[::2], now[::2])
+
+
+def test_legacy_bridge_heading_and_platform_hold():
+    ids = torch.arange(12)
+    for name in ("double_bridge", "high_platform"):
+        cfg = PlannerConfig(terrain=name)
+        cfg.course.navigation_version = 1
+        c = Course(cfg, ids)
+        c.reset(ids, ids % 6, ids % 4)
+        if name == "double_bridge":
+            assert torch.allclose(c.spawn[:, 2].abs(), torch.full((12,), math.pi / 2))
+            assert not c.spawn[:, 1].any() and not c.goal()[:, 1].any()
+        else:
+            root = c.goal().clone()
+            feet = root[:, None, :].repeat(1, 4, 1)
+            root[:, 2] += 0.38
+            feet[:, :, 2] += 0.086
+            z = torch.zeros(len(ids))
+            for step in range(15):
+                gate, won, _, _ = c.advance(root, feet, feet[:, :, 2] > 0, z - 1, z, z, z + step, z == 0)
+                assert bool(gate.all()) == (step == 14) and not won.any()

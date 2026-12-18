@@ -77,13 +77,13 @@ def test_strict_platform_two_gates_once_no_skipping():
     height = c.gate[0, 1].item()
     for _ in range(20):
         assert not advance(c, 8.0, 0.0)[0]
-    for _ in range(14):
-        assert not advance(c, 5.0, height)[0]
-    gate, win, fail, _ = advance(c, 5.0, height)
+    assert not advance(c, 5.0, height, contacts=0)[0]
+    gate, win, fail, _ = advance(c, 5.0, height, contacts=1)
     assert gate and not win and not fail
     assert not advance(c, 5.0, height)[0] and c.stage == 1
-    for _ in range(15):
-        gate, win, fail, _ = advance(c, 8.0, 0.0)
+    for _ in range(14):
+        assert not advance(c, 8.0, 0.0)[0]
+    gate, win, fail, _ = advance(c, 8.0, 0.0)
     assert gate and win and not fail
 
 
@@ -103,16 +103,16 @@ def test_goal_radius_tracks_each_reset_and_nav_level_override():
     cfg = PlannerConfig(terrain="gap", num_envs=6)
     course = Course(cfg, ids)
     course.reset(ids, ids, ids % cfg.variants)
-    radii = torch.tensor([1.0, 0.85, 0.70, 0.60, 0.50, 0.40])
+    radii = torch.tensor([0.6, 0.5, 0.4, 0.3, 0.2, 0.1])
     torch.testing.assert_close(course.goal_radius, radii)
     course.reset(ids[1:2], ids[5:], ids[:1])
-    radii[1] = 0.40
+    radii[1] = 0.10
     torch.testing.assert_close(course.goal_radius, radii)
     cfg.curriculum = False
     cfg.nav_level = 0
     cfg.validate()
     course.reset(ids, ids, ids % cfg.variants)
-    torch.testing.assert_close(course.goal_radius, torch.ones(6))
+    torch.testing.assert_close(course.goal_radius, torch.full((6,), 0.6))
 
 
 def test_gap_distance_uses_horizontal_norm_and_preserves_support_window():
@@ -122,9 +122,9 @@ def test_gap_distance_uses_horizontal_norm_and_preserves_support_window():
     x = c.goal()[0, 0].item()
     for _ in range(15):
         assert not advance(c, 8.8, 0.0, y=1.0)[1]
-    # Both offsets are below 0.4 m, but their Euclidean norm is larger.
-    assert not advance(c, x + 0.3, 0.0, y=0.3)[1]
-    assert advance(c, x, 0.0, y=0.4)[1]
+    # Both offsets are below 0.1 m, but their Euclidean norm is larger.
+    assert not advance(c, x + 0.08, 0.0, y=0.08)[1]
+    assert advance(c, x, 0.0, y=0.1)[1]
 
 
 def test_platform_enforces_radius_on_both_goals():
@@ -132,10 +132,11 @@ def test_platform_enforces_radius_on_both_goals():
     height = c.gate[0, 1].item()
     for _ in range(15):
         assert not advance(c, 5.0, height, y=1.1)[0]
-    assert advance(c, 5.0, height, y=0.9)[0]
+    assert not advance(c, 5.0, height, y=0.61)[0]
+    assert advance(c, 5.0, height, y=0.60)[0]
     for _ in range(15):
         assert not advance(c, 8.0, 0.0, y=1.1)[1]
-    assert advance(c, 8.0, 0.0, y=0.9)[1]
+    assert advance(c, 8.0, 0.0, y=0.60)[1]
 
 
 def test_legacy_area_only_gap():
@@ -200,8 +201,7 @@ def test_low_pass_cannot_exit_back_or_over_roof():
     for _ in range(20):
         assert not advance(c, 7.5, 0.0)[0]
         assert not advance(c, 5.0, 0.0, height=0.6)[0]
-    for i in range(15):
-        gate, win, _, _ = advance(c, 5.0, 0.0, contacts=0 if i % 3 == 0 else 2)
+    gate, win, _, _ = advance(c, 5.0, 0.0, contacts=1)
     assert gate and not win
     for _ in range(20):
         assert not advance(c, 3.0, 0.0)[0]

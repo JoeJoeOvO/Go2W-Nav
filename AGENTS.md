@@ -12,4 +12,4 @@
 - 使用合适的 Isaac Lab 环境执行测试。真实多卡验收需要服务器，不把 CPU 通信测试宣称为 GPU 验收。
 - 原仓库作为参考不修改；不得自动提交、推送或发布。
 
-- 入口位于 `scripts/skill/` 与 `scripts/planner/`，根层旧命令保留兼容。冻结 Actor 与来源记录位于 `models/skills/`，真实训练结果保留在 `outputs/`，历史归档保存在 `artifacts/skills/`。发布仅由统筹按用户指定范围执行。
+- 入口脚本直接放在 `scripts/skill/` 与 `scripts/planner/` 下，`scripts/` 根目录不保留兼容链接。冻结 Actor 与来源记录位于 `models/skills/`，真实训练结果保留在 `outputs/`，历史归档保存在 `artifacts/skills/`。发布仅由统筹按用户指定范围执行。
