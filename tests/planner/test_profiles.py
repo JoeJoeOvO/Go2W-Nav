@@ -39,7 +39,7 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     assert not legacy.randomize_navigation and legacy.legacy_skill_commands
     current.randomize_navigation = False
     current.legacy_skill_commands = True
-    assert current.course.goal_radii == [0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
+    assert current.course.goal_radii == [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]
     assert current.course.navigation_version == 2 and legacy.course.navigation_version == 1
     current.course.navigation_version = 1
     current.course.goal_radii = None
@@ -168,7 +168,13 @@ def test_bad_ppo_settings(invalid):
 def test_base_collision_cost_for_new_and_saved_runs():
     for name in TERRAINS:
         settings, ppo = resolve_run(name, None, None)
-        assert settings["reward"]["base_collision"] == 2.0
+        assert settings["reward"]["base_collision"] == 0.0
+    settings["reward"]["base_collision"] = 2.0
+    settings["course"]["goal_radii"] = [0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
+    restored, _ = resolve_run(None, None, {"config": settings, "ppo": ppo})
+    saved = PlannerConfig.from_mapping(restored)
+    assert saved.reward.base_collision == 2.0
+    assert saved.course.goal_radii == [0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
     del settings["reward"]["base_collision"]
     restored, _ = resolve_run(None, None, {"config": settings, "ppo": ppo})
     assert PlannerConfig.from_mapping(restored).reward.base_collision == 0.0

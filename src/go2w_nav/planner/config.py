@@ -51,7 +51,7 @@ class Rewards:
     load: float = 0.1
     angular: float = 0.02
     impact: float = 0.1
-    base_collision: float = 2.0
+    base_collision: float = 0.0
 
 
 @dataclass
@@ -62,7 +62,7 @@ class CourseConfig:
     hold_steps: int = 15
     support_steps: int = 10
     # Horizontal root-to-goal distance in metres. None preserves legacy area-only scoring.
-    goal_radii: list[float] | None = field(default_factory=lambda: [0.60, 0.50, 0.40, 0.30, 0.20, 0.10])
+    goal_radii: list[float] | None = field(default_factory=lambda: [0.80, 0.70, 0.60, 0.50, 0.40, 0.30])
     # V1 used narrower sampling, sideways bridge starts and held intermediate gates.
     navigation_version: int = 2
 

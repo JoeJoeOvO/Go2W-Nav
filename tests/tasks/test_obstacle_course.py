@@ -103,16 +103,16 @@ def test_goal_radius_tracks_each_reset_and_nav_level_override():
     cfg = PlannerConfig(terrain="gap", num_envs=6)
     course = Course(cfg, ids)
     course.reset(ids, ids, ids % cfg.variants)
-    radii = torch.tensor([0.6, 0.5, 0.4, 0.3, 0.2, 0.1])
+    radii = torch.tensor([0.8, 0.7, 0.6, 0.5, 0.4, 0.3])
     torch.testing.assert_close(course.goal_radius, radii)
     course.reset(ids[1:2], ids[5:], ids[:1])
-    radii[1] = 0.10
+    radii[1] = 0.30
     torch.testing.assert_close(course.goal_radius, radii)
     cfg.curriculum = False
     cfg.nav_level = 0
     cfg.validate()
     course.reset(ids, ids, ids % cfg.variants)
-    torch.testing.assert_close(course.goal_radius, torch.full((6,), 0.6))
+    torch.testing.assert_close(course.goal_radius, torch.full((6,), 0.8))
 
 
 def test_gap_distance_uses_horizontal_norm_and_preserves_support_window():
@@ -122,9 +122,9 @@ def test_gap_distance_uses_horizontal_norm_and_preserves_support_window():
     x = c.goal()[0, 0].item()
     for _ in range(15):
         assert not advance(c, 8.8, 0.0, y=1.0)[1]
-    # Both offsets are below 0.1 m, but their Euclidean norm is larger.
-    assert not advance(c, x + 0.08, 0.0, y=0.08)[1]
-    assert advance(c, x, 0.0, y=0.1)[1]
+    # Both offsets are below 0.3 m, but their Euclidean norm is larger.
+    assert not advance(c, x + 0.24, 0.0, y=0.24)[1]
+    assert advance(c, x, 0.0, y=0.3)[1]
 
 
 def test_platform_enforces_radius_on_both_goals():
@@ -132,11 +132,11 @@ def test_platform_enforces_radius_on_both_goals():
     height = c.gate[0, 1].item()
     for _ in range(15):
         assert not advance(c, 5.0, height, y=1.1)[0]
-    assert not advance(c, 5.0, height, y=0.61)[0]
-    assert advance(c, 5.0, height, y=0.60)[0]
+    assert not advance(c, 5.0, height, y=0.81)[0]
+    assert advance(c, 5.0, height, y=0.80)[0]
     for _ in range(15):
         assert not advance(c, 8.0, 0.0, y=1.1)[1]
-    assert advance(c, 8.0, 0.0, y=0.60)[1]
+    assert advance(c, 8.0, 0.0, y=0.80)[1]
 
 
 def test_legacy_area_only_gap():
@@ -292,19 +292,22 @@ def test_base_impact_is_once_per_contact_even_between_controller_ticks():
     history[1, :, 2] = 1.0  # Exactly at threshold.
     history[2, :, 0] = -100
 
-    def tick(forces):
+    def tick(forces, rewards):
         nonlocal was_touching
         hit, was_touching = base_collision_onset(forces, was_touching)
         costs = reward_terms(
-            Rewards(), z, off, off, off, torch.zeros(3, 3), torch.zeros(3, 3),
+            rewards, z, off, off, off, torch.zeros(3, 3), torch.zeros(3, 3),
             torch.zeros(3, 16), torch.zeros(3, 4), base_collision=hit,
         )
         return costs["base_collision"].tolist()
 
-    assert tick(history) == [-2, 0, -2]
+    assert tick(history, Rewards()) == [0, 0, 0]
+    was_touching.zero_()
+    legacy = Rewards(base_collision=2.0)
+    assert tick(history, legacy) == [-2, 0, -2]
     for _ in range(6):
-        assert tick(history) == [0, 0, 0]
+        assert tick(history, legacy) == [0, 0, 0]
     was_touching[0] = False  # Reset only the first environment.
-    assert tick(history) == [-2, 0, 0]
-    assert tick(torch.zeros_like(history)) == [0, 0, 0]
-    assert tick(history) == [-2, 0, -2]
+    assert tick(history, legacy) == [-2, 0, 0]
+    assert tick(torch.zeros_like(history), legacy) == [0, 0, 0]
+    assert tick(history, legacy) == [-2, 0, -2]
