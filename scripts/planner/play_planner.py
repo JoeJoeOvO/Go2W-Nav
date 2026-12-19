@@ -192,7 +192,11 @@ class ReplayPanel:
         self.reset()
 
     def reset(self):
-        self.env.select(self.name, self.level, self.nav, self.model.replay_course if self.model is not None else None)
+        self.env.select(
+            self.name, self.level, self.nav,
+            self.model.replay_course if self.model is not None else None,
+            self.model.replay_rewards[self.name] if self.model is not None else None,
+        )
         self.paused = self.model is None
         self.last = "No completed episode"
         self.skill = "Waiting"

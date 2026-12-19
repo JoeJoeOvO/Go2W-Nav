@@ -8,4 +8,5 @@ course:
   demote_wins: 2
   hold_steps: 15
   support_steps: 10
-reward: {}
+reward:
+  time: 0.3

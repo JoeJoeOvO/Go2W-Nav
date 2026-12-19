@@ -160,12 +160,15 @@ def policy(path, name, iteration, args, mixed=None):
         settings.setdefault("climb_vx_max", 1.0)
         settings.setdefault("course", {}).setdefault("navigation_version", 1)
     cfg = PlannerConfig.from_mapping(configs[name])
+    rewards = {}
     for terrain, settings in configs.items():
-        expected = replace(profile(terrain, args), climb_vx_max=cfg.climb_vx_max)
+        trained = _playback_config(PlannerConfig.from_mapping(settings), args)
+        rewards[terrain] = trained.reward
+        expected = replace(profile(terrain, args), climb_vx_max=cfg.climb_vx_max, reward=trained.reward)
         expected.course = replace(
             expected.course, navigation_version=cfg.course.navigation_version, goal_radii=cfg.course.goal_radii
         )
-        if _playback_config(PlannerConfig.from_mapping(settings), args) != expected:
+        if trained != expected:
             raise ValueError(f"Training profile differs from this replay world for {terrain}")
     model = NavigationActorCritic(4 if cfg.scan_delta else 0, cfg.categorical_gait, archive_jump=count == 3)
     if count == 1:
@@ -181,6 +184,7 @@ def policy(path, name, iteration, args, mixed=None):
         model.log_std = model.log_std[:count]
     model.climb_vx_max = cfg.climb_vx_max
     model.replay_course = cfg.course
+    model.replay_rewards = rewards
     model.load_state_dict(saved["model"])
     if not all(torch.isfinite(x).all() for x in model.parameters()):
         raise ValueError("Non-finite policy weights")
@@ -243,14 +247,15 @@ def make_environment(args):
             super().__init__(configs["flat"], args.device)
             _shade_terrain(self.env.sim.stage)
             self.grids = dict(zip(configs, self.terrain.terrain_origins.split(self.config.variants, dim=1)))
-            self.routes = {name: Course(cfg, self.ids) for name, cfg in configs.items()}
+            self.routes = {name: Course(replace(cfg), self.ids) for name, cfg in configs.items()}
 
-        def select(self, name, level, nav, course=None):
+        def select(self, name, level, nav, course=None, reward=None):
             # Checkpoints share the meshes, but may use different waypoint rules.
             course = course or configs[name].course
             if self.routes[name].c.course != course:
                 self.routes[name] = Course(replace(configs[name], course=course), self.ids)
             self.config = self.routes[name].c
+            self.config.reward = reward or configs[name].reward
             self.config.initial_level = level
             self.config.nav_level = nav
             self.course = self.routes[name]

@@ -64,6 +64,22 @@ def test_mixed_catalog_and_profile_guards(tmp_path):
         policy(file, "gap", 800, args, 16384)
 
 
+def test_replay_uses_saved_weights_for_each_mixed_terrain(tmp_path):
+    from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+
+    args = SimpleNamespace(level=5, nav_level=5, seed=1042, split="validation")
+    configs = {name: asdict(profile(name, args)) for name in TERRAINS}
+    configs["gap"]["reward"]["time"] = 0.2
+    configs["bar"]["reward"]["load"] = 0.5
+    file = tmp_path / "checkpoint_000500.pt"
+    torch.save(dict(version=VERSION, skills=HASHES, mixed16=True, iteration=500,
+                    terrain_configs=configs, ppo={"batch_size": 1024},
+                    model=NavigationActorCritic().state_dict()), file)
+    model = policy(file, "flat", 500, args, 1024)
+    for name in TERRAINS:
+        assert asdict(model.replay_rewards[name]) == configs[name]["reward"]
+
+
 def test_archive_catalog_keeps_single_and_shared_separate(tmp_path):
     single = tmp_path / "single/gap/checkpoint_000200.pt"
     shared = tmp_path / "mixed1024/checkpoint_001000.pt"

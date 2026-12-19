@@ -83,9 +83,10 @@ class NavigationEnv:
 
         self.scan_version = torch.zeros_like(self.ids)
         if self.mixed:
-            from .mixed16 import MixedCourse
+            from .mixed16 import MixedCourse, reward_weights
 
             self.course = MixedCourse(families, self.ids)
+            self.mixed_rewards = reward_weights(families, self.course.family)
         else:
             self.course = Course(config, self.ids)
         self.skills = FrozenSkills(
@@ -258,7 +259,7 @@ class NavigationEnv:
             )
             progress = before - goal_distance
             terms = reward_terms(
-                self.config.reward,
+                self.mixed_rewards if self.mixed else self.config.reward,
                 progress,
                 gate,
                 win,

@@ -1,10 +1,11 @@
 """Equal-sized terrain groups in one shared PPO rollout."""
 
-from dataclasses import replace
+from dataclasses import fields, replace
+from types import SimpleNamespace
 
 import torch
 
-from go2w_nav.planner.config import LEVELS, TERRAINS, PlannerConfig, resolve_run
+from go2w_nav.planner.config import LEVELS, TERRAINS, PlannerConfig, Rewards, resolve_run
 
 from .navigation.gates import Course
 from .navigation.support import Support
@@ -33,12 +34,25 @@ def profiles(config, saved=None):
                 vision_delay_min_steps=config.vision_delay_min_steps, vision_delay_max_steps=config.vision_delay_max_steps,
             )
         profile.validate()
-        if profile != replace(shared, terrain=name, geometry=profile.geometry):
+        if profile != replace(shared, terrain=name, geometry=profile.geometry, reward=profile.reward):
             raise ValueError(f"Mixed common settings differ for {name}")
         if not profile.randomize_navigation or profile.course.goal_radii is None:
             raise ValueError("Mixed requires randomized navigation with per-level radii")
         result[name] = profile
     return result
+
+
+def reward_weights(configs, family):
+    """Expand only differing coefficients once, using the same terrain IDs as the scene."""
+    weights = {}
+    for field in fields(Rewards):
+        values = [getattr(configs[name].reward, field.name) for name in TERRAINS]
+        if all(value == values[0] for value in values):
+            weights[field.name] = values[0]
+        else:
+            dtype = torch.bool if field.name == "legacy_speed_terms" else torch.float32
+            weights[field.name] = torch.tensor(values, device=family.device, dtype=dtype)[family]
+    return SimpleNamespace(**weights)
 
 
 class MixedCourse(Course):

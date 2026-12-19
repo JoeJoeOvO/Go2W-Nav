@@ -43,6 +43,9 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     assert current.course.navigation_version == 2 and legacy.course.navigation_version == 1
     current.course.navigation_version = 1
     current.course.goal_radii = None
+    if terrain == "gap":
+        assert current.reward.time == 0.3 and legacy.reward.time == 0.2
+        current.reward.time = legacy.reward.time
     assert current == legacy
     assert ppo == old_ppo == DEFAULTS
     assert "geometry" not in original["config"]
