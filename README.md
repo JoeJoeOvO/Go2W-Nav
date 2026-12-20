@@ -4,6 +4,7 @@
 
 ## 从哪里开始
 
+- 直接使用 [V3 发布模型](models/planner/v3/README.md) 回放 16 个单地形策略、Mixed 共享策略及梅花桩补训策略。
 - 使用现有技能训练导航策略，直接阅读[第 2 节](#2-planner-训练)和[任务、接口与验收协议](docs/planner.md)。
 - 复现技能训练见[第 1 节](#1-技能训练)。底层训练、执行器、单技能回放和原始参考轨迹沿用 Go2W-Nav。
 - 旧版动作采集、AE、Conditional Flow 和潜空间导航实验见 [LatentAction 分支](https://github.com/JoeJoeOvO/Go2W-Nav/tree/LatentAction)。
@@ -36,7 +37,7 @@ python -m pip install PyYAML imageio imageio-ffmpeg pillow
 | [perception](src/go2w_nav/perception/) | Mid-360 射线、噪声、滑窗栅格、延迟、位姿补偿和视觉编码。 |
 | [tasks](src/go2w_nav/tasks/) | Isaac Lab 环境、地形、导航点、课程、物理奖励、终止与评估。 |
 | [algorithms](src/go2w_nav/algorithms/) | 决策采样、SMDP 优势估计、Hybrid PPO、分布式同步和检查点。 |
-| [configs/planner](configs/planner/) | 公共参数与十份地形配置，详见[覆盖规则](docs/planner.md#配置与复现)。 |
+| [configs/planner](configs/planner/) | 公共参数与 16 份地形配置，详见[覆盖规则](docs/planner.md#配置与复现)。 |
 | [tests](tests/) | 按模块组织的回归测试，结果见[验证记录](docs/validation.md)。 |
 
 Skill 训练与回放使用 [scripts/skill](scripts/skill/)，Planner 训练、评估与回放使用 [scripts/planner](scripts/planner/)。旧命令中的 `scripts/*.py` 需改为对应子目录下的路径。训练数据、冻结模型与历史归档见[输出目录](docs/output_layout.md)。
@@ -123,7 +124,7 @@ python scripts/planner/train_planner.py --headless --device cuda:0 \
 
 ### 16 地形 Mixed PPO
 
-`--mixed16` 在单卡上等分环境，8192 个环境对应每类 512 个。16 类使用各自的地形配置和独立课程，所有样本共同更新一个双技能策略。环境数需为 16 的倍数。分地形指标写入 `terrains/<地形 ID>/metrics.jsonl`。
+`--mixed16` 在每张卡上等分环境，每卡 8192 个环境对应每类 512 个。16 类使用各自的地形配置和独立课程，所有样本共同更新一个双技能策略。环境数需为 16 的倍数。分地形指标写入 `terrains/<地形 ID>/metrics.jsonl`。多卡运行时由 `rank0/` 写入汇总结果，`--num-envs` 和 `--batch-size` 按每卡指定。
 
 ```bash
 RUN=outputs/planner/gait_climb/mixed1024
@@ -134,11 +135,19 @@ python scripts/planner/evaluate_planner.py --headless --resume "$RUN/last.pt" \
 python scripts/planner/play_planner.py --root outputs/planner/gait_climb --mixed 1024 --terrain gap
 ```
 
-Mixed 续训加 `--mixed16 --resume "$RUN/last.pt"`，使用单独的输出目录。旧三技能权重可用于评估和回放。新双技能训练请从头启动或使用匹配的双技能权重续训。
+四卡训练时，下例每次更新使用全局 16,384 个样本。每卡以 1,024 个样本为一块累积梯度。每个地形在四卡合计 2,048 个环境。
+
+```bash
+torchrun --standalone --nproc-per-node=4 scripts/planner/train_planner.py \
+  --headless --distributed --mixed16 --num-envs 8192 --iterations 2000 --seed 42 \
+  --batch-size 4096 --microbatch-size 1024 --output outputs/planner/mixed16384
+```
+
+多卡续训保留卡数，使用 `--distributed --mixed16 --resume <包含各 rank 目录的批次路径>`。单卡 Mixed 续训加 `--mixed16 --resume "$RUN/last.pt"`，使用单独的输出目录。旧三技能权重可用于评估和回放。新双技能训练请从头启动或使用匹配的双技能权重续训。
 
 ### 续训、评估和回放
 
-在 Isaac Lab 环境下运行 `python scripts/planner/play_planner.py` 打开[交互回放面板](docs/planner.md#planner-交互回放)。默认读取最新本地归档。右侧可切换地形、模型、轮次、地形等级和导航等级。也可以直接打开单地形权重。
+在 Isaac Lab 环境下运行 `python scripts/planner/play_planner.py` 打开[交互回放面板](docs/planner.md#planner-交互回放)。优先读取本地训练归档，找不到可用批次时读取 `models/planner/v3/`。右侧可切换地形、模型、轮次、地形等级和导航等级。也可以直接打开单地形权重。
 
 ```bash
 python scripts/planner/play_planner.py --checkpoint outputs/planner/gait_climb/single/gap/last.pt

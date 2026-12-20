@@ -117,9 +117,13 @@ Rough 速度对照组使用 `--config configs/planner/rough_legacy_speed.yaml`�
 
 ## 16 地形共享训练
 
-`--mixed16` 将环境按 `TERRAINS` 的固定顺序等分为 16 组，各组独立生成 6 × 4 地形布局并按自己的任务规则重置。各组只在本类内升降级。地形编号用于选择奖励权重、分组统计和样本追踪，不输入策略。默认同单地形一样使用 24 步采样和 0 步前瞻。Mixed 在一张卡上共同计算优势标准化、打乱样本并更新参数。分地形日志记录回报、成功率、各等级分布、步态与技能时间占比、决策数和实际参与 PPO 更新的样本数。验证共享权重时用 `--eval-family` 选择评估地形。
+`--mixed16` 将环境按 `TERRAINS` 的固定顺序等分为 16 组，各组独立生成 6 × 4 地形布局并按自己的任务规则重置。各组只在本类内升降级。地形编号用于选择奖励权重、分组统计和样本追踪，不输入策略。默认同单地形一样使用 24 步采样和 0 步前瞻。Mixed 跨所有卡计算优势标准化，各卡独立打乱本地样本，再按有效样本数同步梯度并更新共享参数。分地形日志记录回报、成功率、各等级分布、步态与技能时间占比、决策数和实际参与 PPO 更新的样本数。验证共享权重时用 `--eval-family` 选择评估地形。
 
 单地形和 Mixed 从头训练时都读取 `configs/planner/base.yaml` 和 `configs/planner/terrains/<地形名>.yaml`，后者的 `reward` 只覆盖列出的字段。每个环境使用所属地形的权重计分。单次单地形实验额外传入的 `--config` 不会自动应用到 Mixed。Mixed 将各地形生效的权重写入 `config.json` 和检查点的 `terrain_configs.<地形名>.reward`。续训、评估和回放沿用检查点中的权重。
+
+多卡 Mixed 通过 `torchrun` 和 `--distributed --mixed16` 启用。环境数、PPO minibatch 大小均按每卡指定。可用 `--microbatch-size` 分块前向和反向，KL 检查、梯度裁剪和 Adam 更新均按全局 minibatch 执行。超过 KL 上限时丢弃该批梯度。运行配置中的 `global_batch_size` 和 `global_family_counts` 为全局值。各卡独立保存课程及随机状态，全局汇总和分地形日志仅写入 `rank0/`。
+
+四卡每卡 8192 环境、每卡 minibatch 4096、2000 轮时，每个地形共采样 98,304,000 个决策。按 horizon 24、4 个 epoch、全部决策有效计算，Mixed 的共享策略和单卡 8192 环境、minibatch 1024、500 轮的每个单地形策略均最多更新 384,000 次。KL 提前停止可能改变实际次数，比较时还需查看 `updates`、`ppo_samples_used` 和 `ppo_distinct_samples`。
 
 ## PPO、恢复和诊断
 
@@ -137,16 +141,17 @@ Rough 速度对照组使用 `--config configs/planner/rough_legacy_speed.yaml`�
 
 ## Planner 交互回放
 
-在仓库根目录的 Isaac Lab 环境下运行 `python scripts/planner/play_planner.py`。默认读取 `outputs/planner/` 中按名称排序最新、同时含有 `single/` 和 `mixed1024/` 的归档。缺少归档时回退到最近的 `*_single16_*` 训练批次。默认以 Flat、验证集、L5/N5 和均值动作启动。
+在仓库根目录的 Isaac Lab 环境下运行 `python scripts/planner/play_planner.py`。默认读取 `outputs/planner/` 中按名称排序最新、同时含有 `single/` 和可用 Mixed 权重的归档。未指定 Mixed 组时，若没有匹配的归档，尝试最近的 `*_single16_*` 训练批次。最后回退到 [V3 发布目录](../models/planner/v3/README.md)。默认以 Flat、验证集、L5/N5 和均值动作启动。
 
 ```bash
+python scripts/planner/play_planner.py --root models/planner/v3 --mixed 16384 --terrain gap --iteration 2000
 python scripts/planner/play_planner.py --root outputs/planner/20261218_v2 --mixed 1024 --terrain double_bridge --iteration 1000
 python scripts/planner/play_planner.py --root outputs/planner/20261218_v2 --terrain gap --iteration 500
 ```
 
 - 用 `--root` 指向含地形子目录的批次。用 `--checkpoint 路径` 或 `--resume 路径` 可单独打开一个单地形模型，地形和轮次从权重读取。面板支持三技能、Gait + Climb 双技能及同一版课程的纯 Gait 权重。带 `--output` 的轨迹导出、录像及固定命令测试沿用原批处理接口。
-- 视口右侧固定显示 **Single**（单地形）、**Mixed**（共享策略）与 **BPO**（预留）。默认 Mixed 对应 `mixed1024/`，传入 `--mixed 16384` 可以改用 `mixed16384/`。加载共享权重时核对小批量大小和全部 16 类地形配置。
-- 轮次按钮固定从 100 至 1000，每 100 轮一个。缺少对应文件的按钮置灰。切换地形或策略时尽量保持所选轮次，缺失时回退至最高可用轮次。单地形无可用权重时只显示场景预览。
+- 视口右侧固定显示 **Single**（单地形）、**Mixed**（共享策略）与 **BPO**（预留）。Mixed 默认选择目录中最小的可用全局 minibatch，传入 `--mixed 16384` 可指定 `mixed16384/`。同时索引其顶层与 `rank0/` 中的编号权重，同轮优先顶层。加载共享权重时核对小批量大小和全部 16 类地形配置。
+- 轮次按钮按实际编号生成，支持第 2000 轮及更高轮次。切换地形或策略时尽量保持所选轮次，缺失时回退至最高可用轮次。单地形无可用权重时只显示场景预览。
 - 点击 **Refresh** 重新扫描本地文件。可用 `--check` 在 CPU 上校验指定组的权重。服务器权重需先同步到本地。
 - 右上角俯视图覆盖当前 16 m × 6 m 地块，向右为正 X，向上为正 Y。青色轨迹记录当前回合的机身位置，黄色箭头显示机头朝向，绿色圆圈表示当前目标，白色小圆表示后续目标。重置时清空路径并更新地形。
 - L 和 N 分别固定地形等级和导航等级。**Mean** 使用均值策略，**Sample** 使用随机采样。**Reset** 重新采样布局和导航点。相机可选侧视、跟随、全景和自由视角。**Close** 退出。

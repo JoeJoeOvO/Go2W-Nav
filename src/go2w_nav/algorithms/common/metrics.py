@@ -29,14 +29,18 @@ def record_mixed(env, rollout, data, total, output, writer):
     for k in range(LEVELS):
         stats[f"level_{k}"] = (env.level.view(env.family_count, -1) == k).sum(1)
         stats[f"nav_level_{k}"] = stats[f"level_{k}"]
-    rows = [dict(zip(stats, row)) for row in torch.stack([v.double() for v in stats.values()], dim=1).tolist()]
-    for key in ("episodes", "wins", "ticks", "decisions", "duration_sum", "gates", "gait_ticks", "climb_ticks"):
+    combined = summed(torch.stack([v.double() for v in stats.values()], dim=1))
+    if env.config.rank != 0:
+        return
+    rows = [dict(zip(stats, row)) for row in combined.tolist()]
+    for key in ("episodes", "wins", "ticks", "decisions", "duration_sum", "gates", "gait_ticks", "climb_ticks",
+                *(f"level_{k}" for k in range(LEVELS))):
         if sum(row[key] for row in rows) != total[key]:
             raise RuntimeError(f"Mixed totals disagree: {key}")
     iteration = total["iteration"]
     modes = ("gait", "climb", "rolling", "trot", "bound")
     for name, row in zip(TERRAINS, rows):
-        row.update(iteration=iteration, envs=env.course.size)
+        row.update(iteration=iteration, envs=int(sum(row[f"level_{k}"] for k in range(LEVELS))))
         ep = row["episodes"]
         row["return_mean"] = row["return_sum"] / ep if ep else None
         row["success_rate"] = row["wins"] / ep if ep else None

@@ -8,7 +8,7 @@ import torch
 
 from go2w_nav.planner.config import TERRAINS, VERSION
 from go2w_nav.planner.skill_interface.loader import HASHES
-from go2w_nav.tasks.evaluation.replay import LABELS, catalog, policy, profile
+from go2w_nav.tasks.evaluation.replay import LABELS, catalog, mixed_batches, policy, profile
 
 
 def test_catalog_keeps_pending_terrains_and_refreshes(tmp_path):
@@ -22,6 +22,24 @@ def test_catalog_keeps_pending_terrains_and_refreshes(tmp_path):
     files = catalog(tmp_path)
     assert files["pyramid_stairs_inv"] == {500: tmp_path / "stairs_up.try02/checkpoint_000500.pt"}
     assert sum(map(len, files.values())) == 1
+
+
+def test_rank0_catalog_merges_flat_and_skips_other_ranks(tmp_path):
+    folder = tmp_path / "mixed16384"
+    for rank in ("rank0", "rank1"):
+        (folder / rank).mkdir(parents=True)
+    (folder / "rank1/checkpoint_002100.pt").touch()
+    (folder / "rank0/last.pt").touch()
+    assert not mixed_batches(tmp_path)
+    latest = folder / "rank0/checkpoint_002000.pt"
+    latest.touch()
+    assert mixed_batches(tmp_path) == [16384]
+    assert catalog(tmp_path, 16384)["gap"] == {2000: latest}
+    earlier = folder / "checkpoint_000500.pt"
+    earlier.touch()
+    flat = folder / latest.name
+    flat.touch()
+    assert catalog(tmp_path, 16384)["gap"] == {500: earlier, 2000: flat}
 
 
 def test_fixed_replay_profiles_and_checkpoint_mismatch(tmp_path):

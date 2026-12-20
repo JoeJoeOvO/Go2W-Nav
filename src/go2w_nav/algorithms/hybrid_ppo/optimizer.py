@@ -6,6 +6,51 @@ from ..common import distributed as dd
 from .loss import ppo_loss_terms
 
 
+def _forward(model, frames, args, data, ids, use_bf16):
+    b = {k: v[ids] for k, v in data.items()}
+    b["occ"] = frames.read(b["occ_id"])
+    if use_bf16:
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            prob, value, entropy = model.evaluate(
+                b,
+                b["skill"],
+                b["raw_command"],
+                b["allowed"],
+                return_entropy_components=True,
+                command_mask=b["command_mask"],
+                validate=False,
+            )
+        prob = prob.float()
+        value = value.float()
+        entropy = {k: (v.float() if v.is_floating_point() else v) for k, v in entropy.items()}
+    else:
+        prob, value, entropy = model.evaluate(
+            b,
+            b["skill"],
+            b["raw_command"],
+            b["allowed"],
+            return_entropy_components=True,
+            command_mask=b["command_mask"],
+            validate=False,
+        )
+    bonus = (
+        args.skill_entropy * entropy["skill"]
+        + args.command_entropy * entropy["command"]
+        + args.mode_entropy * entropy["mode"]
+    )
+    losses = ppo_loss_terms(prob, value, b["log_prob"], b["value"], b["returns"], b["adv"], bonus)
+    totals = torch.stack(
+        (
+            *losses,
+            entropy["skill"].mean(),
+            entropy["command"].mean(),
+            entropy["mode"].mean(),
+            data["adv"].new_ones(()),
+        )
+    ).detach() * len(ids)
+    return losses[0], totals
+
+
 def update(model, frames, args, data, optimizer):
     adv = data["adv"]
     device = adv.device
@@ -22,51 +67,27 @@ def update(model, frames, args, data, optimizer):
     updates = 0
     stop = False
     use_bf16 = bool(getattr(args, "amp_bf16", False)) and device.type == "cuda" and torch.cuda.is_bf16_supported()
+    batches = int(batches)
+    micro = getattr(args, "microbatch_size", None)
+    accumulate = micro is not None and micro < args.batch_size
+    if accumulate:
+        # tensor_split yields the same chunk lengths after every shuffle, even
+        # when ranks have different counts of valid decisions.
+        sizes = dd.summed(adv.new_tensor([len(part) for part in adv.tensor_split(batches)]))
     for _ in range(args.epochs):
-        for ids in torch.randperm(len(adv), device=device).tensor_split(int(batches)):
+        for index, ids in enumerate(torch.randperm(len(adv), device=device).tensor_split(batches)):
             optimizer.zero_grad(set_to_none=True)
             if len(ids):
-                b = {k: v[ids] for k, v in data.items()}
-                b["occ"] = frames.read(b["occ_id"])
-                if use_bf16:
-                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                        prob, value, entropy = model.evaluate(
-                            b,
-                            b["skill"],
-                            b["raw_command"],
-                            b["allowed"],
-                            return_entropy_components=True,
-                            command_mask=b["command_mask"],
-                            validate=False,
-                        )
-                    prob = prob.float()
-                    value = value.float()
-                    entropy = {k: (v.float() if v.is_floating_point() else v) for k, v in entropy.items()}
+                if accumulate:
+                    # Sum gradients in-place, but defer synchronization, clipping, Adam
+                    # and sample-use accounting until the entire minibatch passes KL.
+                    totals = torch.zeros_like(sums)
+                    for chunk in ids.split(micro):
+                        loss, part = _forward(model, frames, args, data, chunk, use_bf16)
+                        totals += part
+                        (loss * (len(chunk) / sizes[index])).backward()
                 else:
-                    prob, value, entropy = model.evaluate(
-                        b,
-                        b["skill"],
-                        b["raw_command"],
-                        b["allowed"],
-                        return_entropy_components=True,
-                        command_mask=b["command_mask"],
-                        validate=False,
-                    )
-                bonus = (
-                    args.skill_entropy * entropy["skill"]
-                    + args.command_entropy * entropy["command"]
-                    + args.mode_entropy * entropy["mode"]
-                )
-                losses = ppo_loss_terms(prob, value, b["log_prob"], b["value"], b["returns"], b["adv"], bonus)
-                totals = torch.stack(
-                    (
-                        *losses,
-                        entropy["skill"].mean(),
-                        entropy["command"].mean(),
-                        entropy["mode"].mean(),
-                        adv.new_ones(()),
-                    )
-                ).detach() * len(ids)
+                    loss, totals = _forward(model, frames, args, data, ids, use_bf16)
             else:
                 totals = torch.zeros_like(sums)
             dd.summed(totals)
@@ -77,10 +98,12 @@ def update(model, frames, args, data, optimizer):
                 raise FloatingPointError("Invalid PPO loss")
             sums += totals
             if kl_exceeded:
+                optimizer.zero_grad(set_to_none=True)
                 stop = True
                 break
             if len(ids):
-                (losses[0] * (len(ids) / totals[-1])).backward()
+                if not accumulate:
+                    (loss * (len(ids) / totals[-1])).backward()
             else:
                 for param in model.parameters():
                     param.grad = torch.zeros_like(param)

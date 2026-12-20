@@ -92,10 +92,22 @@ def _checkpoints(run):
             yield int(suffix), path
 
 
+def mixed_batches(root: Path):
+    """Available global minibatch sizes, including unflattened torchrun outputs."""
+    return sorted(
+        int(p.name[5:]) for p in root.glob("mixed*")
+        if p.is_dir() and p.name[5:].isdecimal()
+        and any(next(_checkpoints(d), None) is not None for d in (p, p / "rank0"))
+    )
+
+
 def catalog(root: Path, mixed=None):
     """Only index numbered checkpoints from this run, including resumed attempts."""
     if mixed is not None:
-        shared = dict(_checkpoints(root / f"mixed{mixed}"))
+        folder = root / f"mixed{mixed}"
+        # Published/legacy archives use flat files. Read rank0 only for distributed runs.
+        shared = dict(_checkpoints(folder / "rank0"))
+        shared.update(_checkpoints(folder))
         return {name: shared for name in LABELS}
     if (root / "single").is_dir():
         root = root / "single"
@@ -150,7 +162,7 @@ def policy(path, name, iteration, args, mixed=None):
         configs = saved.get("terrain_configs", {})
         if not saved.get("mixed16") or set(configs) != set(LABELS):
             raise ValueError("Expected a shared 16-terrain checkpoint")
-        if saved["ppo"]["batch_size"] != mixed:
+        if saved["ppo"]["batch_size"] * saved.get("world", 1) != mixed:
             raise ValueError("Mixed mini-batch size does not match the selected group")
     if saved["iteration"] != iteration:
         raise ValueError("Iteration does not match file name")

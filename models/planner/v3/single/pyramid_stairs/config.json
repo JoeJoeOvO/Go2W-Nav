@@ -1,0 +1,89 @@
+{
+  "version": "go2w-gait-climb-v3/10hz/67+3/12-3",
+  "skills": [
+    "0ff5cf75f9be19ec9dac915614893b40274d3635aacbbe2deb6b7971f297b4e1",
+    "2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b"
+  ],
+  "enabled_skills": [
+    "gait",
+    "climb"
+  ],
+  "config": {
+    "terrain": "pyramid_stairs",
+    "num_envs": 8192,
+    "seed": 42,
+    "rank": 0,
+    "map_seed": 123,
+    "variants": 4,
+    "split": "train",
+    "initial_level": 0,
+    "nav_level": null,
+    "randomize_navigation": true,
+    "legacy_skill_commands": false,
+    "curriculum": true,
+    "single_robot_playback": false,
+    "timeout": 30.0,
+    "categorical_gait": false,
+    "rolling_hold": 0.4,
+    "climb_vx_max": 1.5,
+    "pointcloud_dr": false,
+    "vision_delay_min_steps": -1,
+    "vision_delay_max_steps": -1,
+    "scan_delta": true,
+    "sensor_batch_size": 1024,
+    "reward": {
+      "progress": 0.5,
+      "legacy_speed_terms": false,
+      "intermediate": 5.0,
+      "finish": 20.0,
+      "failure": 5.0,
+      "time": 0.2,
+      "load": 0.1,
+      "angular": 0.02,
+      "impact": 0.1,
+      "base_collision": 0.0
+    },
+    "geometry": {
+      "height": 0.05,
+      "increment": 0.03
+    },
+    "course": {
+      "window_size": 8,
+      "promote_wins": 6,
+      "demote_wins": 2,
+      "hold_steps": 15,
+      "support_steps": 10,
+      "goal_radii": [
+        0.8,
+        0.7,
+        0.6,
+        0.5,
+        0.4,
+        0.3
+      ],
+      "navigation_version": 2
+    }
+  },
+  "ppo": {
+    "horizon": 24,
+    "lookahead": 0,
+    "epochs": 4,
+    "batch_size": 1024,
+    "lr": 0.0003,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "target_kl": 0.05,
+    "mode_entropy": 0.005,
+    "skill_entropy": 0.005,
+    "command_entropy": 0.005
+  },
+  "world": 1,
+  "physics_dt": 0.005,
+  "skill_dt": 0.02,
+  "decision_dt": 0.1,
+  "source": "",
+  "calibration": null,
+  "eval_mode": null,
+  "eval_attempts": null,
+  "eval_steps": null
+}

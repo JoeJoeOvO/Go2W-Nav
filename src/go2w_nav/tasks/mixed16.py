@@ -29,7 +29,8 @@ def profiles(config, saved=None):
         else:
             settings, _ = resolve_run(name, None, None)
             profile = replace(
-                PlannerConfig.from_mapping(settings), num_envs=size, seed=config.seed, initial_level=config.initial_level,
+                PlannerConfig.from_mapping(settings), num_envs=size, seed=config.seed, rank=config.rank,
+                initial_level=config.initial_level,
                 categorical_gait=config.categorical_gait, scan_delta=config.scan_delta, pointcloud_dr=config.pointcloud_dr,
                 vision_delay_min_steps=config.vision_delay_min_steps, vision_delay_max_steps=config.vision_delay_max_steps,
             )

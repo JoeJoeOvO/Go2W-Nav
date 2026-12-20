@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
 from go2w_nav.planner.config import DT, LEVELS, SPLITS
-from go2w_nav.tasks.evaluation.replay import LABELS, WHEELS, ReplayTelemetry, catalog, make_environment, policy
+from go2w_nav.tasks.evaluation.replay import LABELS, WHEELS, ReplayTelemetry, catalog, make_environment, mixed_batches, policy
 
 
 SHORT_LABELS = {
@@ -21,7 +21,20 @@ SHORT_LABELS = {
     "high_platform": "Platform", "slanted_landing": "Tilt jump",
     "stepping_stones": "Stones", "double_bridge": "Bridge", "obstacle_field": "Pillars",
 }
-CHECKPOINTS = tuple(range(100, 1001, 100))
+
+
+def default_root(root, mixed=None):
+    parent = root / "outputs/planner"
+    for run in sorted(parent.glob("*_v*"), reverse=True):
+        if (run / "single").is_dir():
+            batches = mixed_batches(run)
+            if (mixed is None and batches) or mixed in batches:
+                return run
+    if mixed is None:
+        single = sorted(p for p in parent.glob("*_single16_*") if p.is_dir())
+        if single:
+            return single[-1]
+    return root / "models/planner/v3"
 
 
 def arguments():
@@ -33,7 +46,7 @@ def arguments():
     parser.add_argument("--checkpoint", "--resume", type=Path, help="Open a single-terrain checkpoint directly")
     parser.add_argument("--mixed", type=int, help="Use shared checkpoints from mixed<BATCH_SIZE> under --root")
     parser.add_argument("--terrain", choices=LABELS)
-    parser.add_argument("--iteration", type=int, choices=CHECKPOINTS, help="Initial checkpoint, defaults to latest available")
+    parser.add_argument("--iteration", type=int, help="Initial checkpoint, defaults to latest available")
     parser.add_argument("--level", choices=range(LEVELS), type=int, default=5)
     parser.add_argument("--nav-level", choices=range(LEVELS), type=int, default=5)
     parser.add_argument("--split", choices=SPLITS, default="validation")
@@ -61,21 +74,16 @@ def arguments():
         args.checkpoint = args.checkpoint.resolve()
         args.root = args.checkpoint.parent
     args.terrain = args.terrain or "flat"
-    if args.mixed is not None and args.root is None:
-        parser.error("Supply --root containing the Mixed checkpoint folders")
     if args.root is None:
-        parent = ROOT / "outputs/planner"
-        runs = sorted(p for p in parent.glob("*_v*") if (p / "single").is_dir() and (p / "mixed1024").is_dir())
-        if not runs:
-            runs = sorted(p for p in parent.glob("*_single16_*") if p.is_dir())
-        if not runs:
-            parser.error("No single16 runs found. Supply --root with a single-terrain batch directory.")
-        args.root = runs[-1]
+        args.root = default_root(ROOT, args.mixed)
     args.root = args.root.resolve()
     if not args.root.is_dir():
         parser.error(f"Missing directory {args.root}")
     if args.mixed is not None and not catalog(args.root, args.mixed)[args.terrain]:
         parser.error(f"No checkpoints found in {args.root}/mixed{args.mixed}")
+    if args.checkpoint is None and args.iteration is not None:
+        if args.iteration not in catalog(args.root, args.mixed)[args.terrain]:
+            parser.error(f"No checkpoint at iteration {args.iteration} for {args.terrain}")
     return args
 
 
@@ -132,7 +140,8 @@ class ReplayPanel:
         self.name, self.step = args.terrain, None
         self.level, self.nav = args.level, args.nav_level
         self.mixed = args.mixed
-        self.batch = args.mixed or 1024
+        batches = mixed_batches(args.root)
+        self.batch = args.mixed or (batches[0] if batches else 1024)
         self.refresh()
         self.telemetry = ReplayTelemetry(env.skills)
         self.route_map = RouteMap()
@@ -171,7 +180,7 @@ class ReplayPanel:
     def select(self, name, iteration=None):
         self.name = name
         entries = self.files[name]
-        self.step = max((k for k in CHECKPOINTS if k in entries), default=None) if iteration is None else iteration
+        self.step = max(entries, default=None) if iteration is None else iteration
         self.model = None
         self.note = "Preview only   /   No local checkpoint"
         if self.step is not None:
@@ -286,10 +295,11 @@ class ReplayPanel:
                             label = SHORT_LABELS.get(name, LABELS[name])
                             button(label, "terrain", name, self.name == name)
                 title("CHECKPOINT")
-                for row in (CHECKPOINTS[:5], CHECKPOINTS[5:]):
+                steps = sorted(self.files[self.name])
+                for start in range(0, len(steps), 5):
                     with ui.HStack(spacing=2, height=20):
-                        for step in row:
-                            button(str(step), "step", step, self.step == step, step in self.files[self.name])
+                        for step in steps[start:start + 5]:
+                            button(str(step), "step", step, self.step == step)
                 title("TERRAIN   /   NAVIGATION")
                 for key, prefix, current in (("level", "L", self.level), ("nav", "N", self.nav)):
                     with ui.HStack(spacing=2, height=20):
@@ -351,7 +361,7 @@ class ReplayPanel:
                 suffix = str(self.step) if self.model is not None else "Preview"
                 title(f"{LABELS[self.name]}   /   {group}   /   {suffix}   /   L{self.level} N{self.nav}")
                 status()
-                if self.compact:
+                if self.compact or len(self.files[self.name]) > 10:
                     with ui.ScrollingFrame(horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
                                            style={"ScrollingFrame": {"background_color": 0x00000000}}):
                         controls()

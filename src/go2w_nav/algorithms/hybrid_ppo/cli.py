@@ -31,6 +31,7 @@ def main(play=False):
     p.add_argument("--eval-family", choices=TERRAINS)
     p.add_argument("--resume", "--checkpoint", type=Path)
     p.add_argument("--num-envs", type=int, help="Per GPU")
+    p.add_argument("--microbatch-size", type=int, help="Per-GPU forward/backward chunk size within one PPO minibatch")
     p.add_argument("--seed", "--eval-seed", type=int)
     p.add_argument("--iterations", type=int, default=1000, help="Additional iterations")
     p.add_argument("--save-interval", type=int, default=100)
@@ -81,8 +82,8 @@ def main(play=False):
     if args.eval_family and not (args.evaluate and args.resume):
         p.error("--eval-family selects one terrain for a Mixed checkpoint evaluation")
     if args.mixed16:
-        if args.evaluate or args.distributed or args.terrain or args.config:
-            p.error("Mixed16 uses the full set of single-terrain profiles on one device")
+        if args.evaluate or args.terrain or args.config:
+            p.error("Mixed16 uses all single-terrain profiles. Evaluate with --eval-family and --resume.")
         if not args.resume:
             args.terrain = "flat"
     if not args.resume and not (args.terrain or args.config):
@@ -136,6 +137,10 @@ def main(play=False):
             p.error("Expected a mixed checkpoint")
         settings, ppo = resolve_run(args.terrain, args.config, saved)
         apply_ppo(args, ppo)
+        if args.microbatch_size is None and saved:
+            args.microbatch_size = saved.get("microbatch_size")
+        if args.microbatch_size is not None and not 1 <= args.microbatch_size <= args.batch_size:
+            p.error("--microbatch-size must be positive and at most the per-GPU --batch-size")
         cfg = PlannerConfig.from_mapping(settings)
         if cfg.legacy_skill_commands:
             raise ValueError("This Planner requires the current Gait and Climb commands")
@@ -177,6 +182,8 @@ def main(play=False):
             "config": asdict(cfg),
             "ppo": args.ppo,
             "world": world,
+            "global_batch_size": args.batch_size * world,
+            "microbatch_size": args.microbatch_size,
             "physics_dt": 0.005,
             "skill_dt": DT,
             "decision_dt": DT * SUBSTEPS,
@@ -197,6 +204,7 @@ def main(play=False):
                 mixed16=True,
                 terrain_configs={n: asdict(c) for n, c in families.items()},
                 family_counts={n: c.num_envs for n, c in families.items()},
+                global_family_counts={n: c.num_envs * world for n, c in families.items()},
             )
         (args.output / "config.json").write_text(json.dumps(metadata, indent=2))
         env = NavigationEnv(cfg, args.device, families=families, archive_jump=archive_jump)
