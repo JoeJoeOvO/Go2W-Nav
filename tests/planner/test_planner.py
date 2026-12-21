@@ -417,3 +417,95 @@ def test_smdp_interval_reward_and_bootstrap():
     )
     assert valid.sum() == 1 and duration[0] == 3
     assert transitions[0] == 2.75 and returns[0] == 3.25
+
+
+def test_gait3_4skill_actor_contract_and_executor_handoffs():
+    from go2w_nav.planner.skill_interface.gait3 import (
+        GAIT3_ACTOR_OBS_DIMS,
+        GAIT3_PROPRIO_DIM,
+        GAIT3_REMAINING_INDEX,
+        bound_clocks,
+        decode_gait3_command,
+        pack_gait3_actor_observation,
+        trot_clocks,
+    )
+
+    # 1. Verify all 4 real frozen checkpoints load with SHA-256 verification and finite outputs
+    prefix, suffix = torch.zeros(3, 6), torch.zeros(3, 44)
+    for idx, dim in enumerate(GAIT3_ACTOR_OBS_DIMS):
+        model = load_frozen_policy(idx, "cpu", skill_set="gait3")
+        assert not model.training and not any(p.requires_grad for p in model.parameters())
+        cmd = decode_gait3_command(idx, torch.zeros(3, 6))
+        clk = trot_clocks(torch.zeros(3), cmd) if idx == 1 else (bound_clocks(torch.zeros(3)) if idx == 2 else None)
+        obs = pack_gait3_actor_observation(idx, prefix, suffix, cmd, clk)
+        assert obs.shape == (3, dim)
+        out = model(obs)
+        assert out.shape == (3, 16) and torch.isfinite(out).all()
+
+    # 2. Verify 4-skill HybridDistribution masks, exact PPO replay, and entropy masking
+    torch.manual_seed(29)
+    net = NavigationActorCritic(4, skill_set="gait3")
+    obs_p = {
+        "proprio": torch.zeros(4, GAIT3_PROPRIO_DIM),
+        "goal": torch.randn(4, 3),
+        "scan_delta": torch.randn(4, 4),
+        "occ": torch.zeros(4, 2, 18, 32, 48, dtype=torch.uint8),
+    }
+    obs_p["proprio"][1, GAIT3_REMAINING_INDEX] = 0.25  # Trot holding [3:6]
+    obs_p["proprio"][2, GAIT3_REMAINING_INDEX] = 0.25  # Bound holding [3:6]
+    allowed = torch.eye(4, dtype=torch.bool)
+    act = net.sample(obs_p, allowed)
+    mask = act["command_mask"]
+    assert mask.sum(-1).tolist() == [6, 3, 3, 2]
+    assert not mask[3, 1]  # Climb vy masked out at index 3
+    raw = act["raw_command"].clone()
+    raw[~mask] += 7.5
+    prob, val, ent = net.evaluate(obs_p, act["skill"], raw, allowed, command_mask=mask, return_entropy_components=True)
+    torch.testing.assert_close(prob, act["log_prob"])
+    (prob.mean() + val.mean() + ent["command"].mean()).backward()
+    assert all(p.grad is not None and p.grad.isfinite().all() for p in net.parameters())
+
+    # 3. Verify 4-skill FrozenSkills proprio(65D), Trot<->Bound mid-step guard, and Climb speed slew inheritance
+    n = 4
+    data = SimpleNamespace(
+        root_ang_vel_b=torch.zeros(n, 3),
+        projected_gravity_b=torch.tensor([[0.0, 0.0, -1.0]]).expand(n, -1),
+        joint_pos=torch.zeros(n, 16),
+        default_joint_pos=torch.zeros(n, 16),
+        joint_vel=torch.zeros(n, 16),
+        default_joint_vel=torch.zeros(n, 16),
+        root_lin_vel_b=torch.zeros(n, 3),
+    )
+    sk_exec = FrozenSkills.__new__(FrozenSkills)
+    sk_exec.skill_set = "gait3"
+    sk_exec.legacy = False
+    sk_exec.disable_climb = False
+    sk_exec.rolling_hold = 0.4
+    sk_exec.env = SimpleNamespace(num_envs=n, device="cpu", step_dt=0.02)
+    sk_exec.robot = SimpleNamespace(data=data)
+    sk_exec.legs = list(range(12))
+    sk_exec.joints = list(range(16))
+    sk_exec.phase = torch.full((n,), 0.37)
+    sk_exec.gait_remaining = torch.zeros(n)
+    sk_exec.skill = torch.zeros(n, dtype=torch.long)
+    sk_exec.command = torch.zeros(n, 12)
+    sk_exec.previous = torch.zeros(n, 16)
+    sk_exec.locked = torch.zeros(n, dtype=torch.bool)
+    sk_exec.jump_completed = torch.zeros(n, dtype=torch.bool)
+    sk_exec.jump_failed = torch.zeros(n, dtype=torch.bool)
+    sk_exec.vx_slew = torch.zeros(n)
+    sk_exec._groups = None
+    sk_exec._allowed = None
+
+    # Enter Rolling(0), Trot(1), Bound(2), Climb(3)
+    sk_exec.command[:, 0] = 1.4
+    sk_exec.select(torch.tensor([0, 1, 2, 3]), torch.zeros(n, 6))
+    assert sk_exec.phase[1].item() == 0.0 and sk_exec.phase[2].item() == 0.0
+    assert sk_exec.vx_slew[3].item() == pytest.approx(1.4)
+    assert sk_exec.gait_remaining.tolist() == pytest.approx([0.4, 1.0, 1.0, 0.4])
+    all_mid = sk_exec.allowed()
+    # Full-cycle / dwell lock: each active skill locks out all other skills until its cycle/dwell completes!
+    assert torch.equal(all_mid, torch.eye(4, dtype=torch.bool))
+    prop65 = sk_exec.proprio()
+    assert prop65.shape == (n, GAIT3_PROPRIO_DIM)
+    torch.testing.assert_close(prop65[:, GAIT3_REMAINING_INDEX], sk_exec.gait_remaining)

@@ -18,5 +18,7 @@ def build(lane, terrain, level, shift, rng, params):
     lane.slab(a, b, -depth)
     lane.slab(b, 16, 0)
     for sign in (-1, 1):
-        lane.slab(a, b, 0, -0.18, sign * spacing / 2, width)
+        yc = sign * spacing / 2
+        lane.slab(a, b, 0, -0.18, yc, width)
+        lane.decks.append([a, b, yc - width / 2, yc + width / 2, 0.0])
     lane.gate(b + 0.8, 0, b + 0.02, b + 2.0, True)

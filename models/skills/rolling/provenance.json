@@ -1,0 +1,7 @@
+{
+  "source": "outputs/gait3_amp_workspace_20261219/runs/rolling_amp_v3_ddp_train/model_001400.pt",
+  "sha256": "464eb04fa9f580d80954f88e78b1eefb816c74b2dd4e395412002373db4cb617",
+  "task": "Go2W-Nav-Rolling-v0",
+  "updates": 1400,
+  "updated_on": "2026-12-19"
+}

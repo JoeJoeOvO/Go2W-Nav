@@ -18,5 +18,6 @@ def build(lane, terrain, level, shift, rng, params):
         left = a + gap + k * (side + gap)
         y = offset * (-1) ** k
         lane.slab(left, left + side, 0, -depth, y, side)
+        lane.decks.append([left, left + side, y - side / 2, y + side / 2, 0.0])
         lane.gate(left + side / 2, 0, left, left + side, True, y=y, half_width=side / 2)
     lane.gate(b + 1, 0, b + 0.1, b + 3, True)

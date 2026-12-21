@@ -5,6 +5,8 @@ variants: 4
 initial_level: 0
 curriculum: true
 timeout: 30.0
+course:
+  explore_fraction: 0.0625
 reward:
   progress: 0.5
   legacy_speed_terms: false
@@ -13,6 +15,11 @@ reward:
   failure: 5.0
   time: 0.2
   load: 0.1
+  power: 0.2
+  leg_vel: 0.0
   angular: 0.02
+  angular_pitch: 0.005
   impact: 0.1
+  impact_threshold: 1.5
   base_collision: 0.0
+  leg_collision: 0.0

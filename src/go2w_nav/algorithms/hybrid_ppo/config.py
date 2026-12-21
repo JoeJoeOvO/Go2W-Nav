@@ -12,8 +12,9 @@ DEFAULTS = {
     "gae_lambda": 0.95,
     "target_kl": 0.05,
     "mode_entropy": 0.005,
-    "skill_entropy": 0.005,
+    "skill_entropy": 0.0025,
     "command_entropy": 0.005,
+    "skill_explore_eps": 0.02,
 }
 
 
@@ -34,3 +35,5 @@ def apply_ppo(args, settings):
         raise ValueError("Invalid PPO settings")
     if not 0 < args.gamma <= 1 or not 0 <= args.gae_lambda <= 1:
         raise ValueError("Invalid discount or lambda")
+    if not 0.0 <= args.skill_explore_eps < 0.5:
+        raise ValueError("Invalid skill_explore_eps")

@@ -42,6 +42,14 @@ class Course:
         self.exit_pits = None
         if c.terrain == "slanted_landing":
             self.exit_pits = self.table.new_tensor([a.exit_pit for a in lanes])
+        max_decks = max((len(a.decks) for a in lanes), default=0)
+        if max_decks > 0:
+            dummy_deck = [-10.0, -10.0, -10.0, -10.0, 0.0]
+            self.decks = self.table.new_tensor(
+                [a.decks + [dummy_deck] * (max_decks - len(a.decks)) for a in lanes]
+            )
+        else:
+            self.decks = None
         self.tile = torch.zeros_like(ids)
         self.stage = torch.zeros_like(ids)
         self.ids = ids
@@ -140,7 +148,22 @@ class Course:
             goal[:, 1] = self.surfaces[self.tile, self.stage, 0]
         return goal
 
-    def advance(self, root, feet, contacts, gz, vz, base_load, steps, alive, *, goal_distance=None):
+    def advance(
+        self,
+        root,
+        feet,
+        contacts,
+        gz,
+        vz,
+        base_load,
+        steps,
+        alive,
+        *,
+        goal_distance=None,
+        prev_feet=None,
+        foot_forces_hist=None,
+        leg_forces_hist=None,
+    ):
         target = self.gate
         surface = None if self.surfaces is None else self.surfaces[self.tile, self.stage]
         planes = None if self.summit_planes is None else self.summit_planes[self.tile]
@@ -149,7 +172,18 @@ class Course:
             immediate = ~last & self.instant_intermediates
         else:
             immediate = ~last if self.instant_intermediates else None
-        gate = self.support.check(target, root, feet, contacts, gz, vz, surface, planes, touch_only=immediate)
+        gate = self.support.check(
+            target,
+            root,
+            feet,
+            contacts,
+            gz,
+            vz,
+            surface,
+            planes,
+            touch_only=immediate,
+            single_wheel_touch=self.touch_intermediates,
+        )
         # Keep the support history independent of the current distance to the waypoint.
         if self.radii is not None:
             if goal_distance is None:
@@ -157,7 +191,18 @@ class Course:
             near = goal_distance <= self.goal_radius
             # Stone and slanted-deck targets represent the entire landing surface.
             gate &= near | (~last & self.touch_intermediates)
-        flags = physical_failures(self, root, feet, contacts, gz, vz, base_load)
+        flags = physical_failures(
+            self,
+            root,
+            feet,
+            contacts,
+            gz,
+            vz,
+            base_load,
+            prev_feet=prev_feet,
+            foot_forces_hist=foot_forces_hist,
+            leg_forces_hist=leg_forces_hist,
+        )
         unsafe = torch.stack(list(flags.values())).any(0)
         gate &= alive & ~unsafe
         win = gate & last

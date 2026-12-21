@@ -16,23 +16,42 @@ class Support:
         self.window = torch.zeros(len(ids), self.limits.hold_steps, device=ids.device, dtype=torch.bool)
         self.age = torch.zeros_like(ids)
 
-    def check(self, gate, root, feet, contacts, gravity_z, vz, surface=None, planes=None, *, touch_only=None):
+    def check(
+        self,
+        gate,
+        root,
+        feet,
+        contacts,
+        gravity_z,
+        vz,
+        surface=None,
+        planes=None,
+        *,
+        touch_only=None,
+        single_wheel_touch=None,
+        plane_mask=None,
+        half_width=None,
+    ):
         _, z, left, right, strict, ceiling = gate.unbind(-1)
         strict = strict.bool()
         x, y, h = feet.unbind(-1)
-        inside = (x >= left[:, None]) & (x <= right[:, None]) & (y.abs() < self.half_width)
+        hw = self.half_width if half_width is None else half_width[:, None]
+        inside = (x >= left[:, None]) & (x <= right[:, None]) & (y.abs() < hw)
         bottom = z[:, None]
         if surface is not None:
-            center_y, half_width, grade = surface.unbind(-1)
-            on_pad = (y - center_y[:, None]).abs() <= half_width[:, None]
-            inside &= (half_width[:, None] == 0) | on_pad
+            center_y, pad_half_width, grade = surface.unbind(-1)
+            on_pad = (y - center_y[:, None]).abs() <= pad_half_width[:, None]
+            inside &= (pad_half_width[:, None] == 0) | on_pad
             bottom = bottom + grade[:, None] * y
             z = z + grade * root[:, 1]
             if planes is not None:
                 heights = summit_height(planes, torch.cat((root[:, None, :2], feet[:, :, :2]), dim=1))
-                # The exit shares the same batch but has no summit width.
-                bottom = torch.where(half_width[:, None] > 0, heights[:, 1:], bottom)
-                z = torch.where(half_width > 0, heights[:, 0], z)
+                # The exit shares the same batch but has no summit width; mask to boulder tiles only.
+                use_planes = pad_half_width > 0
+                if plane_mask is not None:
+                    use_planes = use_planes & plane_mask
+                bottom = torch.where(use_planes[:, None], heights[:, 1:], bottom)
+                z = torch.where(use_planes, heights[:, 0], z)
         grounded = (h - bottom - 0.086).abs() < 0.06
         support = (contacts & grounded).sum(-1) >= torch.where(strict, 4, 2)
         height = root[:, 2] - z
@@ -48,7 +67,11 @@ class Support:
         )
         if touch_only is None:
             return held
-        # The same wheel must be in bounds, at surface height and in contact.
-        # Keep the low-pass clearance check even when passing at speed.
-        touched = (inside & grounded & contacts).any(-1) & (height < ceiling - 0.06)
+        # Single-wheel touch applies to stones, slanted decks, and non-strict clearance gates (low_pass).
+        # Strict elevated summits (high_platform, boulder) require all 4 wheels grounded on the summit with upright pose.
+        one_wheel = (inside & grounded & contacts).any(-1) & (height < ceiling - 0.06)
+        all_wheels = (inside & grounded & contacts).all(-1) & pose
+        has_pad = torch.zeros_like(strict) if surface is None else (surface[:, 1] > 0)
+        allow_single = (~strict | has_pad) if single_wheel_touch is None else (~strict | has_pad | single_wheel_touch)
+        touched = torch.where(allow_single, one_wheel, all_wheels)
         return torch.where(touch_only, touched, held)

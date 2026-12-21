@@ -6,6 +6,13 @@ from go2w_nav.planner.config import CLIMB_VX_MAX, SUBSTEPS
 
 from .contracts import SKILL_NAMES, command_tensors, decode_command
 from .gait import gait_clocks
+from .gait3 import (
+    GAIT3_ACTOR_OBS_DIMS,
+    bound_clocks,
+    decode_gait3_command,
+    pack_gait3_actor_observation,
+    trot_clocks,
+)
 from .loader import load_frozen_policy
 from .observations import (
     actor_observation,
@@ -16,17 +23,31 @@ from .observations import (
 
 class FrozenSkills:
     def __init__(
-        self, env, rolling_hold=0.4, categorical_gait=False, *, legacy=False, climb_vx_max=CLIMB_VX_MAX, archive_jump=False
+        self,
+        env,
+        rolling_hold=0.4,
+        categorical_gait=False,
+        *,
+        legacy=False,
+        climb_vx_max=CLIMB_VX_MAX,
+        archive_jump=False,
+        disable_jump=False,
+        disable_climb=False,
+        skill_set="default",
     ):
         self.climb_vx_max = 1.0 if legacy else climb_vx_max
         self.legacy = legacy
+        self.skill_set = skill_set
         self.categorical_gait = categorical_gait
+        self.disable_jump = bool(disable_jump)
+        self.disable_climb = bool(disable_climb)
         self.env, self.robot = env, env.scene["robot"]
         self.rolling_hold = rolling_hold
         if abs(env.step_dt - 0.02) > 1e-8:
             raise ValueError("Frozen skills require 50 Hz control")
-        self.archive_jump = archive_jump
-        self.models = [load_frozen_policy(i, env.device) for i in range(len(SKILL_NAMES) + int(archive_jump))]
+        self.archive_jump = bool(archive_jump) and skill_set != "gait3"
+        n_skills = 4 if skill_set == "gait3" else (len(SKILL_NAMES) + int(self.archive_jump))
+        self.models = [load_frozen_policy(i, env.device, skill_set=skill_set) for i in range(n_skills)]
         self.legs, _ = self.robot.find_joints([".*_hip_.*", ".*_thigh_.*", ".*_calf_.*"])
         self.joints, _ = self.robot.find_joints([".*_hip_.*", ".*_thigh_.*", ".*_calf_.*", ".*_foot_.*"])
         self.wheels, _ = self.robot.find_joints(".*_foot_.*")
@@ -70,6 +91,9 @@ class FrozenSkills:
 
     def set_archive_jump(self, enabled):
         """Switch replay format only at a full reset. New training never loads Jump."""
+        if self.skill_set == "gait3":
+            self.set_skill_set("default", archive_jump=enabled)
+            return
         if enabled == self.archive_jump:
             return
         if enabled:
@@ -78,6 +102,19 @@ class FrozenSkills:
             self.models.pop()
         self._command_tensors = command_tensors(self.command, self.legacy, archive_jump=enabled)
         self.archive_jump = enabled
+        self._allowed = None
+        self._groups = None
+
+    def set_skill_set(self, skill_set, *, archive_jump=False):
+        """Switch frozen skill set in interactive replay when changing checkpoints."""
+        archive_jump = bool(archive_jump) and skill_set != "gait3"
+        if skill_set == self.skill_set and archive_jump == self.archive_jump:
+            return
+        self.skill_set = skill_set
+        self.archive_jump = archive_jump
+        n_skills = 4 if skill_set == "gait3" else (len(SKILL_NAMES) + int(self.archive_jump))
+        self.models = [load_frozen_policy(i, self.env.device, skill_set=skill_set) for i in range(n_skills)]
+        self._command_tensors = command_tensors(self.command, self.legacy, archive_jump=self.archive_jump)
         self._allowed = None
         self._groups = None
 
@@ -106,8 +143,9 @@ class FrozenSkills:
         if self.vx_slew is not None:
             self.vx_slew[ids] = 0
         self.command[ids, 3] = 0.34
-        self.command[ids, 4] = 2.5
-        self.command[ids, 8] = 1
+        if getattr(self, "skill_set", "default") != "gait3":
+            self.command[ids, 4] = 2.5
+            self.command[ids, 8] = 1
 
     @property
     def busy(self):
@@ -119,8 +157,23 @@ class FrozenSkills:
     def allowed(self):
         if self._allowed is not None:
             return self._allowed
-        result = torch.ones(self.env.num_envs, len(self.models), dtype=torch.bool, device=self.env.device)
-        if self.legacy and self.archive_jump:
+        if getattr(self, "skill_set", "default") == "gait3":
+            result = torch.ones(self.env.num_envs, 4, dtype=torch.bool, device=self.env.device)
+            holding = self.gait_remaining > 1e-6
+            if holding.any():
+                # Lock active skill across its full gait cycle (Trot/Bound: 1.0 cycle) or dwell window (Rolling/Climb).
+                keep = torch.nn.functional.one_hot(self.skill, 4).bool()
+                result = torch.where(holding[:, None], keep, result)
+            if getattr(self, "disable_climb", False):
+                result[:, 3] = False
+                none_left = ~result.any(-1)
+                if none_left.any():
+                    result[none_left, 0] = True
+            self._allowed = result
+            return result
+        n_cols = len(self.models) if hasattr(self, "models") else (3 if getattr(self, "archive_jump", True) else 2)
+        result = torch.ones(self.env.num_envs, n_cols, dtype=torch.bool, device=self.env.device)
+        if self.legacy and getattr(self, "archive_jump", True) and n_cols > 2:
             data = self.robot.data
             height = data.root_pos_w[:, 2] - data.body_pos_w[:, self.feet, 2].mean(-1) + 0.086
             ready = (
@@ -135,6 +188,10 @@ class FrozenSkills:
             result[:, 2] = ready | self.busy
         result[self.busy, :2] = False
         result[self.gait_remaining > 1e-6, 1:] = False
+        if getattr(self, "disable_climb", False) and n_cols > 1:
+            result[:, 1] = False
+        if getattr(self, "disable_jump", False) and n_cols > 2:
+            result[:, 2] = False
         self._allowed = result
         return result
 
@@ -144,6 +201,47 @@ class FrozenSkills:
         self._allowed = None
         self.jump_completed.zero_()
         self.jump_failed.zero_()
+        if getattr(self, "skill_set", "default") == "gait3":
+            prev_skill = self.skill.clone()
+            prev_cmd_vx = self.command[:, 0].clone()
+            switched = prev_skill != skill
+            groups = []
+            for index in range(4):
+                ids = (skill == index).nonzero().flatten()
+                groups.append(ids)
+                if not len(ids):
+                    continue
+                decoded = decode_gait3_command(index, normalized[ids])
+                if index in (1, 2):
+                    holding = (self.gait_remaining[ids] > 1e-6) & (~switched[ids])
+                    decoded[:, 3:6] = torch.where(holding[:, None], self.command[ids, 3:6], decoded[:, 3:6])
+                    # Hold full 1.0 gait cycle (~0.35-0.50 s) so both Trot wheel pairs lift & Bound completes full leap.
+                    hold_cycles = 1.0 if self.rolling_hold > 0 else 0.0
+                    self.gait_remaining[ids] = torch.where(
+                        holding, self.gait_remaining[ids], torch.full_like(self.gait_remaining[ids], hold_cycles)
+                    )
+                    entering = switched[ids]
+                    self.phase[ids[entering]] = 0.0
+                else:
+                    holding = (self.gait_remaining[ids] > 1e-6) & (~switched[ids])
+                    hold_sec = float(self.rolling_hold) if self.rolling_hold > 0 else 0.0
+                    self.gait_remaining[ids] = torch.where(
+                        holding, self.gait_remaining[ids], torch.full_like(self.gait_remaining[ids], hold_sec)
+                    )
+                self.command[ids] = 0.0
+                self.command[ids, : decoded.shape[1]] = decoded
+                self.skill[ids] = index
+            enter_climb = switched & (self.skill == 3)
+            if enter_climb.any():
+                sw_ids = enter_climb.nonzero().flatten()
+                seed_vx = torch.where(
+                    prev_skill[sw_ids] != 3,
+                    prev_cmd_vx[sw_ids],
+                    self.robot.data.root_lin_vel_b[sw_ids, 0],
+                )
+                self.vx_slew[sw_ids] = seed_vx.clamp(-1.0, CLIMB_VX_MAX)
+            self._groups = groups
+            return
         available = ~self.busy
         switched = available & (self.skill != skill)
         if not self.archive_jump:
@@ -211,6 +309,25 @@ class FrozenSkills:
 
     def proprio(self):
         data = self.robot.data
+        if getattr(self, "skill_set", "default") == "gait3":
+            periodic = ((self.skill == 1) | (self.skill == 2))[:, None]
+            clocks = torch.stack((torch.sin(2 * torch.pi * self.phase), torch.cos(2 * torch.pi * self.phase)), -1)
+            return torch.cat(
+                (
+                    data.root_ang_vel_b * 0.2,
+                    data.projected_gravity_b,
+                    data.joint_pos[:, self.legs] - data.default_joint_pos[:, self.legs],
+                    (data.joint_vel[:, self.joints] - data.default_joint_vel[:, self.joints]) * 0.05,
+                    self.previous,
+                    torch.nn.functional.one_hot(self.skill, 4).float(),
+                    clocks * periodic,
+                    self.gait_remaining[:, None],
+                    self.command[:, :6],
+                    self.vx_slew[:, None],
+                    self.busy.float()[:, None],
+                ),
+                -1,
+            )
         mode = torch.where(self.command[:, 8] == 1, 0, torch.where(self.command[:, 5] >= self.command[:, 7], 1, 2))
         gait_state = (
             torch.nn.functional.one_hot(mode, 3).float() * (self.skill == 0)[:, None],
@@ -236,6 +353,28 @@ class FrozenSkills:
 
     def observations(self, index, common=None):
         data = self.robot.data
+        if getattr(self, "skill_set", "default") == "gait3":
+            if self._groups is None:
+                self._groups = [(self.skill == i).nonzero().flatten() for i in range(4)]
+            ids = self._groups[index]
+            if common is None:
+                common = common_actor_observation(
+                    data.root_ang_vel_b,
+                    data.projected_gravity_b,
+                    data.joint_pos[:, self.legs] - data.default_joint_pos[:, self.legs],
+                    (data.joint_vel - data.default_joint_vel)[:, self.joints],
+                    self.previous,
+                )
+            cmd = self.command[ids, : 3 if index == 3 else 6]
+            clocks = None
+            if index == 1:
+                clocks = trot_clocks(self.phase[ids], cmd)
+            elif index == 2:
+                clocks = bound_clocks(self.phase[ids])
+            elif index == 3:
+                cmd = cmd.clone()
+                cmd[:, 0] = self.vx_slew[ids]
+            return ids, pack_gait3_actor_observation(index, common[0][ids], common[1][ids], cmd, clocks)
         if self._groups is None:
             self._groups = [(self.skill == i).nonzero().flatten() for i in range(len(self.models))]
         ids = self._groups[index]
@@ -301,10 +440,11 @@ class FrozenSkills:
         max_delta = 2.0 * self.env.step_dt
         delta = (self.command[:, 0] - self.vx_slew).clamp(-max_delta, max_delta)
         self.vx_slew.add_(delta)
+        expected_dims = GAIT3_ACTOR_OBS_DIMS if getattr(self, "skill_set", "default") == "gait3" else (66, 53, 57)
         for index, model in enumerate(self.models):
             ids, obs = self.observations(index, common)
             if len(ids):
-                assert obs.shape[-1] == (66, 53, 57)[index]
+                assert obs.shape[-1] == expected_dims[index]
                 action[ids] = model(obs)
         if check_finite and not action.isfinite().all():
             raise FloatingPointError("Nonfinite frozen policy action")
@@ -313,6 +453,18 @@ class FrozenSkills:
 
     def after_step(self):
         self._allowed = None
+        if getattr(self, "skill_set", "default") == "gait3":
+            is_periodic = (self.skill == 1) | (self.skill == 2)
+            freq = torch.where(
+                self.skill == 1,
+                self.command[:, 4],
+                torch.where(self.skill == 2, self.command[:, 3], torch.zeros_like(self.phase)),
+            )
+            advance = self.env.step_dt * freq
+            self.phase.copy_(torch.remainder(self.phase + advance, 1.0))
+            decay = torch.where(is_periodic, advance, torch.full_like(advance, self.env.step_dt))
+            self.gait_remaining.sub_(decay).clamp_min_(0.0)
+            return
         data = self.robot.data
         advance = self.env.step_dt * self.command[:, 4] * (self.skill == 0)
         self.phase.copy_(torch.remainder(self.phase + advance, 1))

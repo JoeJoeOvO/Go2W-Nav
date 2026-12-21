@@ -78,13 +78,40 @@ def test_strict_platform_two_gates_once_no_skipping():
     for _ in range(20):
         assert not advance(c, 8.0, 0.0)[0]
     assert not advance(c, 5.0, height, contacts=0)[0]
-    gate, win, fail, _ = advance(c, 5.0, height, contacts=1)
+    # Strict elevated summit requires all 4 wheels grounded on the platform top before switching to Gate 2.
+    assert not advance(c, 5.0, height, contacts=1)[0]
+    assert not advance(c, 5.0, height, contacts=3)[0]
+    gate, win, fail, _ = advance(c, 5.0, height, contacts=4)
     assert gate and not win and not fail
     assert not advance(c, 5.0, height)[0] and c.stage == 1
     for _ in range(14):
         assert not advance(c, 8.0, 0.0)[0]
     gate, win, fail, _ = advance(c, 8.0, 0.0)
     assert gate and win and not fail
+
+
+def test_rear_wheel_drop_in_gap_triggers_pit_termination():
+    """Rear wheels dropping >20 cm into the gap pit must trigger pit=True even if front wheels & root reached far bank."""
+    c = episode("gap")
+    ids = torch.tensor([0])
+    c.reset(ids, torch.tensor([5]), ids)
+    a, b = c.pits[c.tile[0]].tolist()
+    # Root and front wheels on far bank (x = b + 0.05, z = 0.20), rear wheels inside pit at z = -0.25 (< -0.12)
+    root = torch.tensor([[b + 0.05, 0.0, 0.20]])
+    feet = torch.tensor(
+        [[[b + 0.18, 0.15, 0.086], [b + 0.18, -0.15, 0.086], [b - 0.15, 0.15, -0.25], [b - 0.15, -0.15, -0.25]]]
+    )
+    _, win, failed, flags = c.advance(
+        root,
+        feet,
+        torch.tensor([[True, True, False, False]]),
+        torch.tensor([-0.95]),
+        torch.zeros(1),
+        torch.zeros(1),
+        torch.tensor([10]),
+        torch.tensor([True]),
+    )
+    assert flags["pit"].item() and failed.item() and not win.item()
 
 
 def test_gap_requires_all_wheels_and_contact_but_no_airborne_event():
@@ -311,3 +338,97 @@ def test_base_impact_is_once_per_contact_even_between_controller_ticks():
     assert tick(history, legacy) == [-2, 0, 0]
     assert tick(torch.zeros_like(history), legacy) == [0, 0, 0]
     assert tick(history, legacy) == [-2, 0, -2]
+
+
+def test_usd_wheel_centers_true_void_decks_and_pit_wall_climb():
+    import math
+    from go2w_nav.tasks.terminations import wheel_center_offsets, wheel_cylinder_centers
+
+    offsets = torch.tensor(wheel_center_offsets(("FR_foot", "FL_foot", "RR_foot", "RL_foot")))
+    assert offsets.tolist() == pytest.approx([-0.048, 0.048, -0.048, 0.048])
+    pos = torch.zeros(1, 4, 3)
+    angle = math.radians(25.0)
+    quat = torch.tensor([[[math.cos(angle / 2), math.sin(angle / 2), 0.0, 0.0]] * 4])
+    shifted = wheel_cylinder_centers(pos, quat, offsets)
+    assert shifted[0, 1, 2].item() == pytest.approx(0.048 * math.sin(angle), abs=1e-6)
+    assert shifted[0, 0, 2].item() == pytest.approx(-0.048 * math.sin(angle), abs=1e-6)
+
+    # Stepping stones: wheel on stone pad is safe even if slightly depressed; wheel in inter-stone void below -0.01 fails.
+    ids = torch.zeros(1, dtype=torch.long)
+    stones = Course(PlannerConfig(terrain="stepping_stones", num_envs=1, variants=1, randomize_navigation=False), ids)
+    stones.reset(ids, torch.tensor([5]), ids)
+    d0 = stones.decks[stones.tile[0], 0]
+    pad_cx, pad_cy = float((d0[0] + d0[1]) * 0.5), float((d0[2] + d0[3]) * 0.5)
+    root = torch.tensor([[pad_cx, pad_cy, 0.35]])
+    on_pad_feet = torch.tensor([[[pad_cx, pad_cy, -0.005]] * 4])
+    _, _, failed_pad, flags_pad = stones.advance(
+        root, on_pad_feet, torch.ones(1, 4, dtype=torch.bool), torch.tensor([-1.0]),
+        torch.zeros(1), torch.zeros(1), torch.tensor([5]), torch.tensor([True]),
+    )
+    assert not flags_pad["pit"].item() and not failed_pad.item()
+
+    in_void_feet = on_pad_feet.clone()
+    in_void_feet[0, 2, 0] = float(d0[0]) - 0.15  # 15 cm before stone 0 inside pit void
+    in_void_feet[0, 2, 2] = -0.02
+    _, _, failed_void, flags_void = stones.advance(
+        root, in_void_feet, torch.ones(1, 4, dtype=torch.bool), torch.tensor([-1.0]),
+        torch.zeros(1), torch.zeros(1), torch.tensor([5]), torch.tensor([True]),
+    )
+    assert flags_void["pit"].item() and failed_void.item()
+
+    # Gap 5 ms swept trajectory + pit-wall climbing caught even when end-of-tick wheel bounced back above lip.
+    gap = episode("gap")
+    gap.reset(ids, torch.tensor([5]), ids)
+    a, b = gap.pits[gap.tile[0]].tolist()
+    prev_feet = torch.tensor([[[b - 0.08, 0.19, 0.02]] * 4])
+    end_feet = torch.tensor([[[b + 0.01, 0.19, 0.04]] * 4])
+    foot_hist = torch.zeros(1, 4, 4, 3)
+    foot_hist[0, 2, 0, 0] = -0.60  # Horizontal pit-wall slam > 0.30 W_env & > 1.5 F_z while z < +0.045 m
+    _, _, failed_wall, flags_wall = gap.advance(
+        torch.tensor([[b - 0.05, 0.0, 0.32]]), end_feet, torch.ones(1, 4, dtype=torch.bool),
+        torch.tensor([-0.98]), torch.zeros(1), torch.zeros(1), torch.tensor([8]), torch.tensor([True]),
+        prev_feet=prev_feet, foot_forces_hist=foot_hist,
+    )
+    assert flags_wall["pit"].item() and failed_wall.item()
+
+
+def test_free_step_skill_entropy_and_exploration_floor_consistency():
+    import math
+    from types import SimpleNamespace
+    from go2w_nav.algorithms.hybrid_ppo.optimizer import update
+    from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+
+    model = NavigationActorCritic(4, skill_set="gait3")
+    model.skill_explore_eps = 0.04
+    obs = {
+        "occ": torch.zeros(4, 2, 18, 32, 48),
+        "proprio": torch.zeros(4, 65),
+        "goal": torch.zeros(4, 3),
+        "scan_delta": torch.zeros(4, 4),
+    }
+    # 1 free decision (all 4 skills legal) + 3 locked decisions (only skill 0 legal).
+    allowed = torch.tensor(
+        [[True, True, True, True], [True, False, False, False], [True, False, False, False], [True, False, False, False]]
+    )
+    sampled = model.sample(obs, allowed=allowed, deterministic=False)
+    eval_lp, _, ent = model.evaluate(
+        obs, sampled["skill"], sampled["raw_command"], allowed=allowed,
+        command_mask=sampled["command_mask"], return_entropy_components=True,
+    )
+    torch.testing.assert_close(eval_lp, sampled["log_prob"], atol=1e-6, rtol=1e-6)
+
+    opt = torch.optim.SGD(model.parameters(), lr=0.0)
+    args = SimpleNamespace(
+        epochs=1, batch_size=4, microbatch_size=2, target_kl=1.0,
+        skill_entropy=0.0025, command_entropy=0.0, mode_entropy=0.0, amp_bf16=False,
+    )
+    data = {
+        "proprio": obs["proprio"], "goal": obs["goal"], "scan_delta": obs["scan_delta"],
+        "occ_id": torch.arange(4), "skill": sampled["skill"], "raw_command": sampled["raw_command"],
+        "allowed": allowed, "command_mask": sampled["command_mask"],
+        "log_prob": sampled["log_prob"].detach(), "value": sampled["value"].detach(),
+        "adv": torch.tensor([1.0, -0.5, 0.2, -0.7]), "returns": torch.zeros(4),
+    }
+    stats = update(model, SimpleNamespace(read=lambda idx: obs["occ"][idx]), args, data, opt)
+    # Uniform initialized head + explore floor must report conditional free-step entropy (~ln 4 = 1.3863), not 1/4 diluted.
+    assert stats["skill_entropy"] == pytest.approx(math.log(4.0), abs=1e-3)

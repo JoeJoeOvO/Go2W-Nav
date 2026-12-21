@@ -3,6 +3,7 @@
 import torch
 
 from go2w_nav.planner.skill_interface.contracts import SKILL_NAMES
+from go2w_nav.planner.skill_interface.gait3 import GAIT3_SKILL_NAMES
 
 from .smdp import option_advantage
 from .storage import ObservationStore
@@ -20,11 +21,18 @@ class Rollout(ObservationStore):
             stats["extra_ticks"] = total(result["ticks"])
         free = allowed.sum(-1) > 1
         stats["free"] = total(free)
-        for i, name in enumerate(SKILL_NAMES):
+        is_gait3 = getattr(self.model, "skill_set", "default") == "gait3"
+        names = GAIT3_SKILL_NAMES if is_gait3 else SKILL_NAMES
+        for i, name in enumerate(names):
             selected = action["skill"] == i
             stats[name + "_legal"] = total(free & allowed[:, i])
             stats[name + "_selected"] = total(free & selected)
             stats[name + "_ticks"] = total(selected * result["ticks"])
+        if is_gait3:
+            gait_sel = action["skill"] < 3
+            stats["gait_legal"] = total(free & allowed[:, :3].any(-1))
+            stats["gait_selected"] = total(free & gait_sel)
+            stats["gait_ticks"] = total(gait_sel * result["ticks"])
         if mixed:
             stats["gate_first"] = total((result["stage_before"] == 0) & (result["gates_passed"] > 0))
             for k in range(6):
@@ -49,7 +57,13 @@ class Rollout(ObservationStore):
             allowed = env.skills.allowed()
             action = self.model.sample(obs, allowed, prediction=pred)
             if stream is None:
-                stream = OptionStream(obs, self.packed_cache, gamma=args.gamma)
+                stream = OptionStream(
+                    obs,
+                    self.packed_cache,
+                    gamma=args.gamma,
+                    max_cmd=action["raw_command"].shape[-1],
+                    num_skills=allowed.shape[-1],
+                )
             if storage is None:
                 storage = stream.allocate(h)
             values.append(action["value"])

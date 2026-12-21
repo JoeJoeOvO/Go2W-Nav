@@ -41,11 +41,19 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     current.legacy_skill_commands = True
     assert current.course.goal_radii == [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]
     assert current.course.navigation_version == 2 and legacy.course.navigation_version == 1
+    assert current.course.explore_fraction == 0.0625 and legacy.course.explore_fraction == 0.0
     current.course.navigation_version = 1
     current.course.goal_radii = None
-    if terrain == "gap":
-        assert current.reward.time == 0.3 and legacy.reward.time == 0.2
-        current.reward.time = legacy.reward.time
+    current.course.explore_fraction = 0.0
+    assert (
+        current.reward.power == 0.2
+        and current.reward.angular_pitch == 0.005
+        and current.reward.impact_threshold == 1.5
+        and current.reward.leg_vel == 0.0
+        and current.reward.base_collision == 0.0
+        and current.reward.leg_collision == 0.0
+        and current.reward.time == 0.2
+    )
     assert current == legacy
     assert ppo == old_ppo == DEFAULTS
     assert "geometry" not in original["config"]
@@ -172,11 +180,15 @@ def test_base_collision_cost_for_new_and_saved_runs():
     for name in TERRAINS:
         settings, ppo = resolve_run(name, None, None)
         assert settings["reward"]["base_collision"] == 0.0
+        assert settings["reward"]["leg_collision"] == 0.0
+        assert settings["reward"]["power"] == 0.2
+        assert settings["reward"]["time"] == 0.2
     settings["reward"]["base_collision"] = 2.0
+    settings["reward"]["skill_switch"] = 0.04
     settings["course"]["goal_radii"] = [0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
     restored, _ = resolve_run(None, None, {"config": settings, "ppo": ppo})
     saved = PlannerConfig.from_mapping(restored)
-    assert saved.reward.base_collision == 2.0
+    assert saved.reward.base_collision == 2.0 and not hasattr(saved.reward, "skill_switch")
     assert saved.course.goal_radii == [0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
     del settings["reward"]["base_collision"]
     restored, _ = resolve_run(None, None, {"config": settings, "ppo": ppo})

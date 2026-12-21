@@ -34,10 +34,18 @@ TERRAINS = (*NINE_FAMILIES, "flat", *NEW_FAMILIES)
 SPLITS = {"train": 0, "validation": 1, "test": 2}
 VERSION = "go2w-gait-climb-v3/10hz/67+3/12-3"
 ARCHIVE_VERSION = "go2w-skill-v3/10hz/67+3/12-3-3"
+GAIT3_VERSION = "go2w-gait3-climb-v4/10hz/65+3/6-6-6-3"
+VALID_SKILL_SETS = ("default", "gait3")
 DT = 0.02
 SUBSTEPS = 5
 CLIMB_VX_MAX = 1.5
 LEVELS = 6
+
+
+def planner_version(skill_set: str = "default", *, archive_jump: bool = False) -> str:
+    if archive_jump:
+        return ARCHIVE_VERSION
+    return GAIT3_VERSION if skill_set == "gait3" else VERSION
 
 
 @dataclass
@@ -49,9 +57,14 @@ class Rewards:
     failure: float = 5.0
     time: float = 0.2
     load: float = 0.1
+    power: float = 0.2
+    leg_vel: float = 0.0
     angular: float = 0.02
+    angular_pitch: float = 0.005
     impact: float = 0.1
+    impact_threshold: float = 1.5
     base_collision: float = 0.0
+    leg_collision: float = 0.0
 
 
 @dataclass
@@ -65,6 +78,7 @@ class CourseConfig:
     goal_radii: list[float] | None = field(default_factory=lambda: [0.80, 0.70, 0.60, 0.50, 0.40, 0.30])
     # V1 used narrower sampling, sideways bridge starts and held intermediate gates.
     navigation_version: int = 2
+    explore_fraction: float = 0.0625
 
     def validate(self):
         counts = (self.window_size, self.promote_wins, self.demote_wins, self.hold_steps, self.support_steps)
@@ -72,6 +86,13 @@ class CourseConfig:
             raise ValueError("Course counts must be integers")
         if type(self.navigation_version) is not int or self.navigation_version not in (1, 2):
             raise ValueError("navigation_version must be 1 or 2")
+        if (
+            type(self.explore_fraction) not in (int, float)
+            or isinstance(self.explore_fraction, bool)
+            or not math.isfinite(self.explore_fraction)
+            or not 0.0 <= float(self.explore_fraction) < 0.5
+        ):
+            raise ValueError("explore_fraction must be a finite float in [0.0, 0.5)")
         radii = self.goal_radii
         if radii is not None and (
             not isinstance(radii, (list, tuple))
@@ -129,9 +150,17 @@ def resolve_run(terrain, path, saved):
     """Resume never merges fresh YAML into a saved experiment."""
     if saved is not None:
         settings = deepcopy(saved["config"])
+        for legacy_key in ("terrains", "terrain_env_counts", "geometries"):
+            settings.pop(legacy_key, None)
         reward = settings.setdefault("reward", {})
-        # Preserve the scoring of checkpoints from before the onset penalty.
+        # Preserve the scoring of checkpoints from before general power/anisotropic-angular/impact-deadzone terms.
+        reward.pop("skill_switch", None)
         reward.setdefault("base_collision", 0.0)
+        reward.setdefault("leg_collision", 0.0)
+        reward.setdefault("leg_vel", 0.0)
+        reward.setdefault("power", 0.0)
+        reward.setdefault("angular_pitch", reward.get("angular", 0.02))
+        reward.setdefault("impact_threshold", 1.0)
         if "speed" in reward or "target_speed" in reward:
             reward.pop("speed", None)
             reward.pop("target_speed", None)
@@ -146,9 +175,13 @@ def resolve_run(terrain, path, saved):
             )
         settings.setdefault("course", {}).setdefault("goal_radii", None)
         settings["course"].setdefault("navigation_version", 1)
+        settings["course"].setdefault("explore_fraction", 0.0)
         settings.setdefault("legacy_skill_commands", True)
         settings.setdefault("climb_vx_max", 1.0)  # Checkpoints predating the wider command range.
         settings.setdefault("randomize_navigation", False)
+        settings.setdefault("disable_jump", False)
+        settings.setdefault("disable_climb", False)
+        settings.setdefault("skill_set", "default")
         return settings, deepcopy(saved["ppo"])
     overlay = read_mapping(path) if path else {}
     if terrain and overlay.get("terrain", terrain) != terrain:
@@ -191,7 +224,10 @@ class PlannerConfig:
     curriculum: bool = True
     single_robot_playback: bool = False
     timeout: float = 30.0
+    skill_set: str = "default"
     categorical_gait: bool = False
+    disable_jump: bool = False
+    disable_climb: bool = False
     rolling_hold: float = 0.4
     climb_vx_max: float = CLIMB_VX_MAX
     pointcloud_dr: bool = False
@@ -210,11 +246,14 @@ class PlannerConfig:
 
     @classmethod
     def from_mapping(cls, values):
+        mapped = dict(values)
+        for legacy_key in ("terrains", "terrain_env_counts", "geometries"):
+            mapped.pop(legacy_key, None)
         return cls(
             **{
-                **values,
-                "reward": Rewards(**values.get("reward", {})),
-                "course": CourseConfig(**values.get("course", {})),
+                **mapped,
+                "reward": Rewards(**mapped.get("reward", {})),
+                "course": CourseConfig(**mapped.get("course", {})),
             }
         )
 
@@ -232,8 +271,17 @@ class PlannerConfig:
         if isinstance(self.climb_vx_max, bool) or self.climb_vx_max not in (1.0, CLIMB_VX_MAX):
             raise ValueError("climb_vx_max must match the original 1.0 or current 1.5 m/s interface")
         self.course.validate()
-        if type(self.randomize_navigation) is not bool or type(self.legacy_skill_commands) is not bool:
-            raise ValueError("randomize_navigation and legacy_skill_commands must be booleans")
+        if self.skill_set not in VALID_SKILL_SETS:
+            raise ValueError(f"Unknown skill_set: {self.skill_set}")
+        if self.skill_set == "gait3" and (self.categorical_gait or self.legacy_skill_commands):
+            raise ValueError("skill_set='gait3' is incompatible with categorical_gait and legacy_skill_commands")
+        if (
+            type(self.randomize_navigation) is not bool
+            or type(self.legacy_skill_commands) is not bool
+            or type(self.disable_jump) is not bool
+            or type(self.disable_climb) is not bool
+        ):
+            raise ValueError("randomize_navigation, legacy_skill_commands, disable_jump and disable_climb must be booleans")
         if self.nav_level is not None and (
             type(self.nav_level) is not int or not 0 <= self.nav_level < LEVELS or self.curriculum
         ):

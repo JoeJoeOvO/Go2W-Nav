@@ -3,12 +3,12 @@
 import json
 
 from go2w_nav.planner.skill_interface.contracts import ARCHIVE_SKILL_NAMES, SKILL_NAMES
+from go2w_nav.planner.skill_interface.gait3 import GAIT3_SKILL_NAMES
 
 from .probes import probe
 
 
 def evaluate(env, model, args, app):
-    skill_names = ARCHIVE_SKILL_NAMES if env.skills.archive_jump else SKILL_NAMES
     from contextlib import ExitStack
 
     import torch
@@ -56,6 +56,8 @@ def evaluate(env, model, args, app):
         def count_event(key, values):
             metrics[key] = metrics.get(key, 0) + (values * (count < args.eval_attempts)).sum()
 
+        is_gait3 = getattr(model, "skill_set", getattr(env.config, "skill_set", "default")) == "gait3"
+        skill_names = GAIT3_SKILL_NAMES if is_gait3 else (ARCHIVE_SKILL_NAMES if env.skills.archive_jump else SKILL_NAMES)
         num_frames = 0
         probes = 0
         landed = 0
@@ -84,8 +86,9 @@ def evaluate(env, model, args, app):
                 count_event(name + "_legal", allowed[:, i] & free)
                 count_event(name + "_selected", (skill == i) & free)
                 count_event(name + "_ticks", result["ticks"] * (skill == i))
-            for i, name in enumerate(("rolling", "trot", "bound")):
-                count_event(name + "_ticks", result["ticks"] * (result["gait_mode"] == i))
+            if not is_gait3:
+                for i, name in enumerate(("rolling", "trot", "bound")):
+                    count_event(name + "_ticks", result["ticks"] * (result["gait_mode"] == i))
             for name in ("outside", "pit", "fall", "timeout"):
                 count_event(name, result[name])
             if env.skills.archive_jump:

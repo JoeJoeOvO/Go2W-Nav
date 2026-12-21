@@ -25,6 +25,7 @@ from .navigation.gates import Course
 from .observations import observation
 from .rewards.contact import base_collision_onset
 from .rewards.manager import reward_terms
+from .terminations import wheel_center_offsets, wheel_cylinder_centers
 from .terrains import SPAWN, terrain_config
 
 
@@ -90,11 +91,22 @@ class NavigationEnv:
         else:
             self.course = Course(config, self.ids)
         self.skills = FrozenSkills(
-            self.env, config.rolling_hold, config.categorical_gait,
-            legacy=config.legacy_skill_commands, climb_vx_max=config.climb_vx_max, archive_jump=archive_jump,
+            self.env,
+            config.rolling_hold,
+            config.categorical_gait,
+            legacy=config.legacy_skill_commands,
+            climb_vx_max=config.climb_vx_max,
+            archive_jump=archive_jump,
+            disable_jump=config.disable_jump,
+            disable_climb=config.disable_climb,
+            skill_set=config.skill_set,
         )
         self.origin = torch.zeros(n, 3, device=self.device)
-        self.mass = self.robot.data.default_mass.sum(-1).to(self.device) * 9.81
+        physx_view = getattr(self.robot, "root_physx_view", None)
+        if physx_view is not None and hasattr(physx_view, "get_masses"):
+            self.mass = physx_view.get_masses().sum(-1).to(self.device) * 9.81
+        else:
+            self.mass = self.robot.data.default_mass.sum(-1).to(self.device) * 9.81
         self.variant = torch.zeros_like(self.ids)
         self.episode_return = torch.zeros(n, device=self.device)
         dr_spec = PointCloudDRSpec(enabled=bool(config.pointcloud_dr))
@@ -116,8 +128,28 @@ class NavigationEnv:
         self.occ = self.vision_queue.occ
         (self.base_id,), _ = self.contact.find_bodies("base")
         self.base_touching = torch.zeros_like(self.ids, dtype=torch.bool)
+        self.leg_body_ids, _ = self.contact.find_bodies([".*_hip", ".*_thigh", ".*_calf"])
+        self.leg_touching = torch.zeros(
+            (n, len(self.leg_body_ids)), dtype=torch.bool, device=self.device
+        )
         self.foot_ids, foot_names = self.contact.find_bodies(".*_foot")
-        self.wheel_ids, _ = self.robot.find_bodies(foot_names, preserve_order=True)
+        self.wheel_ids, wheel_names = self.robot.find_bodies(foot_names, preserve_order=True)
+        self.wheel_offsets = torch.tensor(
+            wheel_center_offsets(wheel_names), device=self.device, dtype=torch.float32
+        )
+        self.prev_feet = torch.zeros((n, 4, 3), device=self.device)
+        self.explore_mask = torch.zeros_like(self.ids, dtype=torch.bool)
+        exp_frac = float(getattr(config.course, "explore_fraction", 0.0))
+        if config.curriculum and exp_frac > 0.0:
+            group_ids = self.course.family if self.mixed else torch.zeros_like(self.ids)
+            num_groups = self.family_count
+            for g in range(num_groups):
+                g_envs = self.ids[group_ids == g]
+                if len(g_envs) >= 16:
+                    k_exp = max(1, round(len(g_envs) * exp_frac))
+                    exp_envs = g_envs[-k_exp:]
+                    self.explore_mask[exp_envs] = True
+                    self.level[exp_envs] = torch.arange(k_exp, device=self.device) % 6
         prim = self.env.sim.stage.GetPrimAtPath("/World/ground/terrain")
         mesh_prim = next(p for p in Usd.PrimRange(prim) if p.IsA(UsdGeom.Mesh))
         mesh = UsdGeom.Mesh(mesh_prim)
@@ -189,8 +221,18 @@ class NavigationEnv:
         self.robot.write_root_velocity_to_sim(state[:, 7:], env_ids=ids)
         self.steps[ids] = 0
         self.base_touching[ids] = False
+        self.leg_touching[ids] = False
         self.episode_return[ids] = 0
         self.skills.reset(ids)
+        d = self.robot.data
+        self.prev_feet[ids] = (
+            wheel_cylinder_centers(
+                d.body_pos_w[ids][:, self.wheel_ids],
+                d.body_quat_w[ids][:, self.wheel_ids],
+                self.wheel_offsets,
+            )
+            - self.origin[ids, None]
+        )
         self.grid.reset(ids)
         self.vision_queue.reset(ids)
         self._scan(ids, elapsed=0.0, immediate=True)
@@ -211,7 +253,11 @@ class NavigationEnv:
         stage = self.course.stage.clone()
         level = self.level.clone()
         gait = self.skills.command
-        mode = torch.where(gait[:, 8] == 1, 0, torch.where(gait[:, 5] > gait[:, 7], 1, 2))
+        is_gait3 = self.config.skill_set == "gait3"
+        if is_gait3:
+            mode = torch.where(skill < 3, skill, -1)
+        else:
+            mode = torch.where(gait[:, 8] == 1, 0, torch.where(gait[:, 5] > gait[:, 7], 1, 2))
         if self.skills.archive_jump:
             jump_complete = done.clone()
             jump_fail = done.clone()
@@ -222,7 +268,7 @@ class NavigationEnv:
             stats[name] = stats.get(name, 0) + value
 
         nonfinite = torch.zeros((), dtype=torch.bool, device=self.device)
-        for _ in range(SUBSTEPS):
+        for sub_idx in range(SUBSTEPS):
             alive = ~done
             goal = self.course.goal()
             before = (goal + self.origin - d.root_pos_w)[:, :2].norm(dim=-1)
@@ -237,13 +283,26 @@ class NavigationEnv:
             self.steps += alive.long()
             root = d.root_pos_w - self.origin
             nonfinite |= ~torch.isfinite(root).all()
-            feet = d.body_pos_w[:, self.wheel_ids] - self.origin[:, None]
+            feet = (
+                wheel_cylinder_centers(
+                    d.body_pos_w[:, self.wheel_ids], d.body_quat_w[:, self.wheel_ids], self.wheel_offsets
+                )
+                - self.origin[:, None]
+            )
             contact = self.contact.data
             force = contact.net_forces_w.norm(dim=-1)
             base_collision, self.base_touching = base_collision_onset(
                 contact.net_forces_w_history[:, :, self.base_id], self.base_touching
             )
+            leg_onset_all, self.leg_touching = base_collision_onset(
+                contact.net_forces_w_history[:, :, self.leg_body_ids], self.leg_touching, threshold=5.0
+            )
+            leg_collision = leg_onset_all.any(dim=-1)
             forces = force[:, self.foot_ids]
+            foot_hist_norm = contact.net_forces_w_history[:, :, self.foot_ids] / self.mass[:, None, None, None]
+            leg_hist_norm = (
+                contact.net_forces_w_history[:, :, self.leg_body_ids].norm(dim=-1) / self.mass[:, None, None]
+            )
             # Arrival and progress must use the same goal, even on a gate transition.
             goal_distance = (goal - root)[:, :2].norm(dim=-1)
             gate, win, failed, flags = self.course.advance(
@@ -256,8 +315,16 @@ class NavigationEnv:
                 self.steps,
                 alive,
                 goal_distance=goal_distance,
+                prev_feet=self.prev_feet,
+                foot_forces_hist=foot_hist_norm,
+                leg_forces_hist=leg_hist_norm,
             )
+            self.prev_feet.copy_(feet)
             progress = before - goal_distance
+            leg_vel_rel = d.joint_vel[:, self.skills.legs] - d.default_joint_vel[:, self.skills.legs]
+            # Penalize positive mechanical work of the 12 leg actuators; wheel hub effort remains in `load`
+            # so high-speed flat Rolling is not taxed for wheel spin velocity (v / R).
+            leg_power = (d.applied_torque[:, self.skills.legs] * leg_vel_rel).relu().sum(-1) / self.mass
             terms = reward_terms(
                 self.mixed_rewards if self.mixed else self.config.reward,
                 progress,
@@ -267,8 +334,11 @@ class NavigationEnv:
                 d.root_lin_vel_w,
                 d.root_ang_vel_b,
                 d.applied_torque / d.joint_effort_limits.clamp_min(1.0),
-                forces / self.mass[:, None],
+                foot_hist_norm[..., 2].relu(),
                 base_collision=base_collision,
+                joint_power=leg_power,
+                leg_vel=leg_vel_rel,
+                leg_collision=leg_collision,
             )
             for key, value in terms.items():
                 add("reward_" + key, value * alive)
@@ -287,16 +357,27 @@ class NavigationEnv:
         add("episodes", done)
         add("wins", won)
         add("return_sum", self.episode_return * done)
-        for i, name in enumerate(("rolling", "trot", "bound")):
-            add(name + "_selected", (skill == 0) & (mode == i) & self.mode_free)
-            add(name + "_ticks", ticks * (skill == 0) * (mode == i))
+        if self.skills.archive_jump:
+            add("jump_failed", jump_fail)
+            add("jump_completed", jump_complete)
+        if not is_gait3:
+            for i, name in enumerate(("rolling", "trot", "bound")):
+                add(name + "_selected", (skill == 0) & (mode == i) & self.mode_free)
+                add(name + "_ticks", ticks * (skill == 0) * (mode == i))
         if done.any():
             self._scan(self.ids[~done])
             ids = self.ids[done]
             if self.config.curriculum:
-                self.level[ids], self.episodes[ids], self.wins[ids] = curriculum(
-                    self.level[ids], self.episodes[ids], self.wins[ids], won[ids], self.config.course
-                )
+                normal_done = done & ~self.explore_mask
+                if normal_done.any():
+                    n_ids = self.ids[normal_done]
+                    self.level[n_ids], self.episodes[n_ids], self.wins[n_ids] = curriculum(
+                        self.level[n_ids], self.episodes[n_ids], self.wins[n_ids], won[n_ids], self.config.course
+                    )
+                explore_done = done & self.explore_mask
+                if explore_done.any():
+                    e_ids = self.ids[explore_done]
+                    self.level[e_ids] = torch.randint(6, (len(e_ids),), device=self.device)
         else:
             self._scan(self.ids)
             ids = None
@@ -314,7 +395,7 @@ class NavigationEnv:
         )
         if self.skills.archive_jump:
             result.update(jump_landed=jump_complete, jump_failed=jump_fail)
-        result["gait_mode"] = torch.where(skill == 0, mode, -1)
+        result["gait_mode"] = mode if is_gait3 else torch.where(skill == 0, mode, -1)
         result["gates_passed"] = result["stage"] + won.long()
         if ids is not None:
             self.reset(ids)

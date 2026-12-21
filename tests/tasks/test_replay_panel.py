@@ -220,3 +220,63 @@ def test_replay_readout_uses_delivered_commands_and_wheel_names():
         assert monitor.read(env)[0] == pytest.approx(expected)
     assert "Air 0.12 s" in monitor.read(env)[-1]
     monitor.close()
+
+
+def test_replay_policy_loads_gait3_four_skill_mixed_checkpoint(tmp_path):
+    from go2w_nav.planner.config import GAIT3_VERSION
+    from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+    from go2w_nav.planner.skill_interface.gait3 import GAIT3_HASHES, GAIT3_SKILL_NAMES
+    from go2w_nav.tasks.evaluation.replay import ReplayTelemetry
+
+    args = SimpleNamespace(level=5, nav_level=5, seed=1042, split="validation")
+    configs = {}
+    for name in TERRAINS:
+        c = asdict(profile(name, args))
+        c["skill_set"] = "gait3"
+        c["terrains"] = None
+        c["reward"]["skill_switch"] = 0.04
+        configs[name] = c
+    file = tmp_path / "checkpoint_000500.pt"
+    actor = NavigationActorCritic(skill_set="gait3")
+    torch.save(
+        dict(
+            version=GAIT3_VERSION,
+            skills=list(GAIT3_HASHES),
+            enabled_skills=list(GAIT3_SKILL_NAMES),
+            mixed16=True,
+            iteration=500,
+            world=4,
+            terrain_configs=configs,
+            ppo={"batch_size": 1024},
+            model=actor.state_dict(),
+        ),
+        file,
+    )
+    loaded = policy(file, "gap", 500, args, 4096)
+    assert loaded.skill_set == "gait3" and len(loaded.cmd_heads) == 4
+
+    skills = SimpleNamespace(
+        skill_set="gait3",
+        sensor=SimpleNamespace(body_names=["FL_foot", "FR_foot", "RL_foot", "RR_foot"]),
+        contact_ids=[0, 1, 2, 3],
+        contacts=lambda: torch.ones(1, 4, dtype=torch.bool),
+        models=[torch.nn.Identity() for _ in range(4)],
+        command=torch.tensor([[1.4, 0.0, -0.2, 2.2, 0.38, 0.12, 0, 0, 0, 0, 0, 0]]),
+        skill=torch.tensor([2]),
+        air_time=torch.tensor([0.0]),
+    )
+    data = SimpleNamespace(
+        root_lin_vel_b=torch.tensor([[1.3, 0.0, 0.0]]),
+        root_ang_vel_b=torch.tensor([[0.0, 0.0, -0.2]]),
+        projected_gravity_b=torch.tensor([[0.0, 0.0, -1.0]]),
+    )
+    env = SimpleNamespace(skills=skills, robot=SimpleNamespace(data=data), episode_return=torch.tensor([12.0]))
+    monitor = ReplayTelemetry(skills)
+    cmd, _, _, _, _, _, detail = monitor.read(env)
+    assert cmd == pytest.approx([1.4, 0.0, -0.2]) and "Bound" in detail
+    skills.skill.fill_(3)
+    climb_obs = torch.zeros(1, 53)
+    climb_obs[0, 6:9] = torch.tensor([0.9, 0.0, 0.3])
+    skills.models[3](climb_obs)
+    assert monitor.read(env)[0] == pytest.approx([0.9, 0.0, 0.3])
+    monitor.close()

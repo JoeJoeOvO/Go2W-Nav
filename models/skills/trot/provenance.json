@@ -1,0 +1,7 @@
+{
+  "source": "outputs/gait3_amp_workspace_20261219/runs/trot_amp_v2_ddp_train/model_001600.pt",
+  "sha256": "52b9c8dedb1644c1ff0905d36815d480363f62fbc48c27161740b3307ce7a40c",
+  "task": "Go2W-Nav-Trot-v0",
+  "updates": 1600,
+  "updated_on": "2026-12-19"
+}

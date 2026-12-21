@@ -43,17 +43,17 @@ def test_mixed_profiles_are_the_single_configs_and_resume_from_saved():
         profiles(cfg)
 
 
-def test_mixed_gap_time_cost_and_legacy_resume():
+def test_mixed_unified_rewards_and_legacy_per_terrain_resume():
     cfg = PlannerConfig(terrain="flat", num_envs=8192)
     families = profiles(cfg)
     family = torch.arange(cfg.num_envs) // 512
     weights = reward_weights(families, family)
-    expected = torch.where(family == TERRAINS.index("gap"), 0.3, 0.2)
-    torch.testing.assert_close(weights.time, expected)
-    assert weights.load == 0.1
+    assert weights.time == 0.2 and weights.power == 0.2 and weights.load == 0.1
+    assert weights.angular == 0.02 and weights.angular_pitch == 0.005 and weights.impact_threshold == 1.5
     saved = {"mixed16": True, "terrain_configs": {n: asdict(c) for n, c in families.items()}}
-    saved["terrain_configs"]["gap"]["reward"]["time"] = 0.2
-    assert reward_weights(profiles(cfg, saved), family).time == 0.2
+    saved["terrain_configs"]["gap"]["reward"]["time"] = 0.3
+    expected = torch.where(family == TERRAINS.index("gap"), 0.3, 0.2)
+    torch.testing.assert_close(reward_weights(profiles(cfg, saved), family).time, expected)
 
 
 def test_mixed_reward_terms_match_single_after_partial_reset():
@@ -64,8 +64,10 @@ def test_mixed_reward_terms_match_single_after_partial_reset():
     for i, settings in enumerate(saved["terrain_configs"].values()):
         settings["reward"].update(
             progress=0.1 + i, intermediate=3.0 + i, finish=10.0 + i, failure=2.0 + i,
-            time=0.2 + i / 100, load=0.1 + i / 10, angular=0.02 + i / 100,
-            impact=0.1 + i, base_collision=float(i), legacy_speed_terms=bool(i % 2),
+            time=0.2 + i / 100, load=0.1 + i / 10, power=0.02 * i, leg_vel=0.05 * i,
+            angular=0.02 + i / 100, angular_pitch=0.005 + i / 200,
+            impact=0.1 + i, impact_threshold=1.2 + 0.05 * i,
+            base_collision=float(i), leg_collision=0.5 * i, legacy_speed_terms=bool(i % 2),
         )
     families = profiles(cfg, saved)
     mixed = MixedCourse(families, ids)
@@ -73,13 +75,26 @@ def test_mixed_reward_terms_match_single_after_partial_reset():
     mixed.reset(ids, ids % 6, ids % 4)
     mixed.reset(ids[::3], (ids[::3] + 1) % 6, ids[::3] % 4)
     values = ids.float()[:, None] / 50 + 0.5
+    forces_hist = (1.1 + values[:, None, :]).expand(-1, 4, 4)
     args = (torch.where(ids % 2 == 0, 0.3, -0.1), ids % 3 == 1, ids % 6 == 4, ids % 6 == 2,
-            values.expand(-1, 3), values.expand(-1, 3), values.expand(-1, 16), (1 + values).expand(-1, 4))
+            values.expand(-1, 3), values.expand(-1, 3), values.expand(-1, 16), forces_hist)
     collision = ids % 2 == 1
-    actual = reward_terms(weights, *args, base_collision=collision)
+    leg_col = ids % 3 == 0
+    leg_v = values.expand(-1, 12) * 3.0
+    j_pow = values.squeeze(-1) * 1.5
+    actual = reward_terms(
+        weights, *args, base_collision=collision, joint_power=j_pow, leg_vel=leg_v, leg_collision=leg_col
+    )
     for i, name in enumerate(TERRAINS):
         group = slice(i * 6, (i + 1) * 6)
-        single = reward_terms(families[name].reward, *(v[group] for v in args), base_collision=collision[group])
+        single = reward_terms(
+            families[name].reward,
+            *(v[group] for v in args),
+            base_collision=collision[group],
+            joint_power=j_pow[group],
+            leg_vel=leg_v[group],
+            leg_collision=leg_col[group],
+        )
         assert single.keys() <= actual.keys()
         for key, term in actual.items():
             torch.testing.assert_close(term[group], single.get(key, torch.zeros(6)))
@@ -116,3 +131,68 @@ def test_mixed_resets_and_scoring_match_each_family():
             expected = part.advance(*(v[batch] for v in inputs))
             for value, reference in zip((gate, won, failed, mixed.stage), (*expected[:3], part.stage)):
                 assert torch.equal(value[batch], reference), part.c.terrain
+
+
+def test_mixed16_gait3_profiles_and_record_mixed_metrics(tmp_path):
+    """Verify 4-skill gait3 works end-to-end with Mixed16 profiles, Rollout group_stats, and record_mixed."""
+    import json
+    from types import SimpleNamespace
+
+    from go2w_nav.algorithms.common.metrics import aggregate, record_mixed
+    from go2w_nav.algorithms.common.rollout import Rollout
+    from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+
+    n = 32  # 2 envs per terrain across 16 terrains
+    cfg = PlannerConfig(terrain="flat", num_envs=n, skill_set="gait3")
+    families = profiles(cfg)
+    assert len(families) == 16 and all(p.skill_set == "gait3" for p in families.values())
+
+    model = NavigationActorCritic(4, skill_set="gait3")
+    env = SimpleNamespace(
+        mixed=True,
+        family_count=16,
+        ids=torch.arange(n),
+        level=torch.arange(n) % 6,
+        course=SimpleNamespace(size=2, family=torch.arange(n) // 2),
+        config=cfg,
+    )
+    r = Rollout.__new__(Rollout)
+    r.env = env
+    r.model = model
+    r.stats = {}
+    r.group_stats = {}
+    action = {"skill": torch.arange(n) % 4}
+    allowed = torch.ones((n, 4), dtype=torch.bool)
+    result = {
+        "ticks": torch.full((n,), 5),
+        "stage_before": torch.zeros(n, dtype=torch.long),
+        "gates_passed": torch.ones(n, dtype=torch.long),
+        "level": env.level,
+        "done": (torch.arange(n) % 2) == 0,
+        "won": (torch.arange(n) % 4) == 0,
+    }
+    step_stats = {
+        "episodes": result["done"].reshape(16, 2).sum(1),
+        "wins": result["won"].reshape(16, 2).sum(1),
+        "return_sum": (result["won"].float() * 20.0).reshape(16, 2).sum(1),
+        "ticks": result["ticks"].reshape(16, 2).sum(1),
+        "gates": result["gates_passed"].reshape(16, 2).sum(1),
+    }
+    r._accumulate_step_stats(action, allowed, result, step_stats)
+    r.stats.update({k: v.sum() for k, v in r.group_stats.items()})
+    r.group_stats["decisions"] = torch.full((16,), 2)
+    r.group_stats["duration_sum"] = torch.full((16,), 2)
+    r.stats["decisions"] = torch.tensor(32)
+    r.stats["duration_sum"] = torch.tensor(32)
+    r.transitions = {"env": torch.arange(n)}
+    data = {"sample_uses": torch.ones(n, dtype=torch.int32)}
+    total = aggregate(r.stats, env.level)
+    total["iteration"] = 1
+    record_mixed(env, r, data, total, tmp_path, None)
+
+    gap_row = json.loads((tmp_path / "terrains" / "gap" / "metrics.jsonl").read_text().strip())
+    assert set(("gait_share", "climb_share", "rolling_share", "trot_share", "bound_share")) <= set(gap_row)
+    assert gap_row["gait_share"] == pytest.approx(
+        gap_row["rolling_share"] + gap_row["trot_share"] + gap_row["bound_share"]
+    )
+    assert gap_row["gait_share"] + gap_row["climb_share"] == pytest.approx(1.0)

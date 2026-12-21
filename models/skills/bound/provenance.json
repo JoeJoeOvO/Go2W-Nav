@@ -1,0 +1,7 @@
+{
+  "source": "outputs/gait3_amp_workspace_20261219/runs/bound_amp_v4_ddp_train/model_001600.pt",
+  "sha256": "7355905cf86afe695ace7f5d2cbaf7247456ee5353223e620b19c5f38d849d95",
+  "task": "Go2W-Nav-Bound-v0",
+  "updates": 1600,
+  "updated_on": "2026-12-19"
+}

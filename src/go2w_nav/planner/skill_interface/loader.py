@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from .contracts import ARCHIVE_SKILL_NAMES, SKILL_NAMES
+from .gait3 import GAIT3_ACTOR_OBS_DIMS, GAIT3_HASHES, GAIT3_SKILL_NAMES, GAIT3_STEPS
 
 WEIGHTS = Path(__file__).resolve().parents[4] / "models/skills"
 ARCHIVE_HASHES = (
@@ -15,16 +16,25 @@ ARCHIVE_HASHES = (
     "2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b",
     "36bf6f3da6a42fd72cfd8ce09d95bf2f6125f99d2735b4f4914e857e0db2dd75",
 )
-HASHES = ARCHIVE_HASHES[:len(SKILL_NAMES)]
+HASHES = ARCHIVE_HASHES[: len(SKILL_NAMES)]
 
 
-def load_frozen_policy(index, device, root=WEIGHTS):
-    name = ARCHIVE_SKILL_NAMES[index]
+def skill_hashes(skill_set: str = "default", *, archive_jump: bool = False) -> tuple[str, ...]:
+    if archive_jump:
+        return ARCHIVE_HASHES
+    return GAIT3_HASHES if skill_set == "gait3" else HASHES
+
+
+def load_frozen_policy(index, device, root=WEIGHTS, *, skill_set="default"):
+    is_gait3 = skill_set == "gait3"
+    name = (GAIT3_SKILL_NAMES if is_gait3 else ARCHIVE_SKILL_NAMES)[index]
     path = Path(root) / name
-    step = (5000, 5000, 6000)[index]
+    step = (GAIT3_STEPS if is_gait3 else (5000, 5000, 6000))[index]
+    expected_hash = (GAIT3_HASHES if is_gait3 else ARCHIVE_HASHES)[index]
+    in_dim = (GAIT3_ACTOR_OBS_DIMS if is_gait3 else (66, 53, 57))[index]
     meta = json.loads((path / "provenance.json").read_text())
     file = path / f"model_{step:06d}.pt"
-    if hashlib.sha256(file.read_bytes()).hexdigest() != ARCHIVE_HASHES[index] or meta["sha256"] != ARCHIVE_HASHES[index]:
+    if hashlib.sha256(file.read_bytes()).hexdigest() != expected_hash or meta["sha256"] != expected_hash:
         raise ValueError(f"Skill checksum mismatch: {file}")
     state = torch.load(file, map_location="cpu", weights_only=False)
     if meta["task"] != state["task"] or state["task"] != f"Go2W-Nav-{name.title()}-v0" or state["updates"] != step:
@@ -33,7 +43,7 @@ def load_frozen_policy(index, device, root=WEIGHTS):
     if cfg["activation"] != "elu" or cfg["actor_obs_normalization"] or cfg["actor_hidden_dims"] != [512, 256, 128]:
         raise ValueError("Incompatible Go2W actor or normalization")
     model = nn.Sequential(
-        nn.Linear((66, 53, 57)[index], 512),
+        nn.Linear(in_dim, 512),
         nn.ELU(),
         nn.Linear(512, 256),
         nn.ELU(),

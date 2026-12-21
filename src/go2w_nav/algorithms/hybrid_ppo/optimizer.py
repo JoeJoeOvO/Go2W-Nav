@@ -6,7 +6,7 @@ from ..common import distributed as dd
 from .loss import ppo_loss_terms
 
 
-def _forward(model, frames, args, data, ids, use_bf16):
+def _forward(model, frames, args, data, ids, use_bf16, skill_ent_scale=1.0):
     b = {k: v[ids] for k, v in data.items()}
     b["occ"] = frames.read(b["occ_id"])
     if use_bf16:
@@ -33,8 +33,9 @@ def _forward(model, frames, args, data, ids, use_bf16):
             command_mask=b["command_mask"],
             validate=False,
         )
+    scaled_skill_ent = entropy["skill"] * skill_ent_scale
     bonus = (
-        args.skill_entropy * entropy["skill"]
+        args.skill_entropy * scaled_skill_ent
         + args.command_entropy * entropy["command"]
         + args.mode_entropy * entropy["mode"]
     )
@@ -42,7 +43,7 @@ def _forward(model, frames, args, data, ids, use_bf16):
     totals = torch.stack(
         (
             *losses,
-            entropy["skill"].mean(),
+            scaled_skill_ent.mean(),
             entropy["command"].mean(),
             entropy["mode"].mean(),
             data["adv"].new_ones(()),
@@ -54,11 +55,21 @@ def _forward(model, frames, args, data, ids, use_bf16):
 def update(model, frames, args, data, optimizer):
     adv = data["adv"]
     device = adv.device
-    moments = dd.summed(torch.stack((adv.sum(), adv.square().sum(), adv.new_tensor(len(adv)))))
+    allowed = data.get("allowed")
+    proprio = data.get("proprio")
+    if allowed is not None and allowed.ndim == 2 and allowed.dtype == torch.bool:
+        free_mask = allowed.sum(-1) > 1
+        if proprio is not None and proprio.ndim == 2 and proprio.shape[-1] > 0:
+            free_mask = free_mask & (proprio[:, -1] < 0.5)
+        free_local = adv.new_tensor(float(free_mask.sum().item()))
+    else:
+        free_local = adv.new_tensor(float(len(adv)))
+    moments = dd.summed(torch.stack((adv.sum(), adv.square().sum(), adv.new_tensor(len(adv)), free_local)))
     if not moments[2]:
         return {"updates": 0}
     mean = moments[0] / moments[2]
     data["adv"] = (adv - mean) / ((moments[1] / moments[2] - mean.square()).clamp_min(0) + 1e-8).sqrt()
+    skill_ent_scale = float((moments[2] / moments[3]).item()) if moments[3] > 0 else 0.0
     # Identical number of collectives even when some ranks have only locked jumps.
     batches = torch.tensor((len(adv) + args.batch_size - 1) // args.batch_size, device=device)
     if dd.active():
@@ -83,11 +94,11 @@ def update(model, frames, args, data, optimizer):
                     # and sample-use accounting until the entire minibatch passes KL.
                     totals = torch.zeros_like(sums)
                     for chunk in ids.split(micro):
-                        loss, part = _forward(model, frames, args, data, chunk, use_bf16)
+                        loss, part = _forward(model, frames, args, data, chunk, use_bf16, skill_ent_scale)
                         totals += part
                         (loss * (len(chunk) / sizes[index])).backward()
                 else:
-                    loss, totals = _forward(model, frames, args, data, ids, use_bf16)
+                    loss, totals = _forward(model, frames, args, data, ids, use_bf16, skill_ent_scale)
             else:
                 totals = torch.zeros_like(sums)
             dd.summed(totals)

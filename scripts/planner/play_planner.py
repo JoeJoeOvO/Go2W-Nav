@@ -186,9 +186,10 @@ class ReplayPanel:
         if self.step is not None:
             try:
                 self.model = policy(entries[self.step], name, self.step, self.args, self.mixed).to(self.env.device)
-                archive_jump = len(self.model.cmd_heads) == 3
-                if archive_jump != self.env.skills.archive_jump:
-                    self.env.skills.set_archive_jump(archive_jump)
+                target_set = getattr(self.model, "skill_set", "default")
+                archive_jump = target_set != "gait3" and len(self.model.cmd_heads) == 3
+                if target_set != self.env.skills.skill_set or archive_jump != self.env.skills.archive_jump:
+                    self.env.skills.set_skill_set(target_set, archive_jump=archive_jump)
                     self.telemetry.close()
                     self.telemetry = ReplayTelemetry(self.env.skills)
                 self.env.skills.climb_vx_max = self.model.climb_vx_max
@@ -473,9 +474,12 @@ class ReplayPanel:
             allowed = env.skills.allowed()[:, :len(self.model.cmd_heads)]
             act = self.model.sample(env.observe(), allowed, deterministic=self.mode == "Mean")
             _, info, _ = env.step(act["skill"], act["command"])
-            self.skill = ("Gait", "Climb", "Jump")[int(act["skill"][0])]
-            if self.skill == "Gait":
-                self.skill += " / " + ("Roll", "Trot", "Bound")[int(info["gait_mode"][0])]
+            if getattr(self.model, "skill_set", "default") == "gait3":
+                self.skill = ("Roll", "Trot", "Bound", "Climb")[int(act["skill"][0])]
+            else:
+                self.skill = ("Gait", "Climb", "Jump")[int(act["skill"][0])]
+                if self.skill == "Gait":
+                    self.skill += " / " + ("Roll", "Trot", "Bound")[int(info["gait_mode"][0])]
             done = bool(info["done"][0])
             # The environment has already reset on done. Never mix data across episodes.
             self.reading = None if done else self.telemetry.read(env)

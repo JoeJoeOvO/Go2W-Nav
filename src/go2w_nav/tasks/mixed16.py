@@ -29,10 +29,20 @@ def profiles(config, saved=None):
         else:
             settings, _ = resolve_run(name, None, None)
             profile = replace(
-                PlannerConfig.from_mapping(settings), num_envs=size, seed=config.seed, rank=config.rank,
+                PlannerConfig.from_mapping(settings),
+                num_envs=size,
+                seed=config.seed,
+                rank=config.rank,
                 initial_level=config.initial_level,
-                categorical_gait=config.categorical_gait, scan_delta=config.scan_delta, pointcloud_dr=config.pointcloud_dr,
-                vision_delay_min_steps=config.vision_delay_min_steps, vision_delay_max_steps=config.vision_delay_max_steps,
+                skill_set=config.skill_set,
+                categorical_gait=config.categorical_gait,
+                disable_jump=config.disable_jump,
+                disable_climb=config.disable_climb,
+                climb_vx_max=config.climb_vx_max,
+                scan_delta=config.scan_delta,
+                pointcloud_dr=config.pointcloud_dr,
+                vision_delay_min_steps=config.vision_delay_min_steps,
+                vision_delay_max_steps=config.vision_delay_max_steps,
             )
         profile.validate()
         if profile != replace(shared, terrain=name, geometry=profile.geometry, reward=profile.reward):
@@ -94,10 +104,15 @@ class MixedCourse(Course):
         self.surfaces = self.pits.new_zeros(len(self.counts), width, 3)
         planes = max(p.summit_planes.size(1) for p in self.parts if p.summit_planes is not None)
         self.summit_planes = self.pits.new_zeros(len(self.counts), planes, 3)
+        max_decks = max((p.decks.size(1) for p in self.parts if p.decks is not None), default=1)
+        self.decks = self.pits.new_full((len(self.counts), max_decks, 5), -10.0)
+        self.decks[..., 4] = 0.0
         for i,p in enumerate(self.parts):
             sel = slice(i * len(p.counts), (i+1) * len(p.counts))
             if p.surfaces is not None:
                 self.surfaces[sel, :p.table.size(1)] = p.surfaces
+            if p.decks is not None:
+                self.decks[sel, :p.decks.size(1)] = p.decks
             if p.summit_planes is not None:
                 self.summit_planes[sel] = p.summit_planes
             elif p.surfaces is not None:

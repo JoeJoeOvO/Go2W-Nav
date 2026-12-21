@@ -4,7 +4,8 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-from go2w_nav.planner.config import ARCHIVE_VERSION, PROFILE_NAMES, VERSION, PlannerConfig, resolve_run
+from go2w_nav.planner.config import ARCHIVE_VERSION, GAIT3_VERSION, PROFILE_NAMES, VERSION, PlannerConfig, resolve_run
+from go2w_nav.planner.skill_interface.gait3 import GAIT3_HASHES, GAIT3_SKILL_NAMES
 
 # Display order also determines the columns of the combined Isaac Lab terrain.
 LABELS = {
@@ -29,14 +30,24 @@ LABELS = {
 
 WHEELS = ("FL", "FR", "RL", "RR")
 REPLAY_SKILLS = {
+    GAIT3_VERSION: 4,
     ARCHIVE_VERSION: 3,
     VERSION: 2,
     "go2w-gait-only-f4f5d7e/10hz/67+3/12": 1,
 }
 
 
-def skill_detail(index, command, air_time):
+def skill_detail(index, command, air_time, *, skill_set="default"):
     """Physical units for the currently executing skill, including held Gait commands."""
+    if skill_set == "gait3":
+        if index == 0:
+            roll, pitch = map(math.degrees, command[4:6])
+            return f"Roll  H {command[3]:.2f} m    R {roll:+.0f}°    P {pitch:+.0f}°"
+        if index == 1:
+            return f"Trot  H {command[3]:.2f} m    {command[4]:.1f} Hz    Clr {command[5]:.2f} m"
+        if index == 2:
+            return f"Bound  {command[3]:.1f} Hz    Clr {command[4]:.2f} m    Air {command[5]:.2f}"
+        return f"Target Vx {command[0]:+.2f} m/s    /    CMD after ramp"
     if index == 0:
         frequency = "Roll" if command[8] == 1 else f"{command[4]:.1f} Hz"
         roll, pitch = map(math.degrees, command[10:12])
@@ -56,7 +67,8 @@ class ReplayTelemetry:
         self.velocity = None
         # Climb and Jump pack delivered vx, vy, wz after angular velocity and gravity.
         # Tap the actual inputs to include ramping and pre-step Jump heading correction.
-        self.hooks = [model.register_forward_pre_hook(self._capture) for model in skills.models[1:]]
+        hook_start = 3 if getattr(skills, "skill_set", "default") == "gait3" else 1
+        self.hooks = [model.register_forward_pre_hook(self._capture) for model in skills.models[hook_start:]]
 
     def _capture(self, model, inputs):
         self.velocity = inputs[0][0, 6:9]
@@ -71,7 +83,8 @@ class ReplayTelemetry:
         skills, data = env.skills, env.robot.data
         index = int(skills.skill[0])
         command = skills.command[0]
-        velocity = command[:3] if index == 0 else self.velocity
+        is_gait3 = getattr(skills, "skill_set", "default") == "gait3"
+        velocity = command[:3] if (index < 3 if is_gait3 else index == 0) else self.velocity
         values = torch.cat((
             velocity, data.root_lin_vel_b[0, :2], data.root_ang_vel_b[0, 2:3],
             data.projected_gravity_b[0], skills.contacts()[0], skills.air_time[:1],
@@ -81,7 +94,7 @@ class ReplayTelemetry:
         roll = math.degrees(math.atan2(-gy, -gz))
         pitch = math.degrees(math.asin(max(-1, min(1, gx))))
         contacts = [bool(values[9 + i]) for i in self.order]
-        detail = skill_detail(index, values[15:], values[13])
+        detail = skill_detail(index, values[15:], values[13], skill_set=getattr(skills, "skill_set", "default"))
         return values[:3], values[3:6], roll, pitch, contacts, values[14], detail
 
 
@@ -147,12 +160,14 @@ def policy(path, name, iteration, args, mixed=None):
 
     saved = torch.load(path, map_location="cpu", weights_only=True)
     count = REPLAY_SKILLS.get(saved.get("version"))
-    if count is None or saved.get("skills") != ARCHIVE_HASHES[:count]:
+    is_gait3 = count == 4
+    expected_hashes = GAIT3_HASHES if is_gait3 else ARCHIVE_HASHES[: (count or 0)]
+    if count is None or tuple(saved.get("skills", ())) != expected_hashes:
         raise ValueError("Planner version or frozen skill hashes differ")
     if mixed is not None and count == 1:
         raise ValueError("Gait-only checkpoints are single-terrain")
-    skill_names = ["gait", "climb", "jump"][:count]
-    if saved.get("enabled_skills", skill_names) != skill_names:
+    skill_names = list(GAIT3_SKILL_NAMES) if is_gait3 else ["gait", "climb", "jump"][:count]
+    if list(saved.get("enabled_skills", skill_names)) != skill_names:
         raise ValueError("Unexpected skill order")
     if mixed is None:
         if saved.get("mixed16") or "terrain_configs" in saved or saved["config"]["terrain"] != name:
@@ -170,19 +185,40 @@ def policy(path, name, iteration, args, mixed=None):
     # Old checkpoints have the same network shape but mapped Climb to 0.5–1.0 m/s.
     for settings in configs.values():
         settings.setdefault("climb_vx_max", 1.0)
-        settings.setdefault("course", {}).setdefault("navigation_version", 1)
+        course = settings.setdefault("course", {})
+        course.setdefault("navigation_version", 1)
+        course.setdefault("explore_fraction", 0.0)
+        reward = settings.setdefault("reward", {})
+        reward.pop("skill_switch", None)
+        if "power" not in reward:
+            reward.setdefault("power", 0.0)
+            reward.setdefault("angular_pitch", reward.get("angular", 0.02))
+            reward.setdefault("impact_threshold", 1.0)
+            reward.setdefault("leg_vel", 0.0)
+            reward.setdefault("leg_collision", 0.0)
+            reward.setdefault("base_collision", 0.0)
     cfg = PlannerConfig.from_mapping(configs[name])
     rewards = {}
     for terrain, settings in configs.items():
         trained = _playback_config(PlannerConfig.from_mapping(settings), args)
         rewards[terrain] = trained.reward
-        expected = replace(profile(terrain, args), climb_vx_max=cfg.climb_vx_max, reward=trained.reward)
+        expected = replace(
+            profile(terrain, args), climb_vx_max=cfg.climb_vx_max, skill_set=cfg.skill_set, reward=trained.reward
+        )
         expected.course = replace(
-            expected.course, navigation_version=cfg.course.navigation_version, goal_radii=cfg.course.goal_radii
+            expected.course,
+            navigation_version=cfg.course.navigation_version,
+            goal_radii=cfg.course.goal_radii,
+            explore_fraction=trained.course.explore_fraction,
         )
         if trained != expected:
             raise ValueError(f"Training profile differs from this replay world for {terrain}")
-    model = NavigationActorCritic(4 if cfg.scan_delta else 0, cfg.categorical_gait, archive_jump=count == 3)
+    model = NavigationActorCritic(
+        4 if cfg.scan_delta else 0,
+        cfg.categorical_gait,
+        archive_jump=(count == 3),
+        skill_set=("gait3" if is_gait3 else "default"),
+    )
     if count == 1:
         # Preserve the exact trained heads and use strict state-dict validation.
         # Single-skill checkpoints have no learned routing parameters.
