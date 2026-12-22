@@ -1,0 +1,62 @@
+[
+  {
+    "clip": "pcdr_videos/gap_L5.mp4",
+    "sha256": "1b9f5bfccc9c3a1b90c67b782115ed00aa4e890fbc8c13c4e0e1d49f8eebda6a",
+    "won": true,
+    "steps_50hz": 172,
+    "duration_s": 3.44,
+    "return": 21.454,
+    "switches": 4,
+    "timeline_10hz": "trot(0.0-0.9s) -> climb(0.9-1.7s) -> rolling(1.7-2.1s) -> bound(2.1-2.7s) -> rolling(2.7-3.4s)"
+  },
+  {
+    "clip": "pcdr_videos/slanted_landing_L5.mp4",
+    "sha256": "f3913419b560076f82708bbc109a26a1ca31a48f0456c900088e85a7e27e30ae",
+    "won": true,
+    "steps_50hz": 221,
+    "duration_s": 4.42,
+    "return": 26.8004,
+    "switches": 5,
+    "timeline_10hz": "trot(0.0-1.0s) -> rolling(1.0-1.8s) -> bound(1.8-2.3s) -> rolling(2.3-3.1s) -> bound(3.1-3.7s) -> rolling(3.7-4.4s)"
+  },
+  {
+    "clip": "pcdr_videos/stepping_stones_L4.mp4",
+    "sha256": "d7cf841265ee4c5a015d24a17d5b445573edaece1256484c32c341e26c25595f",
+    "won": true,
+    "steps_50hz": 333,
+    "duration_s": 6.66,
+    "return": 41.4903,
+    "switches": 3,
+    "timeline_10hz": "trot(0.0-0.6s) -> rolling(0.6-1.4s) -> bound(1.4-6.1s) -> rolling(6.1-6.6s)"
+  },
+  {
+    "clip": "pcdr_videos/double_bridge_L5.mp4",
+    "sha256": "8b843cafca0d89fd5e0ce590dfbcbd72a50b741409bf6e6db89897ee4a95f8d2",
+    "won": true,
+    "steps_50hz": 213,
+    "duration_s": 4.26,
+    "return": 21.7481,
+    "switches": 0,
+    "timeline_10hz": "climb(0.0-4.2s)"
+  },
+  {
+    "clip": "pcdr_videos/high_platform_L5.mp4",
+    "sha256": "4fcc4c24adf7da60ff2adbf4b7409030a0342718737961408340ef161860ffec",
+    "won": true,
+    "steps_50hz": 288,
+    "duration_s": 5.76,
+    "return": 25.9569,
+    "switches": 4,
+    "timeline_10hz": "trot(0.0-1.1s) -> climb(1.1-3.1s) -> rolling(3.1-3.9s) -> climb(3.9-4.7s) -> rolling(4.7-5.7s)"
+  },
+  {
+    "clip": "pcdr_videos/obstacle_field_L5.mp4",
+    "sha256": "0a32accd82ac15007daef0f77fc774846494a2ecdb4879a73699f8dcff8f8297",
+    "won": true,
+    "steps_50hz": 303,
+    "duration_s": 6.06,
+    "return": 23.7235,
+    "switches": 1,
+    "timeline_10hz": "trot(0.0-5.2s) -> rolling(5.2-6.0s)"
+  }
+]

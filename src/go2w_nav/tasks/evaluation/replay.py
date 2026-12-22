@@ -187,7 +187,7 @@ def policy(path, name, iteration, args, mixed=None):
         settings.setdefault("climb_vx_max", 1.0)
         course = settings.setdefault("course", {})
         course.setdefault("navigation_version", 1)
-        course.setdefault("explore_fraction", 0.0)
+        course.pop("explore_fraction", None)
         reward = settings.setdefault("reward", {})
         reward.pop("skill_switch", None)
         if "power" not in reward:
@@ -203,13 +203,18 @@ def policy(path, name, iteration, args, mixed=None):
         trained = _playback_config(PlannerConfig.from_mapping(settings), args)
         rewards[terrain] = trained.reward
         expected = replace(
-            profile(terrain, args), climb_vx_max=cfg.climb_vx_max, skill_set=cfg.skill_set, reward=trained.reward
+            profile(terrain, args),
+            climb_vx_max=cfg.climb_vx_max,
+            skill_set=cfg.skill_set,
+            pointcloud_dr=trained.pointcloud_dr,
+            vision_delay_min_steps=trained.vision_delay_min_steps,
+            vision_delay_max_steps=trained.vision_delay_max_steps,
+            reward=trained.reward,
         )
         expected.course = replace(
             expected.course,
             navigation_version=cfg.course.navigation_version,
             goal_radii=cfg.course.goal_radii,
-            explore_fraction=trained.course.explore_fraction,
         )
         if trained != expected:
             raise ValueError(f"Training profile differs from this replay world for {terrain}")

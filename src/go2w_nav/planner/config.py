@@ -78,7 +78,6 @@ class CourseConfig:
     goal_radii: list[float] | None = field(default_factory=lambda: [0.80, 0.70, 0.60, 0.50, 0.40, 0.30])
     # V1 used narrower sampling, sideways bridge starts and held intermediate gates.
     navigation_version: int = 2
-    explore_fraction: float = 0.0625
 
     def validate(self):
         counts = (self.window_size, self.promote_wins, self.demote_wins, self.hold_steps, self.support_steps)
@@ -86,13 +85,6 @@ class CourseConfig:
             raise ValueError("Course counts must be integers")
         if type(self.navigation_version) is not int or self.navigation_version not in (1, 2):
             raise ValueError("navigation_version must be 1 or 2")
-        if (
-            type(self.explore_fraction) not in (int, float)
-            or isinstance(self.explore_fraction, bool)
-            or not math.isfinite(self.explore_fraction)
-            or not 0.0 <= float(self.explore_fraction) < 0.5
-        ):
-            raise ValueError("explore_fraction must be a finite float in [0.0, 0.5)")
         radii = self.goal_radii
         if radii is not None and (
             not isinstance(radii, (list, tuple))
@@ -175,14 +167,16 @@ def resolve_run(terrain, path, saved):
             )
         settings.setdefault("course", {}).setdefault("goal_radii", None)
         settings["course"].setdefault("navigation_version", 1)
-        settings["course"].setdefault("explore_fraction", 0.0)
+        settings["course"].pop("explore_fraction", None)
         settings.setdefault("legacy_skill_commands", True)
         settings.setdefault("climb_vx_max", 1.0)  # Checkpoints predating the wider command range.
         settings.setdefault("randomize_navigation", False)
         settings.setdefault("disable_jump", False)
         settings.setdefault("disable_climb", False)
         settings.setdefault("skill_set", "default")
-        return settings, deepcopy(saved["ppo"])
+        ppo = deepcopy(saved["ppo"])
+        ppo.pop("skill_explore_eps", None)
+        return settings, ppo
     overlay = read_mapping(path) if path else {}
     if terrain and overlay.get("terrain", terrain) != terrain:
         if "geometry" in overlay:
@@ -249,11 +243,13 @@ class PlannerConfig:
         mapped = dict(values)
         for legacy_key in ("terrains", "terrain_env_counts", "geometries"):
             mapped.pop(legacy_key, None)
+        course = dict(mapped.get("course", {}))
+        course.pop("explore_fraction", None)
         return cls(
             **{
                 **mapped,
                 "reward": Rewards(**mapped.get("reward", {})),
-                "course": CourseConfig(**mapped.get("course", {})),
+                "course": CourseConfig(**course),
             }
         )
 

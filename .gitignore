@@ -20,3 +20,4 @@ logs/
 !/models/planner/v3/mixed16384/checkpoint_002000.pt
 !/models/planner/v3/variants/stones_time050/stepping_stones/checkpoint_000500.pt
 !/models/planner/v4/mixed4096/checkpoint_001000.pt
+!/models/planner/v4/variants/pcdr_delay03/mixed4096/checkpoint_001000.pt

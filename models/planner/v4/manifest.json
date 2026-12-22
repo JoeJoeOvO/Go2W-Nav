@@ -2,15 +2,21 @@
   "models": [
     {
       "path": "mixed4096/checkpoint_001000.pt",
+      "description": "16-terrain 4-skill shared Planner trained with 100% vanilla Hybrid PPO and unified 12-leg positive mechanical power reward (zero exploration heuristics, zero per-terrain reward overrides)",
       "iteration": 1000,
-      "ticks": 1948044005,
+      "ticks": 1948057148,
       "base_commit": "240fed98f5904947e883cc8610ae42cb5d65be78",
-      "sha256": "fd6376c56e5e281ed3837aff49ee0037befb2c0ca09877b74cfbc01bb466f0dd",
-      "world": 4,
+      "sha256": "a0f77e348cf335a7cc9b876909a6e76aba7fffad76d82ec435b883251b434cc8",
+      "world": 2,
       "seed": 42,
-      "per_gpu_envs": 4096,
+      "per_gpu_envs": 8192,
       "total_envs": 16384,
       "global_batch_size": 4096,
+      "pointcloud_dr": false,
+      "vision_delay_steps": [
+        0,
+        0
+      ],
       "version": "go2w-gait3-climb-v4/10hz/65+3/6-6-6-3",
       "enabled_skills": [
         "rolling",
@@ -18,7 +24,33 @@
         "bound",
         "climb"
       ],
-      "source_batch": "mixed16_16384_gait3_v4_legpower/rank0"
+      "source_batch": "ablation2_vanilla_ppo/rank0"
+    },
+    {
+      "path": "variants/pcdr_delay03/mixed4096/checkpoint_001000.pt",
+      "description": "Sim-to-real hardened 16-terrain 4-skill shared Planner trained from scratch with calibrated Mid-360 pointcloud noise/dropout/extrinsics/AR(1) odom drift and 0-60 ms (0-3 steps) randomized scan delivery latency",
+      "iteration": 1000,
+      "ticks": 1948338073,
+      "base_commit": "acf1bb230353e0acd74eb2714c3eb6cd2b9a2e0f",
+      "sha256": "56becdc62461f0e7ff31889e6067cb7ba60a8ffcb055a8fd70741490e7193885",
+      "world": 4,
+      "seed": 42,
+      "per_gpu_envs": 4096,
+      "total_envs": 16384,
+      "global_batch_size": 4096,
+      "pointcloud_dr": true,
+      "vision_delay_steps": [
+        0,
+        3
+      ],
+      "version": "go2w-gait3-climb-v4/10hz/65+3/6-6-6-3",
+      "enabled_skills": [
+        "rolling",
+        "trot",
+        "bound",
+        "climb"
+      ],
+      "source_batch": "mixed16_16384_gait3_v5_pcdr/rank0"
     }
   ],
   "skill_sha256": {

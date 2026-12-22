@@ -62,15 +62,6 @@ class HybridDistribution:
         if not torch.cat([tensor.reshape(-1) for tensor in values]).isfinite().all():
             raise ValueError("Planner predictions and distribution parameters must be finite")
 
-    def _routing_categorical(self, logits):
-        eps = float(getattr(self, "skill_explore_eps", 0.0))
-        if eps > 0.0:
-            legal = torch.isfinite(logits)
-            probs = torch.softmax(logits, dim=-1)
-            uniform = legal.to(probs.dtype) / legal.sum(dim=-1, keepdim=True).clamp_min(1)
-            return Categorical(probs=(1.0 - eps) * probs + eps * uniform, validate_args=False)
-        return Categorical(logits=logits, validate_args=False)
-
     def sample(self, observation, allowed=None, deterministic=False, prediction=None):
         logits, means, value = self(observation) if prediction is None else prediction
         self._validate_prediction((logits, means, value))
@@ -78,7 +69,7 @@ class HybridDistribution:
             if not allowed.any(-1).all():
                 raise ValueError("Each environment requires at least one executable skill")
             logits = logits.masked_fill(~allowed, -torch.inf)
-        categorical = self._routing_categorical(logits)
+        categorical = Categorical(logits=logits, validate_args=False)
         skill = logits.argmax(-1) if deterministic else categorical.sample()
         cmd_dims = self._active_cmd_dims
         max_dim = max(cmd_dims)
@@ -113,7 +104,7 @@ class HybridDistribution:
 
     def _log_prob(self, logits, means, skill, raw, command_mask, observation):
         cmd_dims = self._active_cmd_dims
-        result = self._routing_categorical(logits).log_prob(skill)
+        result = Categorical(logits=logits, validate_args=False).log_prob(skill)
         for index, normal in self._distributions(means):
             u = raw[:, : cmd_dims[index]]
             # Stable log(1-tanh(u)^2), including the squash Jacobian.
@@ -172,7 +163,7 @@ class HybridDistribution:
         that skill, even when its actions have equal task return. Command heads
         and the shared backbone still receive command-entropy gradients.
         """
-        categorical = self._routing_categorical(logits)
+        categorical = Categorical(logits=logits, validate_args=False)
         routing = active & torch.isfinite(logits).sum(-1).gt(1)
         conditional = []
         is_gait3 = getattr(self, "skill_set", "default") == "gait3"

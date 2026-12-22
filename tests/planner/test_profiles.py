@@ -41,10 +41,8 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     current.legacy_skill_commands = True
     assert current.course.goal_radii == [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]
     assert current.course.navigation_version == 2 and legacy.course.navigation_version == 1
-    assert current.course.explore_fraction == 0.0625 and legacy.course.explore_fraction == 0.0
     current.course.navigation_version = 1
     current.course.goal_radii = None
-    current.course.explore_fraction = 0.0
     assert (
         current.reward.power == 0.2
         and current.reward.angular_pitch == 0.005

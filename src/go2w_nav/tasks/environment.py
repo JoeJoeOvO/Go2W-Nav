@@ -138,18 +138,6 @@ class NavigationEnv:
             wheel_center_offsets(wheel_names), device=self.device, dtype=torch.float32
         )
         self.prev_feet = torch.zeros((n, 4, 3), device=self.device)
-        self.explore_mask = torch.zeros_like(self.ids, dtype=torch.bool)
-        exp_frac = float(getattr(config.course, "explore_fraction", 0.0))
-        if config.curriculum and exp_frac > 0.0:
-            group_ids = self.course.family if self.mixed else torch.zeros_like(self.ids)
-            num_groups = self.family_count
-            for g in range(num_groups):
-                g_envs = self.ids[group_ids == g]
-                if len(g_envs) >= 16:
-                    k_exp = max(1, round(len(g_envs) * exp_frac))
-                    exp_envs = g_envs[-k_exp:]
-                    self.explore_mask[exp_envs] = True
-                    self.level[exp_envs] = torch.arange(k_exp, device=self.device) % 6
         prim = self.env.sim.stage.GetPrimAtPath("/World/ground/terrain")
         mesh_prim = next(p for p in Usd.PrimRange(prim) if p.IsA(UsdGeom.Mesh))
         mesh = UsdGeom.Mesh(mesh_prim)
@@ -368,16 +356,9 @@ class NavigationEnv:
             self._scan(self.ids[~done])
             ids = self.ids[done]
             if self.config.curriculum:
-                normal_done = done & ~self.explore_mask
-                if normal_done.any():
-                    n_ids = self.ids[normal_done]
-                    self.level[n_ids], self.episodes[n_ids], self.wins[n_ids] = curriculum(
-                        self.level[n_ids], self.episodes[n_ids], self.wins[n_ids], won[n_ids], self.config.course
-                    )
-                explore_done = done & self.explore_mask
-                if explore_done.any():
-                    e_ids = self.ids[explore_done]
-                    self.level[e_ids] = torch.randint(6, (len(e_ids),), device=self.device)
+                self.level[ids], self.episodes[ids], self.wins[ids] = curriculum(
+                    self.level[ids], self.episodes[ids], self.wins[ids], won[ids], self.config.course
+                )
         else:
             self._scan(self.ids)
             ids = None

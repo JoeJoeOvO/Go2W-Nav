@@ -14,7 +14,6 @@ def train(env, model, args, metadata, saved):
     from .optimizer import update
 
     is_cuda = env.ids.is_cuda
-    model.skill_explore_eps = float(getattr(args, "skill_explore_eps", 0.0))
     if is_cuda:
         torch.backends.cudnn.benchmark = True
         torch.set_float32_matmul_precision("high")

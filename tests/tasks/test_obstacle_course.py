@@ -392,14 +392,13 @@ def test_usd_wheel_centers_true_void_decks_and_pit_wall_climb():
     assert flags_wall["pit"].item() and failed_wall.item()
 
 
-def test_free_step_skill_entropy_and_exploration_floor_consistency():
+def test_gait3_vanilla_ppo_routing_logprob_and_entropy_consistency():
     import math
     from types import SimpleNamespace
     from go2w_nav.algorithms.hybrid_ppo.optimizer import update
     from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
 
     model = NavigationActorCritic(4, skill_set="gait3")
-    model.skill_explore_eps = 0.04
     obs = {
         "occ": torch.zeros(4, 2, 18, 32, 48),
         "proprio": torch.zeros(4, 65),
@@ -420,7 +419,7 @@ def test_free_step_skill_entropy_and_exploration_floor_consistency():
     opt = torch.optim.SGD(model.parameters(), lr=0.0)
     args = SimpleNamespace(
         epochs=1, batch_size=4, microbatch_size=2, target_kl=1.0,
-        skill_entropy=0.0025, command_entropy=0.0, mode_entropy=0.0, amp_bf16=False,
+        skill_entropy=0.005, command_entropy=0.0, mode_entropy=0.0, amp_bf16=False,
     )
     data = {
         "proprio": obs["proprio"], "goal": obs["goal"], "scan_delta": obs["scan_delta"],
@@ -430,5 +429,4 @@ def test_free_step_skill_entropy_and_exploration_floor_consistency():
         "adv": torch.tensor([1.0, -0.5, 0.2, -0.7]), "returns": torch.zeros(4),
     }
     stats = update(model, SimpleNamespace(read=lambda idx: obs["occ"][idx]), args, data, opt)
-    # Uniform initialized head + explore floor must report conditional free-step entropy (~ln 4 = 1.3863), not 1/4 diluted.
-    assert stats["skill_entropy"] == pytest.approx(math.log(4.0), abs=1e-3)
+    assert stats["skill_entropy"] == pytest.approx(0.25 * math.log(4.0), abs=1e-3)
