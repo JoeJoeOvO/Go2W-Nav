@@ -15,7 +15,8 @@ logs/
 !/models/skills/**/*.onnx
 !/artifacts/skills/**/*.pt
 
-# V3 release only. Keep training checkpoints outside this bundle ignored.
+# V3 and V4 release checkpoints only. Keep training checkpoints outside these bundles ignored.
 !/models/planner/v3/single/*/checkpoint_000500.pt
 !/models/planner/v3/mixed16384/checkpoint_002000.pt
 !/models/planner/v3/variants/stones_time050/stepping_stones/checkpoint_000500.pt
+!/models/planner/v4/mixed4096/checkpoint_001000.pt

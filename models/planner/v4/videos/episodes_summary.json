@@ -1,0 +1,102 @@
+[
+  {
+    "clip": "videos/gap_L5.mp4",
+    "sha256": "a05edaceca0c7ae0f29a72d85742c97559f5fc99a64f1be0e5fb972b635e862a",
+    "won": true,
+    "steps_50hz": 210,
+    "duration_s": 4.2,
+    "return": 22.2441,
+    "switches": 3,
+    "timeline_10hz": "trot(0.0-0.7s) -> rolling(0.7-1.9s) -> bound(1.9-2.5s) -> rolling(2.5-4.2s)"
+  },
+  {
+    "clip": "videos/slanted_landing_L5.mp4",
+    "sha256": "f02d016072e9eda19ba698d0dac405c98c44b3b985bfa0798e9f4079a3ef20cc",
+    "won": true,
+    "steps_50hz": 289,
+    "duration_s": 5.78,
+    "return": 7.5975,
+    "switches": 5,
+    "timeline_10hz": "trot(0.0-0.3s) -> rolling(0.3-2.3s) -> bound(2.3-2.9s) -> rolling(2.9-3.7s) -> bound(3.7-4.3s) -> rolling(4.3-5.7s)"
+  },
+  {
+    "clip": "videos/stepping_stones_L4.mp4",
+    "sha256": "85b46f2e105b18b1fc056f6633c2412cca344dc4df392cce3f7191b555206350",
+    "won": true,
+    "steps_50hz": 384,
+    "duration_s": 7.68,
+    "return": 22.2497,
+    "switches": 11,
+    "timeline_10hz": "trot(0.0-0.3s) -> rolling(0.3-1.9s) -> bound(1.9-2.5s) -> rolling(2.5-2.9s) -> bound(2.9-3.5s) -> rolling(3.5-3.9s) -> bound(3.9-4.5s) -> rolling(4.5-4.9s) -> bound(4.9-5.5s) -> rolling(5.5-5.9s) -> bound(5.9-6.5s) -> rolling(6.5-7.6s)"
+  },
+  {
+    "clip": "videos/double_bridge_L5.mp4",
+    "sha256": "9172b4d4f3515f480bb3ab9364730daf3d86e46cbda892386c022e26a22dc3e2",
+    "won": true,
+    "steps_50hz": 177,
+    "duration_s": 3.54,
+    "return": 1.7221,
+    "switches": 0,
+    "timeline_10hz": "rolling(0.0-3.5s)"
+  },
+  {
+    "clip": "videos/low_pass_L5.mp4",
+    "sha256": "37025d56a781436ed032c209dff5e5d6c0e229c3d8cffdbb815abce6b6b88e02",
+    "won": true,
+    "steps_50hz": 210,
+    "duration_s": 4.2,
+    "return": 27.8636,
+    "switches": 1,
+    "timeline_10hz": "trot(0.0-0.3s) -> rolling(0.3-4.2s)"
+  },
+  {
+    "clip": "videos/high_platform_L5.mp4",
+    "sha256": "96be74109b1979f083397187a36d5636ac25c0922c222ee5b8018e2e333268b6",
+    "won": true,
+    "steps_50hz": 293,
+    "duration_s": 5.86,
+    "return": 6.461,
+    "switches": 4,
+    "timeline_10hz": "trot(0.0-1.1s) -> climb(1.1-3.1s) -> rolling(3.1-3.9s) -> climb(3.9-4.7s) -> rolling(4.7-5.8s)"
+  },
+  {
+    "clip": "videos/boulder_L5.mp4",
+    "sha256": "f36a1b7700e75ee1c858fa775e95ffd5b71654a1a5d877356edde136affee6aa",
+    "won": true,
+    "steps_50hz": 266,
+    "duration_s": 5.32,
+    "return": 7.1306,
+    "switches": 4,
+    "timeline_10hz": "trot(0.0-1.1s) -> climb(1.1-3.1s) -> rolling(3.1-3.9s) -> climb(3.9-4.3s) -> rolling(4.3-5.3s)"
+  },
+  {
+    "clip": "videos/obstacle_field_L5.mp4",
+    "sha256": "a31b5b95ee715c31d93af98d315149c4823aa562bb19d52f4f8ce8fa3d4f8598",
+    "won": true,
+    "steps_50hz": 295,
+    "duration_s": 5.9,
+    "return": 23.5797,
+    "switches": 1,
+    "timeline_10hz": "trot(0.0-5.0s) -> rolling(5.0-5.9s)"
+  },
+  {
+    "clip": "videos/flat_L5.mp4",
+    "sha256": "26efe28ed4883af30e044cec9d2dd297f6e734603a126d479241aa640c536bf1",
+    "won": true,
+    "steps_50hz": 250,
+    "duration_s": 5.0,
+    "return": 23.4596,
+    "switches": 1,
+    "timeline_10hz": "trot(0.0-3.7s) -> rolling(3.7-5.0s)"
+  },
+  {
+    "clip": "videos/flat_L5_N0.mp4",
+    "sha256": "e7885aef5c587d9a1f8f5842491b2924b434b60709ab107d275b1a3303614db4",
+    "won": true,
+    "steps_50hz": 239,
+    "duration_s": 4.78,
+    "return": 3.1895,
+    "switches": 1,
+    "timeline_10hz": "trot(0.0-3.8s) -> rolling(3.8-4.7s)"
+  }
+]

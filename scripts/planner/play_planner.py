@@ -34,6 +34,8 @@ def default_root(root, mixed=None):
         single = sorted(p for p in parent.glob("*_single16_*") if p.is_dir())
         if single:
             return single[-1]
+    if mixed == 4096 and (root / "models/planner/v4").is_dir():
+        return root / "models/planner/v4"
     return root / "models/planner/v3"
 
 

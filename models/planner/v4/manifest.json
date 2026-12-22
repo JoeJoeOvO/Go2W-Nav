@@ -1,0 +1,30 @@
+{
+  "models": [
+    {
+      "path": "mixed4096/checkpoint_001000.pt",
+      "iteration": 1000,
+      "ticks": 1948044005,
+      "base_commit": "240fed98f5904947e883cc8610ae42cb5d65be78",
+      "sha256": "fd6376c56e5e281ed3837aff49ee0037befb2c0ca09877b74cfbc01bb466f0dd",
+      "world": 4,
+      "seed": 42,
+      "per_gpu_envs": 4096,
+      "total_envs": 16384,
+      "global_batch_size": 4096,
+      "version": "go2w-gait3-climb-v4/10hz/65+3/6-6-6-3",
+      "enabled_skills": [
+        "rolling",
+        "trot",
+        "bound",
+        "climb"
+      ],
+      "source_batch": "mixed16_16384_gait3_v4_legpower/rank0"
+    }
+  ],
+  "skill_sha256": {
+    "rolling": "464eb04fa9f580d80954f88e78b1eefb816c74b2dd4e395412002373db4cb617",
+    "trot": "52b9c8dedb1644c1ff0905d36815d480363f62fbc48c27161740b3307ce7a40c",
+    "bound": "7355905cf86afe695ace7f5d2cbaf7247456ee5353223e620b19c5f38d849d95",
+    "climb": "2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b"
+  }
+}

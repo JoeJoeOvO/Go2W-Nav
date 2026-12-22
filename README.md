@@ -4,7 +4,7 @@
 
 ## 从哪里开始
 
-- 直接使用 [V3 发布模型](models/planner/v3/README.md) 回放 16 个单地形策略、Mixed 共享策略及梅花桩补训策略。
+- 直接使用 [V4 四技能通用奖励发布模型与实跑视频](models/planner/v4/README.md) 回放 16 地形共享四技能（`Rolling`、`Trot`、`Bound`、`Climb`）策略，或使用 [V3 双技能发布模型](models/planner/v3/README.md) 回放 16 个单地形策略、Mixed 共享策略及梅花桩补训策略。
 - 使用现有技能训练导航策略，直接阅读[第 2 节](#2-planner-训练)和[任务、接口与验收协议](docs/planner.md)。
 - 复现技能训练见[第 1 节](#1-技能训练)。底层训练、执行器、单技能回放和原始参考轨迹沿用 Go2W-Nav。
 - 旧版动作采集、AE、Conditional Flow 和潜空间导航实验见 [LatentAction 分支](https://github.com/JoeJoeOvO/Go2W-Nav/tree/LatentAction)。
