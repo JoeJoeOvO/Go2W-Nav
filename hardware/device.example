@@ -4,4 +4,3 @@ src=192.0.2.99
 host=192.0.2.18
 lidar=192.0.2.103
 pin='SHA256:REPLACE_WITH_VERIFIED_ED25519_FINGERPRINT'
-py="$HOME/miniconda3/envs/env_isaaclab/bin/python"
