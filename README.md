@@ -5,6 +5,7 @@
 ## 从哪里开始
 
 - 直接使用 [V4 四技能通用奖励发布模型与实跑视频](models/planner/v4/README.md) 回放 16 地形共享四技能（`Rolling`、`Trot`、`Bound`、`Climb`）策略，或使用 [V3 双技能发布模型](models/planner/v3/README.md) 回放 16 个单地形策略、Mixed 共享策略及梅花桩补训策略。
+- **真机部署（Jetson Orin + Livox Mid-360 + Unitree SDK 2.0.2）与 1:1 原生 C++ 闭环 MuJoCo Sim2Sim**，直接阅读[第 3 节](#3-真机部署与-11-闭环-sim2sim)和完整操作手册 [hardware/README.md](hardware/README.md)。
 - 使用现有技能训练导航策略，直接阅读[第 2 节](#2-planner-训练)和[任务、接口与验收协议](docs/planner.md)。
 - 复现技能训练见[第 1 节](#1-技能训练)。底层训练、执行器、单技能回放和原始参考轨迹沿用 Go2W-Nav。
 - 旧版动作采集、AE、Conditional Flow 和潜空间导航实验见 [LatentAction 分支](https://github.com/JoeJoeOvO/Go2W-Nav/tree/LatentAction)。
@@ -38,7 +39,8 @@ python -m pip install PyYAML imageio imageio-ffmpeg pillow
 | [tasks](src/go2w_nav/tasks/) | Isaac Lab 环境、地形、导航点、课程、物理奖励、终止与评估。 |
 | [algorithms](src/go2w_nav/algorithms/) | 决策采样、SMDP 优势估计、Hybrid PPO、分布式同步和检查点。 |
 | [configs/planner](configs/planner/) | 公共参数与 16 份地形配置，详见[覆盖规则](docs/planner.md#配置与复现)。 |
-| [tests](tests/) | 按模块组织的回归测试，结果见[验证记录](docs/validation.md)。 |
+| [hardware](hardware/) 和 [scripts/hardware](scripts/hardware/) | Orin 真机部署（FAST-LIO + OCC、ONNX/TensorRT 导出核验、500 Hz C++ `Guard/Cycle` 安全伺服）与 1:1 MuJoCo 闭环 Sim2Sim，详见[机载部署手册](hardware/README.md)。 |
+| [tests](tests/) | 按模块组织的回归测试（含机载 C++ / Python 3.8 / Sim2Sim 回归），结果见[验证记录](docs/validation.md)。 |
 
 Skill 训练与回放使用 [scripts/skill](scripts/skill/)，Planner 训练、评估与回放使用 [scripts/planner](scripts/planner/)。旧命令中的 `scripts/*.py` 需改为对应子目录下的路径。训练数据、冻结模型与历史归档见[输出目录](docs/output_layout.md)。
 
@@ -182,3 +184,53 @@ torchrun --standalone --nproc-per-node=4 scripts/planner/train_planner.py \
 ```
 
 `--num-envs` 为每卡数量。各进程写入 `rankN/`，总指标在 `rank0/`。多卡续训指定整个运行目录，单卡评估指定 `rank0/last.pt`。多卡示例需要在目标服务器另行验证。
+
+## 3. 真机部署与 1:1 闭环 Sim2Sim
+
+机载架构位于 [hardware/](hardware/)，采用 **10 Hz 隔离感知与规划 → 50 Hz 单技能硬路由与轨迹监督（Python 无电机写柄）→ 500 Hz C++ `Guard/Planner/Cycle` 独占 CycloneDDS 伺服** 的三频闭环设计，默认导出并绑定 **V4 四技能包**（`rolling / trot / bound / climb` + `mixed` + `pcdr_mixed`，兼容 `--abi v3`）。
+
+### 3.1 上机前本地 MuJoCo 闭环 Sim2Sim 验收
+
+无需连接真机或启动 Isaac Lab，在含 `mujoco` 与 `onnxruntime` 的 Python 环境即可直接编译并驱动真机同一套 500 Hz C++ `Guard/Planner/Cycle` 状态机完成闭环预检：
+
+```bash
+# 1. 导出 V4 部署包并运行真机完整周期（折叠趴姿双帧 -> 首次 F1 起立 -> 二次 F1 1.0 m 行走 -> 驻车 -> 回蹲卸力）
+python scripts/hardware/run_sim2sim.py \
+  --package outputs/orin-export-v4 --abi v4 --terrain flat --flat-distance 1.0 \
+  --use-flat-precheck-goal --lifecycle full --envelope strict_flat --cap 1.5
+
+# 2. 故障保护预检：运行态 veto 触发 1.5 s（750 包）粘性阻尼 vs L2+B 硬急停 0 包瞬时停写
+python scripts/hardware/run_sim2sim.py \
+  --package outputs/orin-export-v4 --terrain flat --flat-distance 2.5 \
+  --inject-fault-at-step 25 --inject-fault-type veto
+python scripts/hardware/run_sim2sim.py \
+  --package outputs/orin-export-v4 --terrain flat --flat-distance 2.5 \
+  --inject-fault-at-step 25 --inject-fault-type estop
+
+# 3. 越障包络与异步点云延迟校验（显式开启 parkour 包络 + PCDR 15–65 ms 扫描延迟）
+python scripts/hardware/run_sim2sim.py \
+  --package outputs/orin-export-v4 --planner pcdr_mixed \
+  --terrain gap --level 5 --lifecycle walk --envelope parkour --cap 2.4 \
+  --pointcloud-dr --scan-delay-ms 15 65
+```
+
+### 3.2 Orin 构建与实机运行速览
+
+配置 `hardware/device.local` 并开启临时连接 `bash hardware/deploy.sh lio_session` 后，在工作站仓库根目录依次构建并绑定版本：
+
+```bash
+# 1. 离线导出 ONNX + 参考样本并在 Orin 构建/核验 FP32 TensorRT 引擎（V4 默认包名 trt-498f8165633b76d4）
+PYTHONPATH="$PWD/src" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python -B hardware/inference/export.py outputs/orin-export-v4
+bash hardware/deploy.sh infer_build outputs/orin-export-v4
+bash hardware/deploy.sh infer_setup trt-498f8165633b76d4
+bash hardware/deploy.sh infer_check trt-498f8165633b76d4
+
+# 2. 构建原厂恢复、独立起卧、实时感知控制依赖与四摘要强绑定的平地控制入口
+bash hardware/deploy.sh damping_build
+bash hardware/deploy.sh stand_build
+bash hardware/deploy.sh control_build field-build
+bash hardware/deploy.sh insert_build trt-498f8165633b76d4
+```
+
+现场防坠吊带准备、只读预检、交互终端 `flat.run_once(..., site_confirmed=True)` 双次 `F1` 操作规程以及试验后交还原厂 `ai-w` 的完整步骤，请严格遵照 **[Go2W 机载部署手册（hardware/README.md）](hardware/README.md)** 执行。

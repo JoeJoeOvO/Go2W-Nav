@@ -4,7 +4,9 @@ set -euo pipefail
 [[ $# == 0 || ( $# == 1 && ( $1 == field-build || $1 == field-path ) ) ]] || exit 2
 kind=${1:-field-build}
 set --
-source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lio_connection.bash"
+here_dir=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+cd -- "$here_dir/.."
+source ./scripts/bundle.bash
 files=(control/{controller.py,verify.bash,model.py,stream.py,parking.py}
        control/lowlevel/{condition,draft,bounds}.py safety/guard.py perception/frames.py
        inference/{runtime,observations,sequence}.py localization/probe.cpp
@@ -15,9 +17,10 @@ id=$(printf '%s\n' "$manifest" | sha256sum | cut -c1-16)
 base=/home/unitree/Go2W-Parkour/standalone-v1
 stage="$base/control-$id"
 if [[ $kind == field-path ]]; then
-    echo "$stage"
+    printf '%s\n' "$stage"
     exit 0
 fi
+source "$here_dir/lio_connection.bash"
 bundle_tar "${files[@]}" | lio_ssh "
 set -euo pipefail
 umask 077

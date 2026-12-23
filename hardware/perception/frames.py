@@ -30,7 +30,8 @@ def estimate(prev,row,now):
     """First-order estimate since scan closure. No external clock alignment assumed."""
     dt=int(row['stamp']-prev['stamp'])
     age=now-int(row['arrival'])
-    if not 75*MS<=dt<=125*MS or not 0<=age<=100*MS or row['done']>now:
+    # Allow asynchronous 10 Hz scan delivery + FAST-LIO latency up to 180 ms, compensated via scan_delta.
+    if not 75*MS<=dt<=150*MS or not 0<=age<=180*MS or row['done']>now:
         raise ValueError('pose time')
     a,b=prev['pose'],row['pose']
     move=b[:3]-a[:3]
@@ -51,8 +52,8 @@ def floor_offset(first_two):
     votes=hits.sum(axis=(2,3))
     cells=votes.argmax(axis=1)
     z=int(cells[0])
-    # 0.5 to 2.1 m ahead, +/-0.8 m. Require support over both near and far halves.
-    if (z!=cells[1] or z not in (2,3,4,5,6) or np.min(votes[:,z])<48 or
+    # 0.5 to 2.1 m ahead, +/-0.8 m. Folded starts sit ~0.08-0.12 m above ground (cell 6 or 7).
+    if (z!=cells[1] or z not in (2,3,4,5,6,7) or np.min(votes[:,z])<48 or
             np.any(votes[:,z]<2*np.partition(votes,-2,axis=1)[:,-2]) or
             np.any(hits[:,z].reshape(2,16,2,8).sum(axis=(1,3))<12)):
         raise ValueError('ambiguous initial floor in flat diagnostic')

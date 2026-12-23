@@ -1,4 +1,4 @@
-"""Generate fixed numerical reference inputs for exporting the four networks."""
+"""Generate fixed numerical reference inputs for exporting V3 (dual-skill) or V4 (4-skill gait3) networks."""
 import re
 from types import SimpleNamespace as NS
 
@@ -8,10 +8,13 @@ from go2w_nav.perception.sliding_window import SlidingWindowPointCloudGrid
 from go2w_nav.planner.skill_interface.executor import FrozenSkills
 from go2w_nav.tasks.observations import observation
 
-from contract import NAMES, Q0, check_contract, require
+try:
+    from inference.contract import NAMES, Q0, check_contract, require
+except ImportError:
+    from contract import NAMES, Q0, check_contract, require
 
 
-def synthetic(n=80):
+def synthetic(n=120):
     """Analytic floor and wall. The pose trajectory does not respond to model outputs."""
     t = torch.arange(n) * .02
     yaw = .2 * t
@@ -45,7 +48,6 @@ def validate_record(r):
         x = r[k]
         require(x.shape == shape and x.dtype == torch.float32, k)
         if k == "ranges":
-            # NaN means unknown, +inf means explicitly verified clear to 8 m.
             require(((x >= .1) | x.isnan()).all() and (~x.isnan()).any(1).all(), k)
         else:
             require(x.isfinite().all(), k)
@@ -65,8 +67,8 @@ def validate_record(r):
         require(r[k].shape == (n,) and r[k].dtype == torch.bool and (r[k] == expected).all(), k)
 
 
-def offline_skills():
-    """Supply only the scene metadata and feedback tensors used by dual FrozenSkills."""
+def offline_skills(*, skill_set="default"):
+    """Supply only the scene metadata and feedback tensors used by FrozenSkills."""
     def joints(patterns):
         patterns = [patterns] if isinstance(patterns, str) else patterns
         ids = [i for i, name in enumerate(NAMES) if any(re.fullmatch(p, name) for p in patterns)]
@@ -78,18 +80,19 @@ def offline_skills():
     def term(scale, names):
         return NS(cfg=NS(scale=scale, clip=None), _joint_names=names)
 
-    data = NS(default_joint_pos=Q0, default_joint_vel=torch.zeros_like(Q0))
+    data = NS(default_joint_pos=Q0, default_joint_vel=torch.zeros_like(Q0), root_lin_vel_b=torch.zeros(1, 3))
     robot = NS(data=data, joint_names=NAMES, find_joints=joints, find_bodies=feet)
     terms = dict(joint_pos=term(.25, NAMES[:12]), joint_vel=term(10., NAMES[12:]))
     scene = dict(robot=robot, contact_forces=NS(find_bodies=feet))
-    skills = FrozenSkills(NS(scene=scene, step_dt=.02, num_envs=1, device="cpu",
-                             action_manager=NS(get_term=terms.__getitem__)))
+    skills = FrozenSkills(
+        NS(scene=scene, step_dt=.02, num_envs=1, device="cpu", action_manager=NS(get_term=terms.__getitem__)),
+        skill_set=skill_set,
+    )
     skills.reset(torch.tensor([0]))
     return skills
 
 
 def fixed(i, allowed):
-    # Rolling (4 decisions), Climb (2), Trot (4), Bound (4), Climb (2).
     j = i % 16
     mode = 1 if j in (4,5,14,15) else 0
     require(allowed[0, mode], "unexpected hold")
@@ -103,13 +106,30 @@ def fixed(i, allowed):
     return torch.tensor([mode]), u
 
 
+def fixed_v4(i, allowed):
+    """Cycle across Rolling(0), Trot(1), Bound(2), and Climb(3), respecting gait/dwell locks."""
+    desired_order = (0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 0, 0, 0, 0)
+    desired = desired_order[i % len(desired_order)]
+    if not allowed[0, desired]:
+        desired = int(allowed[0].nonzero().flatten()[0].item())
+    u = torch.zeros(1, 6)
+    u[0, 0] = 0.25
+    u[0, 2] = 0.10 * ((i % 5) - 2)
+    u[0, 3] = 0.15
+    u[0, 4] = -0.20
+    u[0, 5] = 0.10
+    return torch.tensor([desired]), u
+
+
 @torch.inference_mode()
-def collect_inputs(skills, names, planner_inputs):
-    r = synthetic()
-    check_contract()
+def collect_inputs(skills, names, planner_inputs, *, abi="v3"):
+    is_v4 = abi == "v4"
+    r = synthetic(120 if is_v4 else 80)
+    check_contract("v4" if is_v4 else "v3")
     validate_record(r)
     d = skills.robot.data
     grid = SlidingWindowPointCloudGrid(1, "cpu")
+    proprio_dim = 65 if is_v4 else 67
     for i in range(len(r["t_ns"])):
         d.root_pos_w, d.root_quat_w = r["pos_w"][i:i+1], r["quat_w"][i:i+1]
         d.root_ang_vel_b = r["omega_b"][i:i+1]
@@ -124,11 +144,14 @@ def collect_inputs(skills, names, planner_inputs):
                     (occ[:,0] <= occ[:,1]).all() and occ[:,1].any(), "invalid/empty OCC")
             obs = observation(NS(robot=skills.robot, skills=skills, occ=occ, origin=torch.zeros(1,3),
                                  course=NS(goal=lambda: r["goal_w"][j:j+1]), vision_queue=scan))
-            for k, dim in (("proprio",67), ("goal",3), ("scan_delta",4)):
+            for k, dim in (("proprio",proprio_dim), ("goal",3), ("scan_delta",4)):
                 require(obs[k].shape == (1,dim) and obs[k].isfinite().all(), k)
-            require((obs["proprio"][:,[52,53,66]] == 0).all(), "reserved Jump fields")
+            if is_v4:
+                require((obs["proprio"][:, [-1]] == 0).all(), "reserved busy field")
+            else:
+                require((obs["proprio"][:,[52,53,66]] == 0).all(), "reserved Jump fields")
             planner_inputs.append(tuple(obs[k].detach().clone().float() for k in names))
-            skill, cmd = fixed(j, skills.allowed())
+            skill, cmd = fixed_v4(j, skills.allowed()) if is_v4 else fixed(j, skills.allowed())
             skills.select(skill, cmd)
         action = skills.act()
         targets = torch.cat((Q0[:,:12]+.25*action[:,:12], 10*action[:,12:]), 1)

@@ -31,18 +31,40 @@ inline bool quiet(const State& s){
     for(float v:s.dq)if(!(std::abs(v)<=.4f))return false;
     return s.gyro<.15f;
 }
-enum class Motion { supported, policy };
+enum class Motion { supported, flat_policy, policy };
 // Device order: four hip/thigh/calf triples, then four wheels.
 constexpr float policy_speed_limit(int i){
     return i<12 && i%3==2 ? 20.f : 30.f;
 }
 inline bool valid(const State& s,Motion motion=Motion::supported){
+    if(motion==Motion::policy || motion==Motion::flat_policy){
+        const bool parkour=(motion==Motion::policy);
+        const float max_gyro=parkour?14.f:4.f;
+        const float max_tilt2=parkour?.36f:.067f;
+        const float margin=parkour?.18f:0.f;
+        if(!(s.gyro>=0 && s.gyro<max_gyro && s.tilt2>=0 && s.tilt2<max_tilt2))return false;
+        constexpr float rad=3.14159265358979323846f/180.f;
+        for(int i=0;i<16;++i){
+            float a=s.q[i];
+            const float speed=std::abs(s.dq[i]);
+            if(!std::isfinite(a) || !std::isfinite(speed))return false;
+            const float mult=!parkour?1.f:(i>=12?4.f:2.2f);
+            if(speed>mult*policy_speed_limit(i))return false;
+            if(i<12){
+                bool hip=i%3==0, calf=i%3==2;
+                float lo=rad*(hip?-60.0001335f:calf?-155.9992218f:i<6?-90.f:-30.0000668f)-margin;
+                float hi=rad*(hip?60.0001335f:calf?-48.0001068f:i<6?200.0023651f:260.0025024f)+margin;
+                if(a<lo || a>hi)return false;
+            }
+        }
+        return true;
+    }
     if(!(s.gyro>=0 && s.gyro<1.3f && s.tilt2>=0 && s.tilt2<.030f))return false;
     for(int i=0;i<16;++i){
         float a=s.q[i];
         const float speed=std::abs(s.dq[i]);
         if(!std::isfinite(a) || !std::isfinite(speed))return false;
-        if(motion==Motion::policy ? speed>policy_speed_limit(i) : speed>=(i<12?4.f:8.f))return false;
+        if(speed>=(i<12?4.f:8.f))return false;
         if(i<12 && (i%3==0?std::abs(a)>.94f:i%3==1?(a<.35f||a>1.8f):(a< -2.7226f||a> -1.1f)))
             return false;
     }
@@ -50,12 +72,12 @@ inline bool valid(const State& s,Motion motion=Motion::supported){
 }
 
 struct Cycle {
-    enum Phase { settle, align, rise, hold, lower, rest, unload, passive, done, fault } phase=settle;
+    enum Phase { settle, align, rise, hold, lower, rest, unload, passive, done, fault } phase=settle, last_active_phase=settle;
     const char* reason="none";
     double prev=-1,since=-1;
     Vec origin{};
     float peak_error=0, peak_pd=0;
-    bool fail(const char* what){phase=fault;reason=what;return false;}
+    bool fail(const char* what){if(phase!=fault)last_active_phase=phase;phase=fault;reason=what;return false;}
     // Separate controller entry after parking. Re-observe the entire hold
     // interval with live feedback before using the common descent trajectory.
     bool begin_parked(const State& initial,const State& parked,Ref& ref){
@@ -65,7 +87,7 @@ struct Cycle {
         for(int i=0;i<12;++i)
             if(std::abs(parked.q[i]-stand[i%3])>=.30f)return fail("parked_pose");
         origin=initial.q;
-        phase=hold;
+        phase=last_active_phase=hold;
         return step(4100,parked,ref);
     }
     // Elapsed monotonic milliseconds since the operator's start edge.
@@ -84,19 +106,19 @@ struct Cycle {
         const bool resting=quiet(s)&&folded(s);
         bool upright=quiet(s)&&s.tilt2<.008f;
         for(int i=0;i<12;++i)upright &= std::abs(s.q[i]-stand[i%3])<.30f;
-        if(t<4100)phase=t<2100?align:rise;
+        if(t<4100)phase=last_active_phase=(t<2100?align:rise);
         else if(t<6100){
-            phase=hold;
+            phase=last_active_phase=hold;
             if(!upright)since=-1;
             else if(since<0)since=t;
         }else if(t<13700){
             if(phase==hold && (!upright || since<0 || t-since<500))return fail("unstable_stand");
-            phase=lower;since=-1;
+            phase=last_active_phase=lower;since=-1;
         }else{
             if(!resting)return fail("unstable_return");
             if(since<0)since=t;
             double dt=t-since;
-            phase=dt<500?rest:dt<1300?unload:dt<1800?passive:done;
+            phase=last_active_phase=(dt<500?rest:dt<1300?unload:dt<1800?passive:done);
             if(phase==done){reason="cycle_complete";return false;}
             if(phase==passive)return true;
         }

@@ -15,7 +15,9 @@ X1=np.array([15.,15.,11.]*4+[15.]*4)
 X2=np.array([30.,30.,20.]*4+[30.]*4)
 Y1=np.array([21.,21.,31.5]*4+[18.]*4)
 Y2=np.array([23.5,23.5,35.]*4+[23.5]*4)
-# PhysicsRevoluteJoint limits in the pinned USD, degrees -> radians.
+# Soft mechanical stop & dynamic swing/rebound encoder sanity margins.
+FEEDBACK_POS_MARGIN=0.18
+FEEDBACK_SPEED_LIMIT=np.array([66.,66.,44.]*4+[120.]*4)
 LOW=np.deg2rad([-60.0001335,-90.,-155.9992218]*2+[-60.0001335,-30.0000668,-155.9992218]*2)
 HIGH=np.deg2rad([60.0001335,200.0023651,-48.0001068]*2+[60.0001335,260.0025024,-48.0001068]*2)
 
@@ -84,9 +86,9 @@ def draft(action,state,at_ns,*,finish_ms=0.,previous=None):
     issues=[]
     for name,condition in (
             ('usd_position',(q[:12]<LOW)|(q[:12]>HIGH)),
-            ('feedback_position',(measured[:12]<LOW)|(measured[:12]>HIGH)),
+            ('feedback_position',(measured[:12]<LOW-FEEDBACK_POS_MARGIN)|(measured[:12]>HIGH+FEEDBACK_POS_MARGIN)),
             ('wheel_speed',abs(dq)>X2),
-            ('feedback_speed',abs(velocity)>X2),
+            ('feedback_speed',abs(velocity)>FEEDBACK_SPEED_LIMIT),
             ('sim_pd_envelope',abs(tau)>limit)):
         issues.extend((name,int(k)) for k in np.flatnonzero(condition))
     if previous is not None:

@@ -1,0 +1,144 @@
+"""CLI runner for Go2W onboard deployment Sim2Sim (exports ONNX bundle if needed, runs MuJoCo closed loop)."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+HARDWARE = ROOT / "hardware"
+for p in (str(HARDWARE), str(HARDWARE / "inference"), str(ROOT / "src")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from sim2sim.robot_xml import SUPPORTED_SIM2SIM_TERRAINS
+from sim2sim.supervisor import run_onboard_sim2sim
+
+
+def _fault_verification_passed(result, expected_step: int, fault_type: str) -> bool:
+    if (
+        not result.native_cpp_loop
+        or result.lifecycle != "full"
+        or result.fault_triggered_at_step != expected_step
+        or result.success
+        or result.writes_at_fault < 3000
+    ):
+        return False
+    if fault_type == "veto":
+        return (
+            result.stop_reason == "input_veto"
+            and result.native_cpp_reason == "input_veto"
+            and result.native_settle_reason == "settle_complete"
+            and 749 <= result.damping_writes <= 750
+            and result.native_writes == result.writes_at_fault + result.damping_writes
+            and result.damping_duration_ms >= 1498.0
+            and result.native_matched_echoes == result.native_writes
+        )
+    if fault_type == "estop":
+        return (
+            result.stop_reason == "L2+B"
+            and result.native_cpp_reason == "L2+B"
+            and result.native_settle_reason in ("none", "L2+B")
+            and result.damping_writes == 0
+            and result.native_writes == result.writes_at_fault
+            and result.native_matched_echoes == result.native_writes
+        )
+    if fault_type == "ownership":
+        return (
+            result.stop_reason == "ownership"
+            and result.native_cpp_reason == "ownership"
+            and result.native_settle_reason == "none"
+            and result.damping_writes == 0
+            and result.native_writes == result.writes_at_fault
+            and result.native_matched_echoes == result.native_writes
+        )
+    if fault_type == "no_echo":
+        unmatched = result.native_writes - result.native_matched_echoes
+        return (
+            result.stop_reason in ("echo_timeout", "missing_echo")
+            and result.native_cpp_reason in ("echo_timeout", "missing_echo")
+            and result.native_settle_reason == "none"
+            and result.damping_writes == 0
+            and result.native_writes > result.writes_at_fault
+            and 1 <= unmatched <= 12
+        )
+    return False
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--package", type=Path, required=True, help="Exported ONNX package dir (auto-exported if absent)")
+    p.add_argument("--abi", choices=("v4", "v3"), default="v4", help="ABI to export if --package does not exist")
+    p.add_argument("--planner", default="mixed", help="Planner engine name ('mixed', 'pcdr_mixed', or V3 'flat')")
+    p.add_argument("--terrain", choices=SUPPORTED_SIM2SIM_TERRAINS, default="flat")
+    p.add_argument("--level", type=int, choices=range(6), default=3)
+    p.add_argument("--lifecycle", choices=("walk", "full"), default=None)
+    p.add_argument("--envelope", choices=("strict_flat", "parkour"), default="strict_flat")
+    p.add_argument("--cap", type=float, default=1.5, help="Forward command cap m/s (1.5 default strict trial, 2.4 parkour)")
+    p.add_argument("--flat-distance", type=float, default=None)
+    p.add_argument("--use-flat-precheck-goal", action="store_true")
+    p.add_argument("--goal-y", type=float, default=0.0)
+    p.add_argument("--spawn-yaw", type=float, default=0.0)
+    p.add_argument("--goal-radius", type=float, default=0.50)
+    p.add_argument("--friction", type=float, default=0.80)
+    p.add_argument("--max-seconds", type=float, default=22.0)
+    p.add_argument("--pointcloud-dr", action="store_true")
+    p.add_argument("--scan-delay-ms", nargs=2, type=int, default=[0, 0], metavar=("MIN_MS", "MAX_MS"))
+    p.add_argument("--actuator-delay-ticks", type=int, default=2)
+    p.add_argument("--inject-fault-at-step", type=int, default=None)
+    p.add_argument("--inject-fault-type", choices=("veto", "estop", "ownership", "no_echo"), default="veto")
+    p.add_argument("-- video", dest="video_legacy", help=argparse.SUPPRESS)
+    p.add_argument("--video", type=Path, default=None)
+    p.add_argument("--output-json", type=Path, default=None)
+    p.add_argument("--seed", type=int, default=42)
+    args = p.parse_args()
+    if args.inject_fault_at_step is not None:
+        if args.lifecycle == "walk":
+            p.error("--inject-fault-at-step requires --lifecycle full (native 500 Hz C++ Guard)")
+        resolved_lifecycle = "full"
+    else:
+        resolved_lifecycle = args.lifecycle or "walk"
+
+    if not args.package.exists():
+        from inference.export import export
+
+        print(f"Exporting {args.abi.upper()} ONNX deployment bundle to {args.package} ...", flush=True)
+        export(args.package, abi=args.abi)
+
+    result = run_onboard_sim2sim(
+        args.package,
+        terrain=args.terrain,
+        level=args.level,
+        planner_name=args.planner,
+        lifecycle=resolved_lifecycle,
+        envelope=args.envelope,
+        cap=args.cap,
+        flat_distance=args.flat_distance,
+        use_flat_precheck_goal=args.use_flat_precheck_goal,
+        goal_y=args.goal_y,
+        spawn_yaw=args.spawn_yaw,
+        goal_radius=args.goal_radius,
+        friction=args.friction,
+        max_walk_seconds=args.max_seconds,
+        pointcloud_dr=args.pointcloud_dr,
+        scan_delay_ms=tuple(args.scan_delay_ms),
+        actuator_delay_ticks=args.actuator_delay_ticks,
+        inject_fault_at_step=args.inject_fault_at_step,
+        inject_fault_type=args.inject_fault_type,
+        video_path=args.video,
+        seed=args.seed,
+    )
+    payload = asdict(result)
+    print(json.dumps(payload, indent=2), flush=True)
+    if args.output_json is not None:
+        args.output_json.parent.mkdir(parents=True, exist_ok=True)
+        args.output_json.write_text(json.dumps(payload, indent=2) + "\n")
+    if args.inject_fault_at_step is not None:
+        return 0 if _fault_verification_passed(result, args.inject_fault_at_step, args.inject_fault_type) else 1
+    return 0 if result.success else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

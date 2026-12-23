@@ -30,7 +30,9 @@ struct Monitor {
     void low(const void* d){
         std::lock_guard<std::recursive_mutex> lock(mutex);
         auto t=now();
-        if(tracking)g.sample(*static_cast<const Low*>(d),t);
+        if(!tracking)return;
+        if(g.settling)g.sample_settling(*static_cast<const Low*>(d),t);
+        else g.sample(*static_cast<const Low*>(d),t);
     }
     void cmd(const void* d){
         std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -42,32 +44,62 @@ struct Monitor {
         std::lock_guard<std::recursive_mutex> lock(mutex);
         last_status=now();++nsport;mode=a.mode();
         if(a.error_code())++errs;
-        if(tracking && (a.error_code() || a.gait_type()!=0 || mode!=5 || g.phase>=Gate::waiting))
+        if(tracking && (a.error_code() || a.gait_type()!=0 || mode!=5 || g.phase>=Gate::waiting)){
+            if(g.settling)g.abort_settling("sport_changed");
             g.trip("sport_changed",last_status);
+        }
     }
     bool safe(){
         std::lock_guard<std::recursive_mutex> lock(mutex);
         int64_t t=now();
         return !abort_request && !errs && g.poll(t) && g.recent(t);
     }
+    bool stopped(){
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        return abort_request || errs || g.phase==Gate::latched;
+    }
     bool write(const ChannelPtr<Cmd>& out,bool sole){
         std::lock_guard<std::recursive_mutex> lock(mutex);
         const auto t=now();
-        if(abort_request)return g.trip("host_stop",t);
+        if(abort_request)return g.mark_hard_fault("host_stop",t);
 #ifdef GO2W_INSERT
         if(!g.planner.fresh(t))return g.trip("input_timeout",t);
 #endif
         if(g.writes>g.matched && t-(g.matched?last_cmd:g.started)>=20*ms)
             return g.trip("echo_timeout",t);
         if(g.next(t,sole)){
-            if(abort_request || !out->Write(g.packet.value,0))return g.trip("write_failed",now());
+            if(abort_request || !out->Write(g.packet.value,0))
+                return abort_request?g.mark_hard_fault("host_stop",now()):g.trip("write_failed",now());
             ++ack;
         }
         return g.phase!=Guard::latched;
     }
     void trip(const char* why){
         std::lock_guard<std::recursive_mutex> lock(mutex);
-        g.trip(why,now());
+        const auto t=now();
+        if(g.settling)g.abort_settling(why,t);
+        g.trip(why,t);
+    }
+    bool begin_settling(){
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        if(abort_request || errs)return false;
+        return g.begin_settling(now());
+    }
+    bool write_settling(const ChannelPtr<Cmd>& out,bool sole){
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        const auto t=now();
+        if(abort_request || errs)
+            return g.abort_settling(abort_request?"host_stop":"sport_error",t);
+        if(g.writes>g.matched && t-(g.matched?last_cmd:g.settle_start)>=20*ms)
+            return g.abort_settling("echo_timeout",t);
+        bool do_write=false;
+        if(!g.step_settling(t,sole,do_write))return false;
+        if(do_write){
+            if(abort_request || !out->Write(g.packet.value,0))
+                return g.abort_settling(abort_request?"host_stop":"write_failed",now());
+            ++ack;
+        }
+        return g.settling;
     }
 };
 static Monitor mon;
@@ -168,15 +200,18 @@ struct System {
             std::cout<<"release_rc="<<rc<<"\n";
             if(rc!=0)return 11;
         }
-        std::this_thread::sleep_for(300ms);
-        for(int i=0;i<120 && !fresh(false);++i)std::this_thread::sleep_for(100ms);
-        if(mode()!=0||!fresh(false))return 12;
+        for(int i=0;i<6 && !mon.stopped();++i)
+            std::this_thread::sleep_for(50ms);
+        for(int i=0;i<120 && !mon.stopped() && !fresh(false);++i)
+            std::this_thread::sleep_for(100ms);
+        if(mon.stopped() || mode()!=0 || !fresh(false))return 12;
         output=f->CreateSendChannel<Cmd>("rt/lowcmd");
         auto wr=writer(output);
         dds_instance_handle_t own{};
         if(dds_get_instance_handle(wr,&own)!=0||!own)return 13;
-        std::this_thread::sleep_for(350ms);
-        if(mode()!=0 || !mon.safe() || !unique(rd,own) ||
+        for(int i=0;i<7 && !mon.stopped();++i)
+            std::this_thread::sleep_for(50ms);
+        if(mon.stopped() || mode()!=0 || !mon.safe() || !unique(rd,own) ||
            dds_get_matched_subscriptions(wr,nullptr,0)<2)return 14;
         {
             std::lock_guard<std::recursive_mutex> lock(mon.mutex);
@@ -185,13 +220,23 @@ struct System {
         std::cout<<"WAIT_F1 time_limit_s=60 no_output_yet=1\n";
         while(mon.write(output,unique(rd,own) && dds_get_matched_subscriptions(wr,nullptr,0)>=2))
             std::this_thread::sleep_for(250us);
+        // Supervised 1.5 s viscous damping settle ONLY on whitelisted operational vetoes while elevated;
+        // continues verifying fresh incrementing feedback, L2+B emergency stop, sole ownership, and per-packet echoes.
+        if(mon.begin_settling()){
+            while(mon.write_settling(output,unique(rd,own) && dds_get_matched_subscriptions(wr,nullptr,0)>=2))
+                std::this_thread::sleep_for(250us);
+        }
         output.reset();
         std::this_thread::sleep_for(300ms);
         std::lock_guard<std::recursive_mutex> lock(mon.mutex);
         auto& g=mon.g;
-        std::cout<<"stop="<<g.reason<<" written="<<mon.ack<<" matching_echo="<<int(g.matched)
-                 <<" last_write_to_stop_ms="<<(g.sent?(g.halt-g.sent)/1e6:-1)
-                 <<" active_ms="<<(g.started?(g.halt-g.started)/1e6:0)
+        const int64_t end_ns=g.final_stop>g.halt?g.final_stop:g.halt;
+        std::cout<<"stop="<<g.reason<<" settle="<<g.settle_reason<<" settle_writes="<<g.settle_writes
+                 <<" written="<<mon.ack<<" matching_echo="<<int(g.matched)
+                 <<" first_veto_ms="<<(g.started?(g.halt-g.started)/1e6:0)
+                 <<" last_write_ms="<<(g.started && g.sent?(g.sent-g.started)/1e6:-1)
+                 <<" last_write_to_stop_ms="<<(g.sent?(end_ns-g.sent)/1e6:-1)
+                 <<" active_ms="<<(g.started?(end_ns-g.started)/1e6:0)
                  <<" phase="<<g.cycle.phase<<" max_gap_ms="<<g.gap/1e6
                  <<" peak_feedback_age_ms="<<g.peak_feedback_age/1e6
 #ifdef GO2W_INSERT
@@ -200,7 +245,7 @@ struct System {
                  <<" walk_peak_at_ms="<<(g.walk_samples>=2?g.walk_peak_at/1e6:-1)
                  <<" stopped_in_walk="<<(g.planner.stage==Planner::moving && !g.planner.parked)
 #endif
-                 <<" last_feedback_to_stop_ms="<<(g.last && g.halt>=g.last?(g.halt-g.last)/1e6:-1)
+                 <<" last_feedback_to_stop_ms="<<(g.last && end_ns>=g.last?(end_ns-g.last)/1e6:-1)
                  <<" leg_dq="<<g.leg_peak<<" wheel_dq="<<g.wheel_peak<<" gyro="<<g.gyro_peak
                  <<" err="<<g.cycle.peak_error<<" pd="<<g.cycle.peak_pd
                  <<" writers_after="<<writers(rd)<<"\n";
@@ -219,17 +264,21 @@ int main(int argc,char** argv)try {
     std::signal(SIGPIPE,SIG_IGN);
     ChannelFactory::Instance()->Init(0,"eth0");
     System sys;
-    std::this_thread::sleep_for(900ms);
+    for(int i=0;i<18 && !mon.stopped();++i)
+        std::this_thread::sleep_for(50ms);
+    if(mon.stopped())return 3;
     {std::lock_guard<std::recursive_mutex> lock(mon.mutex);mon.tracking=true;}
-    std::this_thread::sleep_for(1200ms);
+    for(int i=0;i<24 && !mon.stopped();++i)
+        std::this_thread::sleep_for(50ms);
     if(action=="preflight"){
+        if(mon.stopped())return 3;
         int v=sys.mode();
         std::lock_guard<std::recursive_mutex> lock(mon.mutex);
         std::cout<<"mode="<<mon.mode<<" cmds="<<mon.ncmd<<" sport="<<mon.nsport
                  <<" gate="<<mon.g.reason<<"\n";
         return v==1 && mon.mode==5 && mon.g.phase==Gate::prior?0:3;
     }
-    int rc=sys.run();
+    int rc=mon.stopped()?10:sys.run();
     sys.output.reset();
     std::lock_guard<std::recursive_mutex> lock(mon.mutex);
     std::cout<<"exit="<<rc<<" gate="<<mon.g.reason<<"\n";

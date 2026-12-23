@@ -2,6 +2,8 @@
 #pragma once
 #include <deque>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <vector>
 #include <cstdlib>
 #include <Eigen/Geometry>
@@ -14,7 +16,7 @@ struct Recorder {
     static constexpr int bins=32*120, cells=48*32*18;
     struct Pose { int64_t t=0; V p; Q q; };
     struct Key { int64_t t; V root; std::vector<V> hits; };
-    struct Ray { double range=8; V xyz; uint32_t offset=0; };
+    struct Ray { double range=std::numeric_limits<double>::infinity(); V xyz=V::Zero(); uint32_t offset=0; };
     struct Shot {
         uint64_t timebase;
         int64_t mono;
@@ -89,12 +91,23 @@ struct Recorder {
             std::cout<<"UP "<<z.transpose()<<std::endl;
         }
     }
+    template<typename P>
+    static auto point_tag(const P& pt,int)->decltype(uint8_t(pt.tag)){return uint8_t(pt.tag);}
+    template<typename P>
+    static uint8_t point_tag(const P&,long){return 0;}
+
     // Bin each point in packet order. No pose or future measurement needed.
     template<typename Point>
     void point(const Point& pt) {
+        // Reject Livox Mid-360 low-confidence tags across all 3 protocol confidence groups (§2.4):
+        // bits [1:0] spatial multipath/adhesion, bits [3:2] rain/fog/dust intensity, bits [5:4] background/glare.
+        const uint8_t tag=point_tag(pt,0);
+        if((tag&0x03u)>=0x02u || ((tag>>2)&0x03u)>=0x02u || ((tag>>4)&0x03u)>=0x02u) return;
         V v(pt.x,pt.y,pt.z);
         double d=v.norm();
-        if(!(d>=.1 && d<8)) return;
+        // Keep verified >=8 m returns so render() carves known-free space up to 8 m without placing a false wall,
+        // matching src/go2w_nav/perception/occupancy.py; truly unswept/dropped bins remain +inf (unknown 00).
+        if(!(std::isfinite(d) && d>=.1)) return;
         double el=asin(std::clamp(v.z()/d,-1.,1.))*180/pi;
         if(el< -7 || el>52) return;
         int col=(int(floor(atan2(v.y(),v.x())*60/pi+.5))+120)%120;
@@ -149,18 +162,23 @@ struct Recorder {
         uint32_t count=0;
         for(int i=0;i<bins;i++) {
             auto& b=beams[i];
-            if(mask[i] || b.range>=8 || blocked(mount*(b.xyz/b.range))) continue;
+            if(mask[i] || !std::isfinite(b.range) || b.range<.1) continue;
+            V unit_xyz=b.xyz/b.range;
+            if(blocked(mount*unit_xyz)) continue;
             ++count;
             // Two-pose interpolation; no per-point IMU trajectory is assumed.
             double a=std::clamp(double(int64_t(s.timebase)+b.offset-prev.t)/(cur.t-prev.t),0.,1.);
             M rot=level*prev.q.slerp(a,cur.q).toRotationMatrix();
             V origin=level*((1-a)*prev.p+a*cur.p)+rot*internal;
-            V world=origin+rot*b.xyz;
-            if(key && sample[i]) keys.back().hits.push_back(world);
-            V o=local*(origin-root), dir=local*rot*(b.xyz/b.range);
-            int hit=cell(local*(world-root));
-            if(hit>=0) grid[hit]=3;
-            for(int j=0;j<132 && .05*j<b.range;j++) {
+            V o=local*(origin-root), dir=local*rot*unit_xyz;
+            if(b.range<8.) {
+                V world=origin+rot*b.xyz;
+                if(key && sample[i]) keys.back().hits.push_back(world);
+                int hit=cell(local*(world-root));
+                if(hit>=0) grid[hit]=3;
+            }
+            double carve_limit=std::min(b.range,8.);
+            for(int j=0;j<132 && .05*j<carve_limit;j++) {
                 int k=cell(o+dir*(.05*j));
                 if(k<0) break;
                 if(!grid[k]) grid[k]=1;

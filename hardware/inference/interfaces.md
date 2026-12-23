@@ -4,12 +4,31 @@
 
 ## 版本和换模
 
-固定 `go2w-gait-climb-v3/10hz/67+3/12-3`。顺序为 Gait、Climb。两者都是 `models/skills/<name>/model_005000.pt`，配套 `provenance.json`。按仓库 loader 校验哈希、任务、轮次、结构和归一化。Actor 隐层 512/256/128，ELU，无 Actor 观测归一化。
+支持 **V4 四技能默认部署接口** `go2w-gait3-climb-v4/10hz/65+3/6-6-6-3` 与向后兼容的 **V3 双技能接口** `go2w-gait-climb-v3/10hz/67+3/12-3`。技能网络均按仓库 loader 校验 SHA-256、任务、轮次、结构（Actor 隐层 512/256/128，ELU，无 Actor 观测归一化）。
 
-| Skill | SHA-256 |
+### V4 默认 ABI（`go2w-gait3-climb-v4/10hz/65+3/6-6-6-3`）
+
+技能顺序为 `Rolling`、`Trot`、`Bound`、`Climb`（命令头维度 `6 / 6 / 6 / 3`，Actor 输入维度 `56 / 58 / 58 / 53`，高层本体 `65` 维 + 目标 `3` 维 + `scan_delta` `4` 维），完整部署包固定包含 6 个模型：
+
+| 模型 | 类型 | 固定 SHA-256 |
+|---|---|---|
+| `rolling` | Skill (`obs: 56 -> action: 16`) | `464eb04fa9f580d80954f88e78b1eefb816c74b2dd4e395412002373db4cb617` |
+| `trot` | Skill (`obs: 58 -> action: 16`) | `52b9c8dedb1644c1ff0905d36815d480363f62fbc48c27161740b3307ce7a40c` |
+| `bound` | Skill (`obs: 58 -> action: 16`) | `7355905cf86afe695ace7f5d2cbaf7247456ee5353223e620b19c5f38d849d95` |
+| `climb` | Skill (`obs: 53 -> action: 16`) | `2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b` |
+| `mixed` | Planner (`pointcloud_dr=false`) | `a0f77e348cf335a7cc9b876909a6e76aba7fffad76d82ec435b883251b434cc8` |
+| `pcdr_mixed` | Planner (`pointcloud_dr=true`, `0-60 ms` 扫描延迟硬化) | `56becdc62461f0e7ff31889e6067cb7ba60a8ffcb055a8fd70741490e7193885` |
+
+### V3 兼容 ABI（`go2w-gait-climb-v3/10hz/67+3/12-3`）
+
+顺序为 `Gait`、`Climb`（完整部署包固定包含 `gait`, `climb`, `flat`, `mixed` 4 个模型）：
+
+| Skill / Planner | 固定 SHA-256 |
 |---|---|
-| Gait | `0ff5cf75f9be19ec9dac915614893b40274d3635aacbbe2deb6b7971f297b4e1` |
-| Climb | `2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b` |
+| `gait` | `0ff5cf75f9be19ec9dac915614893b40274d3635aacbbe2deb6b7971f297b4e1` |
+| `climb` | `2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b` |
+| `flat` | `5cb2b714a3dfe3a87f638fdd9d60cf76aac10503c820b65d1f2a7d10e837643e` |
+| `mixed` | `fcdfc4a783a9cdffe427ef2208063137fb6f7a6c68be4eb6c40125fa059b5e68` |
 
 - 模型交接保留代码提交、训练配置、训练轮次、任务或 Mixed16 全部地形配置、Planner 文件 SHA-256、两份冻结技能及来源、坐标/关节映射版本和独立标定记录。运行摘要返回文件哈希和按排序紧凑 JSON 编码的配置哈希，配置范围为 config、可选 terrain_configs 和 ppo。代码提交和设备标定由交接记录另行绑定。
 - 部署配置要求 scan_delta=true、categorical_gait=false、legacy_skill_commands=false、rolling_hold=0.4、climb_vx_max=1.5、pointcloud_dr=false、延迟上下限均为 −1（按默认关闭解析为零）、navigation_version=2，时间间隔 0.005/0.02/0.1 s。Mixed16 另核对 16 个 profile。缺失 climb_vx_max 的旧配置会被拒绝。
@@ -28,7 +47,17 @@
 
 [NumPy 组装函数](observations.py)不依赖 ROS 或 PyTorch。调用方须先核对 SDK 槽位和单位、IMU 安装方向及时间一致性。只接受前 16 个候选槽位，设备的其他槽位不进入网络。角速度和投影重力在机身系，目标与位姿差使用统一世界系下的当前及扫描位姿。Planner 在选择技能前取执行器快照，Skill 在选择命令并更新速度平滑后取快照。两者都使用上一拍动作。组装函数不执行切换、保持、限幅、调度或下发，不独立推断执行器状态。
 
-本体下标从 0 起，表内范围包含两端，代码切片左闭右开。高层使用 67+3+4，图像另编码为 128 维。无机身线速度输入项。
+本体下标从 0 起，表内范围包含两端，代码切片左闭右开。
+- **previous_action 监督干预约定**：未触发启动渐变、驻车混合与物理限位投影时，`previous` 逐位保留技能 Actor 的原始 `float32` 输出；一旦启动渐变、驻车站姿混合或目标限位投影介入，`previous` 写入实际下发给执行器对应的等效归一化动作（例如完全站稳帧写入全零）。
+- **V4 本体（65 维，严格对应 [`observations.py:features_v4`](observations.py) 拼接顺序）**：
+  - `0–49`：与下表公共本体一致（`0–2` B 系角速度 `×0.2`、`3–5` 投影重力、`6–17` 腿角偏差、`18–33` 16 关节角速度 `×0.05`、`34–49` 上一底层步实际下发的 16 维动作）。
+  - `50–53`：`Rolling / Trot / Bound / Climb` 四技能独热码 `FLAGS4[skill]`。
+  - `54–55`：周期步态（`Trot`、`Bound`）相位正弦与余弦 `[sin(2πφ), cos(2πφ)]`；非周期技能（`Rolling`、`Climb`）恒为 `[0, 0]`。
+  - `56`：当前剩余保持秒数（`Rolling`）或剩余周期数（`Trot`、`Bound`），`remaining`。
+  - `57–62`：当前解码的 6 维技能命令 `cmd[:6]`（`Climb` 仅前 3 项 `[vx_target, 0, wz]` 有效，后 3 项为零）。
+  - `63`：前向速度斜坡状态 `vx_slew`（每 50 Hz 拍最多向 `cmd[0]` 变化 `±0.04 m/s`，`Climb` Actor 实际采用的前向速度命令）。
+  - `64`：预留 `busy = 0.0`。
+- **V3 本体（67 维）**：见下表。
 
 | 本体下标 | 含义 |
 |---|---|
