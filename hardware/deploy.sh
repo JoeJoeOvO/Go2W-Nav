@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
-# After setup_project + project_pip + project_numpy. Never change system packages.
+# The default remains first-time FAST-LIO and DDS installation.
 set -euo pipefail
-cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
-if [[ ${1:-} == --check ]]; then
-    bash lio_build.sh --check
-    (cd third_party && sha256sum -c --quiet sources.sha256 && cd dds && sha256sum -c --quiet SHA256SUMS)
-    echo '源码和通信包校验通过。'
-    exit 0
+root=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+case "${1-}" in
+    --help|-h)
+        echo '用法：bash hardware/deploy.sh [--check | 脚本名 [参数...]]'
+        echo '无参数时首次安装定位和 DDS。--check 只检查本地配置与源码。'
+        echo '可用脚本（省略 .sh）'
+        for script in "$root"/scripts/*.sh; do basename "$script" .sh; done
+        exit 0 ;;
+    --check)
+        [[ $# == 1 ]] || exit 2
+        bash "$root/scripts/lio_build.sh" --check
+        (cd "$root/third_party" && sha256sum -c --quiet sources.sha256 && cd dds && sha256sum -c --quiet SHA256SUMS)
+        echo '源码和通信包校验通过。'
+        exit 0 ;;
+esac
+if (( $# )); then
+    # Preserve the caller's cwd for relative model paths.
+    name=${1%.sh}
+    shift
+    [[ $name =~ ^[a-z][a-z0-9_]*$ && -f $root/scripts/$name.sh ]] || {
+        echo '未知操作，请运行 bash hardware/deploy.sh --help' >&2
+        exit 2
+    }
+    exec bash "$root/scripts/$name.sh" "$@"
 fi
-[[ $# == 0 ]] || exit 2
-bash lio_build.sh
-bash deploy_dds.sh
-bash deploy_tools.sh
+bash "$root/scripts/lio_build.sh"
+bash "$root/scripts/deploy_dds.sh"

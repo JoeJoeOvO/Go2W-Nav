@@ -1,0 +1,119 @@
+#pragma once
+// One supported cycle. No walking, owner switching or automatic restart.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace rig {
+// Active feedback age is independent of the writer and policy schedules.
+constexpr int64_t feedback_timeout_ns=20'000'000;
+inline bool feedback_current(int64_t now,int64_t stamp){
+    return stamp>0 && stamp<=now && now-stamp<feedback_timeout_ns;
+}
+using Vec=std::array<float,16>;
+struct State { Vec q{},dq{}; float gyro=0, tilt2=0; };
+struct Ref { Vec q{},kp{},kd{}; Ref(){kd.fill(3);} };
+constexpr float tuck[]={0,1.36f,-2.65f}, stand[]={0,.8f,-1.5f};
+inline float ramp(double u){
+    double t=std::clamp(u,0.,1.);
+    return float(t*t*t*(10+t*(-15+6*t)));
+}
+inline bool folded(const State& s){
+    for(int j=0;j<4;++j){
+        float h=s.q[3*j]*(j%2?1:-1);
+        if(!(h>=.30f && h<=.85f && s.q[3*j+1]>1.10f && s.q[3*j+1]<1.55f &&
+             s.q[3*j+2]<=-2.35f && s.q[3*j+2]>=-2.71f))return false;
+    }
+    return true;
+}
+inline bool quiet(const State& s){
+    for(float v:s.dq)if(!(std::abs(v)<=.4f))return false;
+    return s.gyro<.15f;
+}
+enum class Motion { supported, policy };
+// Device order: four hip/thigh/calf triples, then four wheels.
+constexpr float policy_speed_limit(int i){
+    return i<12 && i%3==2 ? 20.f : 30.f;
+}
+inline bool valid(const State& s,Motion motion=Motion::supported){
+    if(!(s.gyro>=0 && s.gyro<1.3f && s.tilt2>=0 && s.tilt2<.030f))return false;
+    for(int i=0;i<16;++i){
+        float a=s.q[i];
+        const float speed=std::abs(s.dq[i]);
+        if(!std::isfinite(a) || !std::isfinite(speed))return false;
+        if(motion==Motion::policy ? speed>policy_speed_limit(i) : speed>=(i<12?4.f:8.f))return false;
+        if(i<12 && (i%3==0?std::abs(a)>.94f:i%3==1?(a<.35f||a>1.8f):(a< -2.7226f||a> -1.1f)))
+            return false;
+    }
+    return true;
+}
+
+struct Cycle {
+    enum Phase { settle, align, rise, hold, lower, rest, unload, passive, done, fault } phase=settle;
+    const char* reason="none";
+    double prev=-1,since=-1;
+    Vec origin{};
+    float peak_error=0, peak_pd=0;
+    bool fail(const char* what){phase=fault;reason=what;return false;}
+    // Separate controller entry after parking. Re-observe the entire hold
+    // interval with live feedback before using the common descent trajectory.
+    bool begin_parked(const State& initial,const State& parked,Ref& ref){
+        if(phase!=settle || prev>=0 || !valid(initial) || !quiet(initial) || !folded(initial)
+           || !valid(parked) || !quiet(parked) || parked.tilt2>=.008f)
+            return fail("parked_entry");
+        for(int i=0;i<12;++i)
+            if(std::abs(parked.q[i]-stand[i%3])>=.30f)return fail("parked_pose");
+        origin=initial.q;
+        phase=hold;
+        return step(4100,parked,ref);
+    }
+    // Elapsed monotonic milliseconds since the operator's start edge.
+    bool step(double t,const State& s,Ref& r){
+        r=Ref{};
+        if(phase>=done)return false;
+        if(!(t>=0 && t<=16000 &&
+             (prev<0?(phase==hold?t==4100:t<=5):(t>prev && t-prev<20))))return fail("clock");
+        prev=t;
+        if(!valid(s))return fail("motion");
+        if(phase==settle){
+            if(!folded(s)||!quiet(s))return fail("initial");
+            origin=s.q;
+            if(t<600)return true;
+        }
+        const bool resting=quiet(s)&&folded(s);
+        bool upright=quiet(s)&&s.tilt2<.008f;
+        for(int i=0;i<12;++i)upright &= std::abs(s.q[i]-stand[i%3])<.30f;
+        if(t<4100)phase=t<2100?align:rise;
+        else if(t<6100){
+            phase=hold;
+            if(!upright)since=-1;
+            else if(since<0)since=t;
+        }else if(t<13700){
+            if(phase==hold && (!upright || since<0 || t-since<500))return fail("unstable_stand");
+            phase=lower;since=-1;
+        }else{
+            if(!resting)return fail("unstable_return");
+            if(since<0)since=t;
+            double dt=t-since;
+            phase=dt<500?rest:dt<1300?unload:dt<1800?passive:done;
+            if(phase==done){reason="cycle_complete";return false;}
+            if(phase==passive)return true;
+        }
+        float a=ramp((t-600)/1500), b=ramp((t-2100)/2000)-ramp((t-6100)/2400);
+        float c=.59f*ramp((t-8500)/1800)+.41f*ramp((t-10300)/3400);
+        float u=phase==unload?ramp((t-since-500)/800):0;
+        for(int i=0;i<12;++i){
+            int k=i%3;
+            float target=(1-a)*origin[i]+a*((1-b)*tuck[k]+b*stand[k]);
+            target=(1-c)*target+c*origin[i];
+            r.q[i]=(1-u)*target+u*s.q[i];
+            r.kp[i]=k?80:60;r.kd[i]=k?4:5;
+            float e=r.q[i]-s.q[i], pd=std::abs(r.kp[i]*e-r.kd[i]*s.dq[i]);
+            peak_error=std::max(peak_error,std::abs(e));peak_pd=std::max(peak_pd,pd);
+            if(std::abs(e)>.34f || pd>(k==2?30:20))return fail("tracking");
+        }
+        return true;
+    }
+};
+}
