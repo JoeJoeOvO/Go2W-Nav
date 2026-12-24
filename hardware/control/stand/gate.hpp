@@ -28,16 +28,16 @@ struct Guard : passive::Gate {
     unsigned settle_writes=0;
     const char* hard_reason="none";
     const char* settle_reason="none";
-    static constexpr int64_t max_session_ns(){
+    int64_t max_session_ns()const{
 #ifdef GO2W_INSERT
-        return 60000*ms;
+        return planner.session_limit();
 #else
         return 16000*ms;
 #endif
     }
-    static constexpr unsigned max_session_writes(){
+    unsigned max_session_writes()const{
 #ifdef GO2W_INSERT
-        return 30000;
+        return static_cast<unsigned>(max_session_ns()/(2*ms));
 #else
         return 8000;
 #endif
@@ -91,7 +91,7 @@ struct Guard : passive::Gate {
             }else if(started && (pad[0]!=0x55 || pad[1]!=0x51)){
                 if(!hard_fault){hard_fault=true;hard_reason="pad_lost";}
                 if(settling)abort_settling("pad_lost",t);
-            }else if(started && (a.bms_state().soc()<20 || a.bms_state().soc()>100)){
+            }else if(started && !battery_ok(a)){
                 if(!hard_fault){hard_fault=true;hard_reason="battery";}
                 if(settling)abort_settling("battery",t);
             }else if(started && a.tick()<tick){
@@ -141,7 +141,7 @@ struct Guard : passive::Gate {
             float axes[5];std::memcpy(axes,pad.data()+4,sizeof axes);
             for(int i=0;i<5;++i)
                 if(!(std::abs(axes[i])<=((key==l2 && i==3)?1.f:.08f)))return trip("axis",t);
-            if(a.bms_state().soc()<20||a.bms_state().soc()>100)return mark_hard_fault("battery",t);
+            if(!battery_ok(a))return mark_hard_fault("battery",t);
             if(a.tick()<tick)return mark_hard_fault("tick_reversal",t);
             if(a.tick()==tick)return keys==key || trip("ambiguous_key",t);
 #ifdef GO2W_INSERT
@@ -267,7 +267,7 @@ struct Guard : passive::Gate {
             if(!hard_fault){hard_fault=true;hard_reason="pad_lost";}
             return abort_settling("pad_lost",t);
         }
-        if(a.bms_state().soc()<20 || a.bms_state().soc()>100){
+        if(!battery_ok(a)){
             if(!hard_fault){hard_fault=true;hard_reason="battery";}
             return abort_settling("battery",t);
         }

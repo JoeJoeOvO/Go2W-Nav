@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
-if [[ ${1:-} == static_diagnostic && $# == 5 && $4 == once && $5 =~ ^(12|90|180|300)$ ]]; then
+if [[ ${1:-} == static_diagnostic && $# == 5 && $4 == once && $5 =~ ^(12|90|180|300|390)$ ]]; then
     export OCC_SECONDS=$5
 else
     echo "缺少本次授权或参数错误" >&2

@@ -1,8 +1,12 @@
 # Go2W 机载部署与闭环 Sim2Sim 使用手册
 
-从仓库根目录使用 [`deploy.sh`](deploy.sh)。本目录包含 Jetson Orin 环境初始化、Livox Mid-360 + FAST-LIO 实时局部占据栅格（OCC）、V4 四技能 / V3 双技能 ONNX 导出与 TensorRT 推理、500 Hz 原生 C++ 安全状态机与阻尼保护、原厂模式恢复，以及直接编译真机 C++ 状态机头文件的 **1:1 MuJoCo 200 Hz 闭环 Sim2Sim（[`sim2sim/`](sim2sim/)）**。
+从仓库根目录使用 [`deploy.sh`](deploy.sh)。本目录包含 Jetson Orin 环境初始化、Livox Mid-360 + FAST-LIO 实时局部占据栅格（OCC）、V3 双技能（默认）与 V4 四技能 ONNX 导出与 TensorRT 推理、500 Hz 原生 C++ 安全状态机与阻尼保护、原厂模式恢复，以及直接编译真机 C++ 状态机头文件的 **1:1 MuJoCo 200 Hz 闭环 Sim2Sim（[`sim2sim/`](sim2sim/)）**。
 
-> **安全前提**：实机电机控制具有物理风险。所有带电机写入的入口均**无开机自启、无后台常驻、无自动重跑**，必须在**专人现场监护、全程可靠防坠吊带保护、四轮着地且机身升降平移净空充足、专人手持原厂遥控器随时可按 `L2+B` 急停**的条件下通过交互终端单次授权执行。
+**日常只用 [3 米循环待命入口](#61-固定启动命令)**。运行 `bash hardware/deploy.sh loop --version` 可离线查看本地版本。实走需要另行确认。
+
+> 最近一次两轮实走中，第一轮正常停车、手柄交还并返回待命，第二轮再次接管成功，随后因 `motion` 退出。触发项尚未查明。站立等待期间也曾出现停发后机身下落。详见[当前限制](control/stand/README.md)。
+
+> **安全前提**：实机电机控制具有物理风险。所有带电机写入的入口均**无开机自启、无故障重跑、无自动接管**，必须在**专人现场监护、全程可靠防坠吊带保护、四轮着地且机身升降平移净空充足、专人手持原厂遥控器随时可按 `L2+B` 急停**的条件下通过交互终端明确授权本次会话。
 
 ---
 
@@ -10,7 +14,7 @@
 
 1. **三频解耦与写权隔离**：
    - **10 Hz 隔离感知（C++ `occ_record`）**：在 `ROS_LOCALHOST_ONLY=1`、`ROS_DOMAIN_ID=67` 下配对 Mid-360 点云与 FAST-LIO 里程计，过滤 Livox 三组低置信度标签，`>= 8 m` 回波雕刻 `< 8 m` 自由空间（`1`），融合关键帧（`2`）与当前命中（`3`）输出 `18×32×48` 网格，经私有 `SOCK_SEQPACKET` 单向推送给 Python。
-   - **10 Hz 规划 + 50 Hz 单技能硬路由（Python，无 DDS 写柄）**：每 100 ms 由 `Planner` 选定唯一技能并由 `scan_delta` 补偿异步扫描延迟；每 20 ms **仅推理当前激活的那 1 个冻结 Skill Actor**（其余 3 个不执行），经 1.0 s 启动渐变、周期相位过零二维限斜率（`<= 2.8 m/s²`）驻车与单步 PD/关节限位重检后回复一次性 `token`。
+   - **10 Hz 规划 + 50 Hz 单技能硬路由（Python，无 DDS 写柄）**：每 100 ms 由 `Planner` 选定唯一技能并由 `scan_delta` 补偿异步扫描延迟；每 20 ms **仅推理当前激活的那 1 个冻结 Skill Actor**，经 1.0 s 启动渐变、周期相位过零二维限斜率（`<= 2.8 m/s²`）驻车与单步 PD/关节限位重检后回复一次性 `token`。
    - **500 Hz（2 ms）原生伺服（C++ `Guard/Planner/Cycle`）**：唯一持有 CycloneDDS `rt/lowcmd` 写柄，强制核验 20 ms 递增反馈 tick、唯一发布者、订阅数 `>= 2`、CRC32 与逐包回读 echo。
 2. **两级故障保护（[`control/stand/gate.hpp`](control/stand/gate.hpp)）**：
    - **白名单运行态 veto**（扫描/推理超时、跟踪误差、行走时限等，且活动轨迹处于 `align / rise / hold / lower` 抬起阶段、无硬故障）：单次不可重入进入 **1.5 s（750 包）粘性阻尼缓降**（腿 `Kp=0, Kd=4`，轮 `Kp=0, Kd=1`），首包等待新递增 tick，到期停写并执行有界尾包 echo 校验。
@@ -21,28 +25,32 @@
 
 ## 二、上机前本地 MuJoCo 1:1 闭环 Sim2Sim 预检
 
+**默认使用 V3 双技能（Gait、Climb）和 Mixed Planner。** Sim2Sim 在指定目录不存在时自动导出 V3。要新建 V4 四技能包，请指定 `--abi v4` 并使用独立目录。若已指定现有包，仿真沿用该包的版本。显式传入的 `--abi` 与包内版本不一致时会报错。V4 专用的 `pcdr_mixed` 示例见下文。
+
+离线验证需要主仓 Python 环境、ONNX、ONNX Runtime、MuJoCo（已验证 3.3.7）、支持 C++17 的 g++ 和 Eigen3 头文件。若 Eigen3 未安装在 `/usr/include/eigen3`，将包含 `Eigen/Geometry` 的头文件根目录加入 `CPLUS_INCLUDE_PATH`。在仓库根目录用 `python -B -m pytest -q tests/hardware` 验证双版本导出和闭环仿真。若未安装 MuJoCo，闭环测试会跳过。
+
 任何权重或控制代码变更后，上机前先在工作站跑通原生 500 Hz C++ 状态机闭环验收（`full` 模式直接用 `g++` 编译真机 `gate.hpp / planner.hpp / cycle.hpp`）：
 
 ```bash
-# 1. 严格平地包络完整实机周期（折叠趴姿双帧测高 -> F1 起立 -> F1 行走 1.0 m -> 相位过零驻车 -> C++ 收腿卸力）
+# 1. 严格平地包络完整实机周期（折叠趴姿双帧测高 -> F1 起立 -> F1 行走 3.0 m -> 相位过零驻车 -> C++ 收腿卸力）
 python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --abi v4 --terrain flat --flat-distance 1.0 \
+  --package outputs/orin-export-v3 --terrain flat --flat-distance 3.0 \
   --use-flat-precheck-goal --lifecycle full --envelope strict_flat --cap 1.5
 
 # 2. 原生 C++ 故障分级验收（运行态 veto 完整 749–750 包阻尼 vs L2+B / 断 echo 0 包瞬停）
 python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --terrain flat --flat-distance 2.5 \
+  --package outputs/orin-export-v3 --terrain flat --flat-distance 2.5 \
   --inject-fault-at-step 25 --inject-fault-type veto
 python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --terrain flat --flat-distance 2.5 \
+  --package outputs/orin-export-v3 --terrain flat --flat-distance 2.5 \
   --inject-fault-at-step 25 --inject-fault-type estop
 python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --terrain flat --flat-distance 2.5 \
+  --package outputs/orin-export-v3 --terrain flat --flat-distance 2.5 \
   --inject-fault-at-step 0 --inject-fault-type no_echo
 
-# 3. 复杂地形与异步扫描延迟校验（显式开启 parkour 宽包络 + PCDR 15–65 ms 扫描延迟）
+# 3. 可选 V4 四技能包的复杂地形与异步扫描延迟校验（显式开启 parkour 宽包络 + PCDR 15–65 ms 扫描延迟）
 python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --planner pcdr_mixed \
+  --package outputs/orin-export-v4 --abi v4 --planner pcdr_mixed \
   --terrain gap --level 5 --lifecycle walk --envelope parkour --cap 2.4 \
   --pointcloud-dr --scan-delay-ms 15 65
 ```
@@ -84,21 +92,24 @@ python scripts/hardware/run_sim2sim.py \
 
 ### 4.1 导出 ONNX 并在 Orin 构建/核验 TensorRT 引擎
 ```bash
-# 1. 工作站离线导出（默认导出 V4 四技能包共 6 个模型；若需旧版双技能包请加 --abi v3）
+# 1. 默认导出 V3 双技能包。若已在第 2 节生成并核对同一目录，可跳过此步。
 PYTHONPATH="$PWD/src" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python -B hardware/inference/export.py outputs/orin-export-v4
+  python -B hardware/inference/export.py outputs/orin-export-v3
 
-# 2. 本机白名单校验后上传至 Orin 构建 FP32 TensorRT 引擎，记下输出的包名 PACKAGE（当前默认 V4 为 trt-498f8165633b76d4）
-bash hardware/deploy.sh infer_build outputs/orin-export-v4
+# 2. 本机白名单校验后上传至 Orin 构建 FP32 TensorRT 引擎，记下本次构建输出的包名
+bash hardware/deploy.sh infer_build outputs/orin-export-v3
 
 # 3. 安装校验器并在 Orin GPU 上逐模型比对导出参考输出（atol/rtol <= 1e-4 且 logits argmax 一致）
-PACKAGE=trt-498f8165633b76d4
+read -r -p "输入上一步输出的 trt- 包名 " PACKAGE
 bash hardware/deploy.sh infer_setup "$PACKAGE"
 bash hardware/deploy.sh infer_check "$PACKAGE"
 ```
 详见 [`inference/README.md`](inference/README.md) 与 [`inference/interfaces.md`](inference/interfaces.md)。
 
 ### 4.2 构建恢复程序、感知控制依赖与版本绑定入口
+
+`insert_build` 省略包名时绑定已固定的 V3 包 `trt-c9820579c0360052`。新构建的包名可能不同，下面显式传入第 4.1 节已核验的包名。选择 V4 时也须传入对应的 V4 包名。已安装的控制目录仍按原 `components` 清单加载，不会自动换包。
+
 ```bash
 # 1. 构建被动阻尼与原厂恢复程序（输出 Verified /home/unitree/Go2W-Parkour/standalone-v1/damp-<DAMP_ID>）
 bash hardware/deploy.sh damping_build
@@ -113,15 +124,18 @@ bash hardware/deploy.sh control_build field-build
 #    输出：
 #    Verified /home/unitree/Go2W-Parkour/standalone-v1/insert-<INSERT_ID>
 #    Verified /home/unitree/Go2W-Parkour/standalone-v1/flat-<INSERT_ID>-<ADAPTER_ID>-<CTRL_ID>-<TRT_ID>
+#    Verified /home/unitree/Go2W-Parkour/standalone-v1/onboard-<ID>/onboard.py
 bash hardware/deploy.sh insert_build "$PACKAGE"
 ```
-> 记录第 1、2、4 步打印的 `damp-<DAMP_ID>`、`stand-<STAND_ID>`、`insert-<INSERT_ID>` 与 `flat-<...>` 完整路径；旧版本目录会保留在设备上互不覆盖。
+保留恢复和预检用的 `damp`、`stand` 目录名。第 4 步完成版本校验后原子更新 Orin 项目内唯一的 `loop.sh`。安装过程不启动控制。既有机载目录按内容复用，固定入口不扫描旧版本，不根据修改时间选包。
 
 ---
 
 ## 五、上机前只读预检（零电机写入）
 
-上机接管前，先将机器人置于**平整地面标准折叠趴姿**，挂好防坠吊带（留出起立与 1 m 前进余量但防止触地摔落），确认正前方 `>= 2.5 m`、左右 `>= 1.5 m` 无障碍，电量 `>= 20%`，遥控器开机且摇杆回中。
+上机接管前，先将机器人置于**平整地面标准折叠趴姿**，确认全程防坠有效（允许正常起卧和前进，失去支撑时能在撞地前承重），清空整个路线及停车、偏转余量。遥控交接的目标距离为 3 米，实际停车可能越过目标。确认左右 `>= 1.5 m` 无障碍，电量充足，遥控器开机且摇杆回中。
+
+项目的[电量检查](control/damping/gate.hpp)接受 10% 至 100% 的读数，接管、起卧、行走、阻尼和手柄交还共用该范围。低于 10% 或高于 100% 会阻止交接，运行中会直接停发，机身可能下落。10% 是软件拦截线，不能据此判断剩余电量足够完成试验。现场按所用电池的原厂说明预留电量。
 
 1. **检查原厂模式与底层控制权**（工作站终端 B，不释放模式、不下发指令）：
    ```bash
@@ -144,70 +158,80 @@ bash hardware/deploy.sh insert_build "$PACKAGE"
    '
    ```
    确认输出 `OCC_DIAG_OK`、`zero_crc=0` 且折叠态 `floor_offset_m` 稳定在合理范围（约 `-0.25 ~ -0.04 m`）。
-3. **（可选）独立起卧只读预检 / 原地起卧验证**：
+3. **（可选）独立起卧程序的只读预检**
    ```bash
    /home/unitree/Go2W-Parkour/standalone-v1/stand-<STAND_ID>/trial preflight
    ```
-   确认返回码为 `0`（`mode=5`、`gate=none`）。首次上机建议先单独跑一次无行走的原地起卧 `/home/unitree/Go2W-Parkour/standalone-v1/stand-<STAND_ID>/trial supported-cycle-once`（按 `F1` 触发 6 s 起立 → 2 s 站稳 → 7.6 s 收腿卸力），详情见 [`control/stand/README.md`](control/stand/README.md)。
+   确认返回码为 `0`（`mode=5`、`gate=none`）。原地起卧会写入电机指令，需另行授权，不属于只读预检。详见[独立起卧说明](control/stand/README.md)。
 
 ---
 
-## 六、实机受监督单次运行（`flat.run_once` 双次 `F1` 规程）
+## 六、实机循环待命
 
-### 6.1 启动命令（必须在 Orin 交互终端 TTY 下执行）
-将 `<FLAT_DIR>` 换为 `insert_build` 输出的 `flat-<...>` 目录（其下的 `components` 已固定绑定对应的 `control-<CTRL_ID>`、`insert-<INSERT_ID>` 与 `trt-<TRT_ID>`），确认现场安全后执行：
+### 6.1 固定启动命令
+
+在电脑本机终端、仓库根目录运行。只在第 5 节预检通过、现场防坠和独立急停值守就位、已明确批准本次实走时启动。
 
 ```bash
-FLAT_DIR=/home/unitree/Go2W-Parkour/standalone-v1/flat-<INSERT_ID>-<ADAPTER_ID>-<CTRL_ID>-<TRT_ID>
-readarray -t COMP < "$FLAT_DIR/components"
-CTRL_DIR="${COMP[0]}"
-SLOT_DIR="${COMP[1]}"
-
-PYTHONPATH="$CTRL_DIR" /home/unitree/Go2W-Parkour/.venv/bin/python -Bu -c "
-import runpy
-mod = runpy.run_path('$FLAT_DIR/flat.py')
-res = mod['run_once'](
-    '$SLOT_DIR',
-    '<HOST_IP>',
-    '<LIDAR_IP>',
-    site_confirmed=True,
-    allow_zero_once=False,
-)
-print('TRIAL_RESULT', res)
-"
+bash hardware/deploy.sh loop
 ```
 
-### 6.2 现场操作与状态演进时间线
-1. **启动双向核验与接管准备**：
-   - 程序获取 `shadow.lock` 独占锁，核验 `components` 三项版本绑定、`slot.so` SHA-256 及 `slot_configure(0)`（严格平地保守包络），加载并核验 TensorRT 引擎，采集折叠趴姿前两帧扫描锁定正前方 **1.0 m** 平地目标，随后释放原厂 `ai-w` 模式并确认独占 `rt/lowcmd` 后打印：
-     `WAIT_F1 time_limit_s=60 no_output_yet=1`
-2. **第 1 次短按并松开遥控器 `F1`（触发受控起立）**：
-   - 看到 `WAIT_F1` 后等待 `>= 0.5 s`，短按 `F1`（按下时长 `40–1500 ms` 后松开，其余按键与摇杆保持静止）。
-   - C++ `Cycle` 执行 `0.6 s` 被动稳定 → `1.5 s` 对齐 → `2.0 s` 五次曲线起立 → `2.0 s` 保姿，确认连续站稳 `>= 0.5 s` 后进入 `segment 1`（`Planner::ready`）。
-   - 若进入 `ready` 后 **15 秒内不按第 2 次 `F1`**，机器人将自动平稳收腿趴回地面并安全退出。
-3. **第 2 次短按并松开遥控器 `F1`（触发策略行走）**：
-   - 看到 `gate 4 segment 1`（站稳就绪）后等待 `>= 0.5 s`，再次短按并松开 `F1`。
-   - C++ 在确认最新扫描 `< 12 ms` 后切入 `segment 3`（`Planner::moving`）：策略执行 **1.0 s（50 拍）启动渐变**向前行走（前后指令上限 `1.5 m/s`、倾角 `< 30°`、单步 PD 包络 `<= 23.5 / 35 Nm`、行走总预算 `12 s`）。
-4. **自动相位过零驻车与收腿退出**：
-   - 进入目标 `0.5 m` 半径后，`Parking` 等待周期步态相位过零切入 `Rolling`，按 `<= 2.8 m/s²` 三次曲线平滑减速并混合回标准站姿；观测到连续 `0.4 s` 满足静止站姿（`|q - stand| < 0.28 rad`、`|dq| <= 0.38`、`gyro < 0.14`）后交回 C++ `descent.begin_parked()` 执行 `7.6 s` 收腿、`0.8 s` 卸力与 `0.5 s` 被动阻尼，打印 `stop=cycle_complete` 与 `TRIAL_RESULT` 后退出（返回码 `0`）。
-5. **随时紧急停机**：
-   - **遥控器同时按下 `L2 + B`（最高优先级硬急停）**：任何阶段（含行走与阻尼缓冲期间）立即置 `hard_fault`、**0 阻尼包瞬时切断全部电机写入**，请确保防坠吊带可靠承托机身。
-   - **终端 `Ctrl+C`（`SIGINT`）**：同样作为 `host_stop` 硬停机立即停止写入。
-   - **软件运行态 veto**（如扫描延迟超 `165/170/185 ms`、推理超 `20 ms`、姿态或包络触限）：若机身处于抬起相位且无硬故障，自动执行 **1.5 s（750 包）粘性阻尼缓降**后停写退出。
+该命令检查直连网卡和固定的 SSH 指纹，使用交互终端登录 Orin。固定使用正前方 3 米、到场接管后自动起立、短按出发、人工交还、循环待命。兼容本机雷达零 CRC 点云，无法逐包校验。**每次会话必须手动确认屏幕上的授权词**，本次会话每一轮均适用。脚本不代填授权、不保存密码、不配置开机自启。
+
+- 记下屏幕上的 `RUN_ID`。只认本次实时返回的 `WAIT_SITE_RISE_F1`。未出现或连接中断时，先查日志和控制权，禁止补按或重复启动。
+- 电脑和安装脚本共用[版本计算逻辑](scripts/flat_release.bash)。默认使用 V3 包 `trt-c9820579c0360052`。显式安装其他包时，需在 `device.local` 将 `loop_package` 设为同一个已核验的包名。修改会影响版本的源码后，先完成对应安装。版本不一致时停止，不能回退旧包。
+- 从多入口版升级时，须先按第 4.2 节重新执行 `insert_build` 安装匹配版本。安装后也可在 Orin 直接运行 `bash ~/Go2W-Parkour/loop.sh`，作用相同。两处选一处启动。电脑无需另开安装用的 SSH 连接。
+- 机载程序在独立终端运行。**关闭电脑窗口、Ctrl+C 或拔线都不能停止机载程序**。断开后电脑无法监看，手柄没有就绪提示。未确认状态时不操作。
+
+### 6.1.1 到场交接
+
+**接管和交还使用相同手势，每次都要重新输入。** 趴稳后摇杆回中、所有按键松开至少 1 秒，单独短按 F1 一次（40–1500 毫秒）并松开。间隔 0.1–3 秒后再次按住 F1，满 3 秒当场确认，随后松开。无需卡在 4 秒内松开。单独短按、单独长按均不交接。确认不会自动触发行走。
+
+每轮确认组合手势没有其他绑定。3 米是目标距离，实际可能越过，须另留停车和偏转空间。
+
+| 阶段 | 条件和行为 |
+|---|---|
+| `WAIT_SITE_RISE_F1` | 原厂 `ai-w` 保持控制，最多等待 10 分钟。到场前不建立本次定位、网格或目标。 |
+| 到场申请 | 先确认平地、停车和偏转余量、起卧净空、全程防坠及独立急停。原厂趴稳，摇杆回中，松开所有按键至少 1 秒。按上述手势申请交接。提前按住不算。 |
+| `SITE_REQUESTED` | 在原厂控制下初始化定位和网格。以到场趴姿朝向固定目标。保持回中。从第二次按住满 3 秒算起，须在 16 秒内进入释放步骤、20 秒内开始起立流程。一旦请求释放，任何中断都要重新核实控制权。 |
+| `SITE_RISE_ARMED` | 确认独占写入、姿态和传感器正常，按键松开且回中持续 0.5 秒后自动开始起立流程。起立有延迟，全程保持净空。提前单按 F1 会忽略，跨过站稳时刻按住也不会出发。从站稳就绪开始计时，至少等 0.5 秒，须在 5 分钟到期前完成一次新的 F1 短按并松开。等待中电机持续承重，全程保留防坠和独立急停。到期未出发会收腿，超时收腿期间忽略迟到的单独 F1。未行走不能用手柄交还原厂。 |
+| `WAIT_RETURN_F1` | 仅在实际执行过策略、确认停车、正常收腿卸力、指令回读一致、写入端关闭、感知退出后开放。从控制结束开始计时，最多 10 分钟（600 秒），包括感知退出和复查的耗时。超时退出，错误码 361，不自动恢复原厂。先确认机身稳定且有完整起立空间，再次回中、松键至少 1 秒，重新短按 F1 松开，再长按满 3 秒。确认后原厂可能在松手前开始恢复。 |
+| 原厂交还 | 复查控制权空闲和无写入端，只请求一次恢复 `ai-w`。**原厂可能延迟自行起立**。确认原厂已恢复、机器人稳定且退路清空后才可遥控返回。仅收到请求或接口返回成功都不足以确认已恢复。 |
+
+### 6.1.2 循环待命
+
+1. 看到本次实时输出 `WAIT_SITE_RISE_F1` 后，原厂仍在控制。每轮按 6.1.1 的手势申请，单独短按或一直按住不能接管。目标由该轮到场趴稳时的位置和朝向重新计算。
+2. 正常停车收腿后仍须主动交还。原厂可能延迟起立。交还请求成功后约用 16 秒检查原厂，随后重新加载模型并建立新一轮监听。手柄没有就绪提示。上一轮的短按、长按或提前操作不会排队。
+3. 每次看到 `ROUND_OK` 表明该轮交还已确认；`ROUND_BEGIN` 仅表示准备。下一轮应等新的 `WAIT_SITE_RISE_F1`，并重新确认场地、防坠及独立急停。待命时 10 分钟未接管则正常退出。保护停发、未行走、交还超时、急停或异常退出均不进入下一轮。
+4. 结束待命和查看状态时，在电脑用下列命令，将 `RUN_ID` 换成本次编号。结束请求只在原厂待命时生效，已接受的交接仍须按本轮流程处理。不能用它急停。离场前确认日志出现 `LOOP_END` 和 `EXIT_OK`。历史等待记录不能证明当前就绪。
+
+```bash
+bash hardware/deploy.sh loop finish-loop RUN_ID
+bash hardware/deploy.sh loop status RUN_ID
+```
+
+日志中的 `gesture=site` 表示接管，`gesture=return` 表示交还。[按键错误码](control/stand/README.md#交接日志)记录时长和中止原因。
+
+未出发、保护停发、阻尼缓降、急停或超时均不会自动交还。未确认结果时先查本次日志和实际控制权，禁止盲目重试。若已发出恢复请求，即使最终核验失败，也要按可能自行起立处理。程序不能判断防坠架或独立急停是否有效。
+
+### 6.2 行走与停发
+
+- [Planner 与 OCC 对时](control/stand/README.md#planner-与-occ-对时)完成后进入行走。策略有 1 秒启动渐变，前后速度指令上限为 1.5 m/s。进入目标半径 0.5 米后等待相位过零，再减速并检查静止状态，最后收腿卸力。正常完成会记录 `stop=cycle_complete`。
+- `motion` 表示运动反馈检查失败，具体项目见 [cycle.hpp](control/stand/cycle.hpp)。适用条件下执行约 1.5 秒阻尼后停写。程序收到 `L2+B` 或出现硬故障时可直接停写，机身可能失去支撑。软件停写无法替代独立急停和防坠。
 
 ---
 
 ## 七、试验结束与恢复原厂控制（`restore-only`）
 
-无论是正常完成（`stop=cycle_complete`）还是异常锁止退出，程序**绝不会自动恢复原厂运动服务**。
+程序不会自动恢复原厂运动服务。正常完成的循环允许按第 6.1.1 节另行手动确认交还。等待交还期间或原厂已经恢复时，禁止重复运行 `restore-only`。下列步骤仅限任务已退出、另行核实原厂尚未恢复且控制权空闲的情形。
 
 1. 先在现场确认机器人已处于**稳定折叠趴姿、四轮/机身有稳固支撑、周围具备自动起立净空**（注意：恢复原厂 `ai-w` 服务后原厂固件可能会自动起立！）。
-2. 在 Orin 交互终端单独运行恢复命令（观测约 16 秒直至原厂 `mode=5` 与单发布者恢复正常）：
+2. 在 Orin 交互终端单独运行恢复命令（核对 `ai-w`、唯一原厂发布者和实际姿态，可能延迟自动起立）：
    ```bash
    /home/unitree/Go2W-Parkour/standalone-v1/damp-<DAMP_ID>/trial restore-only
    ```
    若机器人因中途锁止停在半抬起姿态且需先用纯被动阻尼（全关节 `Kp=0, Kd=3`，最长 3 秒）辅助归位，请先确认吊带承托并参阅 [`control/damping/README.md`](control/damping/README.md) 中的 `from-vacant` 规程。
-3. 全部操作结束后，回到工作站**终端 A** 按 `Ctrl+C` 关闭 `lio_session` 临时 SSH 连接。
+3. 若为安装另开了 `lio_session`，全部操作结束后在对应终端按 `Ctrl+C` 关闭临时 SSH 连接。
 
 ---
 

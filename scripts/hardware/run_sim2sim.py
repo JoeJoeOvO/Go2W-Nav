@@ -70,7 +70,8 @@ def _fault_verification_passed(result, expected_step: int, fault_type: str) -> b
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--package", type=Path, required=True, help="Exported ONNX package dir (auto-exported if absent)")
-    p.add_argument("--abi", choices=("v4", "v3"), default="v4", help="ABI to export if --package does not exist")
+    p.add_argument("--abi", choices=("v3", "v4"),
+                   help="New packages default to V3 Gait/Climb. Existing packages keep their ABI unless a matching version is requested.")
     p.add_argument("--planner", default="mixed", help="Planner engine name ('mixed', 'pcdr_mixed', or V3 'flat')")
     p.add_argument("--terrain", choices=SUPPORTED_SIM2SIM_TERRAINS, default="flat")
     p.add_argument("--level", type=int, choices=range(6), default=3)
@@ -102,10 +103,20 @@ def main() -> int:
         resolved_lifecycle = args.lifecycle or "walk"
 
     if not args.package.exists():
-        from inference.export import export
+        from inference.export import DEFAULT_ABI, export
 
-        print(f"Exporting {args.abi.upper()} ONNX deployment bundle to {args.package} ...", flush=True)
-        export(args.package, abi=args.abi)
+        abi = args.abi or DEFAULT_ABI
+        print(f"Exporting {abi.upper()} ONNX deployment bundle to {args.package} ...", flush=True)
+        export(args.package, abi=abi)
+    elif args.abi is not None:
+        from inference.runtime import ABI, ABI_V4
+
+        expected = {"v3": ABI, "v4": ABI_V4}[args.abi]
+        # Refuse a conflicting request before starting the simulation. The loader
+        # independently verifies the entire bundle, including model digests.
+        manifest = json.loads((args.package / "manifest.json").read_text())
+        if manifest.get("abi") != expected:
+            p.error(f"--abi {args.abi} does not match the existing package: {args.package}")
 
     result = run_onboard_sim2sim(
         args.package,

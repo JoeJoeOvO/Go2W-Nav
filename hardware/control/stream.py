@@ -115,7 +115,7 @@ class Stream:
 
 
 @contextmanager
-def live(host,lidar,*,allow_zero_once=False,diagnostic=True):
+def live(host,lidar,*,allow_zero_once=False,diagnostic=True,extended_ready=False):
     # Only pass one private FD. No listener, no log file as a source.
     rx,tx=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
     with rx,tx:
@@ -128,8 +128,9 @@ def live(host,lidar,*,allow_zero_once=False,diagnostic=True):
             runner=HERE/'occ_onboard/run.bash'
             if not runner.is_file():
                 runner=HERE/'perception/occ_onboard/run.bash'
-            cmd=['bash',str(runner),'static_diagnostic',
-                 host,lidar,'once','12' if diagnostic else '180']
+            # Covers initialization, up to 345 s of control and stream teardown.
+            seconds='12' if diagnostic else ('390' if extended_ready else '180')
+            cmd=['bash',str(runner),'static_diagnostic',host,lidar,'once',seconds]
             process=subprocess.Popen(cmd,env=env,pass_fds=(fd,),start_new_session=True,
                                      stdin=subprocess.DEVNULL)
         finally:

@@ -35,7 +35,12 @@ if [[ $# != 0 ]]; then echo '仅支持无参数或 --check' >&2; exit 2; fi
 echo '如出现 password 提示，请在本机终端输入 Orin 登录密码。' >&2
 
 orin_ssh() {
-    ssh -4 -T -F /dev/null -b "$src" -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+    local terminal=-T
+    if [[ ${1-} == -t ]]; then
+        terminal=-t
+        shift
+    fi
+    ssh -4 "$terminal" -F /dev/null -b "$src" -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
         -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
         -o UserKnownHostsFile="$known" -o GlobalKnownHostsFile=/dev/null \
         -o ClearAllForwardings=yes -o ForwardAgent=no -o NumberOfPasswordPrompts=1 \

@@ -2,17 +2,10 @@
 # Build-only. Neither load the library nor start a sensor or DDS node.
 set -euo pipefail
 [[ $# == 0 || ( $# == 1 && $1 =~ ^trt-[0-9a-f]{16}$ ) ]] || exit 2
-trt_pkg=${1:-trt-498f8165633b76d4}
+trt_pkg=${1:-trt-c9820579c0360052}
 set --
 source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/lio_connection.bash"
-files=(stand/{trial.cpp,gate.hpp,cycle.hpp,planner.hpp,insert_api.hpp,insert_build.bash,fixture.hpp,check_feedback.cpp} damping/gate.hpp handoff/session.hpp)
-field=$(bash scripts/control_build.sh field-path)
-[[ $field =~ ^/home/unitree/Go2W-Parkour/standalone-v1/control-[a-f0-9]{16}$ ]] || exit 2
-infer=/home/unitree/Go2W-Parkour/inference/$trt_pkg
-manifest=$(bundle_sha256 "${files[@]}" | LC_ALL=C sort)
-id=$(printf '%s\n' "$manifest" | sha256sum | cut -c1-16)
-base=/home/unitree/Go2W-Parkour/standalone-v1
-stage=$base/insert-$id
+source ./scripts/flat_release.bash
 bundle_tar "${files[@]}" | lio_ssh "
 set -euo pipefail
 cd $base
@@ -39,8 +32,6 @@ sha256sum -c slot.sha256
 echo Verified $stage
 cat slot.sha256
 "
-adapter=$(sha256sum control/stand/flat.py | cut -d' ' -f1)
-dest=$base/flat-${id}-${adapter:0:16}-${field##*-}-${trt_pkg#trt-}
 lio_ssh "
 set -euo pipefail
 umask 077
@@ -61,7 +52,52 @@ fi
 test \"\$(realpath $dest)\" = $dest
 printf '%s\\n' '$field' '$stage' '$infer' | cmp - $dest/components
 echo '$adapter  $dest/flat.py' | sha256sum -c -
-env -i PATH=/usr/bin:/bin LANG=C.UTF-8 /home/unitree/Go2W-Parkour/.venv/bin/python -Bus -c \
+env -i PYTHONPATH=$field PATH=/usr/bin:/bin LANG=C.UTF-8 /home/unitree/Go2W-Parkour/.venv/bin/python -Bus -c \
    'import runpy; runpy.run_path(\"$dest/flat.py\");print(\"verified adapter import only\")'
 echo Verified $dest
 " <control/stand/flat.py
+
+# Install the detached launcher separately. Do not change existing flat packages.
+lio_ssh "
+set -euo pipefail
+umask 077
+test -x /usr/bin/tmux
+mkdir -p $base/../logs/flat
+cd $base
+if ! test -d $entry; then
+    tmp=\$(mktemp -d $base/.onboard.XXXXXXXX)
+    cat >\$tmp/onboard.py
+    printf '%s\\n' '$pins' >\$tmp/pins
+    test \$(cat \$tmp/onboard.py \$tmp/pins | sha256sum | cut -c1-16) = $launcher
+    mv -Tn \$tmp $entry
+else
+    cat >/dev/null
+fi
+test \"\$(realpath $entry)\" = $entry && test -O $entry || exit 3
+test \$(cat $entry/onboard.py $entry/pins | sha256sum | cut -c1-16) = $launcher
+echo Verified $entry/onboard.py
+" <control/stand/onboard.py
+
+# Publish only after all components and the detached launcher have verified.
+# Never overwrite an unknown file, switch while a trial is live or start a trial.
+shortcut_sha=$(flat_loop_script | sha256sum | cut -d' ' -f1)
+flat_loop_script | lio_ssh "
+set -euo pipefail
+umask 077
+cd /home/unitree/Go2W-Parkour
+test \"\$(pwd -P)\" = /home/unitree/Go2W-Parkour && test -O . || exit 3
+exec 9>>logs/flat/session.lock
+flock -n 9 || { echo '机载任务运行中，固定入口未切换。' >&2; exit 3; }
+if test -e loop.sh || test -L loop.sh; then
+    test -f loop.sh && test -O loop.sh && test ! -L loop.sh &&
+        test \"\$(sed -n '2p' loop.sh)\" = '# Managed by Go2W-Parkour insert_build' || exit 3
+fi
+tmp=\$(mktemp .loop.XXXXXXXX)
+trap 'rm -f -- \"\$tmp\"' EXIT
+cat >\"\$tmp\"
+echo \"$shortcut_sha  \$tmp\" | sha256sum -c --quiet -
+bash -n \"\$tmp\"
+chmod 700 \"\$tmp\"
+mv -Tf -- \"\$tmp\" loop.sh
+echo 'Verified /home/unitree/Go2W-Parkour/loop.sh'
+"

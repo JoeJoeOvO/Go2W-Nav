@@ -11,6 +11,12 @@ using go2w::Cmd;
 constexpr int64_t ms=1000000;
 constexpr unsigned f1=64, l2=32, stop=0x220;
 constexpr int64_t duration=3000*ms;
+// Project SOC gate only. The battery management system is independent.
+constexpr unsigned min_soc_percent=10;
+inline bool battery_ok(const Low& a){
+    const unsigned soc=a.bms_state().soc();
+    return soc>=min_soc_percent && soc<=100;
+}
 
 struct Packet {
     alignas(Cmd) unsigned char bytes[sizeof(Cmd)]{};
@@ -69,7 +75,7 @@ struct Gate {
             if(keys!=k)return trip("ambiguous_key",t);
             return true;
         }
-        if(a.bms_state().soc()<20 || a.bms_state().soc()>100)return trip("battery",t);
+        if(!battery_ok(a))return trip("battery",t);
         const auto& q=a.imu_state().quaternion();
         double norm=0;
         for(float x:q)norm+=x*x;

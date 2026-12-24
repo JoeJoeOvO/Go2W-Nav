@@ -13,12 +13,19 @@ struct Feedback {
 static_assert(sizeof(Feedback)==200);
 
 struct Planner {
+    static constexpr int64_t normal_wait=15000*ms, site_wait=300000*ms;
+    bool extended_ready=false,ready_expired=false;
+    int64_t extra_ready_ns=0;
+    int64_t ready_limit()const{return extended_ready?site_wait:normal_wait;}
+    int64_t session_limit()const{return 60000*ms+extra_ready_ns;}
     enum Stage { rising, ready, requested, moving, returning } stage=rising;
     Feedback sample{},issued_sample{};
     State initial{};
     Cycle descent;
     Vec target{};
     int64_t arm=0,edge=0,go=0,base=0,finish=0,grid=0,arrival=0,pulse=0;
+    // Use Orin monotonic scan closure, never the lidar clock or the Python poll time.
+    int64_t peak_grid_delay=0,phase_delay=0,last_scan_age=0,peak_scan_age=0;
     int64_t source=0,deadline=0,previous_stamp=0,issued_grid=0,issued_arrival=0;
     unsigned steps=0,token=0;
     bool pending=false,have=false,parked=false,parkour_mode=false;
@@ -47,6 +54,11 @@ struct Planner {
         return true;
     }
     bool button(unsigned key,int64_t t){
+        // An incomplete tap at the deadline must never request a late departure.
+        if(extended_ready && stage==ready && t-arm>=ready_limit() && !key){
+            edge=0;
+            return true;
+        }
         if(key==f1){
             if(stage!=ready || t-arm<500*ms)return false;
             if(!edge)edge=t;
@@ -115,6 +127,8 @@ struct Planner {
     }
     bool step(int64_t t,int64_t start,const State& s,Ref& r,Cycle& cycle){
         if(!fresh(t))return veto("sensor_or_worker_stale");
+        if(stage==rising || stage==ready || stage==requested)
+            peak_grid_delay=std::max(peak_grid_delay,grid-arrival);
         if(stage==rising){
             if(!cycle.step(double(t-start)/ms,s,r))return veto(cycle.reason);
             if(cycle.phase==Cycle::settle)initial=s;
@@ -127,25 +141,49 @@ struct Planner {
         }
         if(stage==ready || stage==requested){
             if(!at_stand(s))return veto("lost_stance");
-            if(stage==ready && t-arm>=15000*ms && !edge)parked=true;
+            if(stage==ready){
+                // Only accrue the time actually spent in a verified ready stance.
+                // Freeze it on exit. Neither movement nor a fault can extend it.
+                if(extended_ready && t-arm>normal_wait)
+                    extra_ready_ns=std::min(t-arm,site_wait)-normal_wait;
+                if(t-arm>=ready_limit() && (extended_ready || !edge)){
+                    edge=0;
+                    ready_expired=parked=true;
+                }
+            }
             if(stage==requested && t-go>500*ms)return veto("no_start_scan");
             if(stage==requested && t-grid<12*ms && t-arrival<95*ms){
                 stage=moving;base=t;
+                // Lock the 50 Hz epoch once. Reserve one skill period for OCC jitter,
+                // leaving 5 ms of scheduler margin inside the 95 ms start limit.
+                // Keep base (walk budget) and every sensor timestamp unchanged.
+                const auto phase=std::min(90*ms,peak_grid_delay+20*ms);
+                phase_delay=std::max<int64_t>(0,phase-(t-arrival));
             }
         }
         if(stage==moving && !parked){
             const int64_t walk_budget=parkour_mode?25000*ms:12000*ms;
-            // Reserve >=12.5 s inside the 60 s GO2W_INSERT ceiling so a valid park never gets truncated mid-crouch.
-            if(t-base>=walk_budget || t-start>=47500*ms)return veto("walk_limit");
+            // Keep the original 12.5 s reserve for parking and descent.
+            if(t-base>=walk_budget || t-start>=session_limit()-12500*ms)return veto("walk_limit");
             if(pending && t>=deadline)return veto("inference_timeout");
-            auto due=base+steps*20*ms;
+            const auto due=base+phase_delay+steps*20*ms;
+            // During alignment keep writing the existing stand reference. No
+            // feedback snapshot, inference token or deadline is taken early.
+            if(!steps && !pending && phase_delay){
+                if(!at_stand(s))return veto("lost_stance");
+                if(t-go>500*ms || t-arrival>=95*ms)return veto("no_start_scan");
+            }
             if(!pending && t>=due){
                 if(t-due>=5*ms)return veto("missed_step");
                 if(!feedback_current(t,sample.mono))return veto("feedback_timeout");
-                if(steps%5==0 && (grid<=0 || grid<previous_stamp || t-arrival>=165*ms)){
+                if(steps%5==0)last_scan_age=t-arrival;
+                if(steps%5==0 && (grid<=previous_stamp || t-arrival>=165*ms)){
                     if(t-due>3*ms)return veto("missed_scan");
                 }else{
-                    if(steps%5==0)previous_stamp=grid;
+                    if(steps%5==0){
+                        previous_stamp=grid;
+                        peak_scan_age=std::max(peak_scan_age,last_scan_age);
+                    }
                     issued_sample=sample;
                     issued_grid=grid;
                     issued_arrival=arrival;

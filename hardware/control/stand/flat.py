@@ -1,10 +1,11 @@
-"""Single-use supported trial adapter. No takeover, RPC or writer in Python.
+"""One round of an attended loop. No takeover, RPC or writer in Python.
 
 The optional native build owns the original stand program's handshake, F1
 and emergency stop. The inference worker can only answer a fresh request.
 There is no automatic run on import or on service/host startup.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import ctypes as ct
 import fcntl
 import gc
@@ -18,6 +19,26 @@ from control.controller import Policy,require
 from control.model import verified_models
 from control.stream import live,HERE,MS
 from perception.frames import DTYPE, floor_offset, goal_at
+
+REMOTE_GOAL_M=3.0
+
+
+class StandbyEnded(Exception):
+    """Loop standby ended before making any request to the factory controller."""
+
+HANDOFF_ERRORS={
+    2:'会话不可用或已使用',40:'SDK 异常',
+    320:'L2+B 停止',321:'时钟倒退',322:'设备计数倒退',323:'反馈中断',
+    324:'同一反馈计数的按键不一致',325:'确认过期',326:'确认后再次按键',
+    330:'遥控器数据无效',331:'摇杆未回中',332:'其他按键输入',
+    333:'未趴稳',334:'电量异常',335:'电机状态异常',336:'惯导异常',337:'运动状态异常',
+    340:'主机停止',341:'原厂状态报错',342:'原厂模式不符',343:'步态未停止',
+    344:'原厂状态缺失或过期',345:'原厂指令过期',346:'检测到其他指令',347:'原厂状态重新出现',
+    350:'原厂模式查询未通过',351:'原厂写入端数量异常',352:'接管等待超时',
+    360:'未满足正常交还条件',361:'交还等待超时',362:'未确认控制权空闲',
+    363:'仍有指令写入端',364:'交还前反馈过期',365:'恢复原厂请求未确认',
+    366:'恢复后原厂模式未确认',367:'恢复后写入端数量异常',
+}
 
 
 def checked_slot(folder):
@@ -146,27 +167,58 @@ def _resolve_shadow_lock():
     return HERE.parent/'localization/run/shadow.lock'
 
 
-def run_once(folder,host,lidar,*,trt_package=None,site_confirmed=False,allow_zero_once=False,adapter_file=None):
-    """Motor-capable. Only after explicit operator confirmation for one supported trial."""
-    require(site_confirmed is True and os.isatty(0),'confirmed attended trial only')
-    bound_trt=checked_components(folder,trt_package=trt_package,adapter_file=adapter_file)
+@contextmanager
+def remote_session(lib):
+    lib.slot_wait_site_rise.argtypes=[]
+    lib.slot_wait_site_rise.restype=ct.c_int
+    lib.slot_wait_handback.argtypes=[]
+    lib.slot_wait_handback.restype=ct.c_int
+    lib.slot_remote_close.argtypes=[]
+    lib.slot_remote_close.restype=None
+    try:
+        rc=lib.slot_wait_site_rise()
+        if rc in (352,353):
+            raise StandbyEnded('site_timeout' if rc==352 else 'finish_requested')
+        require(rc==0,'site request refused (%d) %s'%(rc,HANDOFF_ERRORS.get(rc,'未知原因')))
+        yield
+    finally:
+        lib.slot_remote_close()
+
+
+def run_round(folder,host,lidar,*,trt_package,site_confirmed=False,allow_zero_once=False):
+    """One fresh handoff per child of the attended loop supervisor."""
+    require(site_confirmed is True and os.isatty(0) and os.environ.get('GO2W_LOOP_FINISH'),
+            'confirmed attended loop only')
+    bound_trt=checked_components(folder,trt_package=trt_package)
     with _resolve_shadow_lock().open('rb') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         lib=checked_slot(folder)
-        with verified_models(bound_trt,backend='trt',planner_name='mixed',require_orin_package=True) as nets,live(
-                host,lidar,allow_zero_once=allow_zero_once,diagnostic=False) as stream:
-            stream.wait()
-            policy=Policy(
-                nets,
-                goal_at(stream.rows[-1]['pose'],floor_offset(stream.rows),distance=1.0),
-                cap=1.5,
-                startup_ramp_steps=50,
-                strict_envelope=True,
-                check_elevation=True,
-            )
-            enabled=gc.isenabled()
-            gc.disable()
-            try:
-                return service(lib,policy,stream,parkour_mode=False)
-            finally:
-                if enabled:gc.enable()
+        with verified_models(bound_trt,backend='trt',planner_name='mixed',require_orin_package=True) as nets:
+            with remote_session(lib):
+                # No map or target follows the operator from the computer to the site.
+                with live(host,lidar,allow_zero_once=allow_zero_once,diagnostic=False,
+                          extended_ready=True) as stream:
+                    stream.wait()
+                    target=goal_at(stream.rows[-1]['pose'],floor_offset(stream.rows),distance=REMOTE_GOAL_M)
+                    print('FLAT_GOAL forward_m=',REMOTE_GOAL_M,'local_xyz_m=',target.tolist(),flush=True)
+                    policy=Policy(
+                        nets,
+                        target,
+                        cap=1.5,
+                        startup_ramp_steps=50,
+                        strict_envelope=True,
+                        check_elevation=True,
+                    )
+                    enabled=gc.isenabled()
+                    gc.disable()
+                    try:
+                        result=service(lib,policy,stream,parkour_mode=False)
+                    finally:
+                        if enabled:gc.enable()
+                print('PARK_RESULT',result,flush=True)
+                require(result['parking']=='observed_quiet' and result['decisions']>0,
+                        'no confirmed policy stop, manual recovery only')
+                rc=lib.slot_wait_handback()
+                require(rc==0,'factory return not verified (%d) %s'%(rc,HANDOFF_ERRORS.get(rc,'未知原因')))
+                result['factory_restored']=True
+                return result

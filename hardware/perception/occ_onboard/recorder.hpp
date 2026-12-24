@@ -64,7 +64,7 @@ struct Recorder {
         if(!synthetic) {
             const char* seconds=std::getenv("OCC_SECONDS");
             std::string s=seconds?seconds:"";
-            check(s=="12" || s=="90" || s=="180" || s=="300","diagnostic duration");
+            check(s=="12" || s=="90" || s=="180" || s=="300" || s=="390","diagnostic duration");
             duration=std::chrono::seconds(std::stoi(s));
         }
         output.open(out,std::ios::binary);

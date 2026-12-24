@@ -6,6 +6,7 @@ case "${1-}" in
     --help|-h)
         echo '用法：bash hardware/deploy.sh [--check | 脚本名 [参数...]]'
         echo '无参数时首次安装定位和 DDS。--check 只检查本地配置与源码。'
+        echo 'loop 在交互终端申请 3 米循环待命，含本次会话零 CRC 授权提示。loop --version 仅查看本地版本。'
         echo '可用脚本（省略 .sh）'
         for script in "$root"/scripts/*.sh; do basename "$script" .sh; done
         exit 0 ;;

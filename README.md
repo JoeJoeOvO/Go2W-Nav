@@ -187,50 +187,21 @@ torchrun --standalone --nproc-per-node=4 scripts/planner/train_planner.py \
 
 ## 3. 真机部署与 1:1 闭环 Sim2Sim
 
-机载架构位于 [hardware/](hardware/)，采用 **10 Hz 隔离感知与规划 → 50 Hz 单技能硬路由与轨迹监督（Python 无电机写柄）→ 500 Hz C++ `Guard/Planner/Cycle` 独占 CycloneDDS 伺服** 的三频闭环设计，默认导出并绑定 **V4 四技能包**（`rolling / trot / bound / climb` + `mixed` + `pcdr_mixed`，兼容 `--abi v3`）。
+机载部署和 Sim2Sim 默认使用 **V3 双技能 Gait、Climb 与 Mixed Planner**。V4 四技能包可在新目录显式选择 `--abi v4`。版本选择与现有包的校验规则见[模型部署](hardware/inference/README.md)。
 
-### 3.1 上机前本地 MuJoCo 闭环 Sim2Sim 验收
+### 3.1 工作站离线预检
 
-无需连接真机或启动 Isaac Lab，在含 `mujoco` 与 `onnxruntime` 的 Python 环境即可直接编译并驱动真机同一套 500 Hz C++ `Guard/Planner/Cycle` 状态机完成闭环预检：
+在具备[仿真依赖](hardware/README.md)的环境中执行以下命令。使用新的输出目录或已经核验的 V3 包。3 米为目标距离，停车后的实际位置需要单独记录。
 
 ```bash
-# 1. 导出 V4 部署包并运行真机完整周期（折叠趴姿双帧 -> 首次 F1 起立 -> 二次 F1 1.0 m 行走 -> 驻车 -> 回蹲卸力）
+python -B -m pytest -q tests/hardware
 python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --abi v4 --terrain flat --flat-distance 1.0 \
+  --package outputs/orin-export-v3 --abi v3 --terrain flat --flat-distance 3.0 \
   --use-flat-precheck-goal --lifecycle full --envelope strict_flat --cap 1.5
-
-# 2. 故障保护预检：运行态 veto 触发 1.5 s（750 包）粘性阻尼 vs L2+B 硬急停 0 包瞬时停写
-python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --terrain flat --flat-distance 2.5 \
-  --inject-fault-at-step 25 --inject-fault-type veto
-python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --terrain flat --flat-distance 2.5 \
-  --inject-fault-at-step 25 --inject-fault-type estop
-
-# 3. 越障包络与异步点云延迟校验（显式开启 parkour 包络 + PCDR 15–65 ms 扫描延迟）
-python scripts/hardware/run_sim2sim.py \
-  --package outputs/orin-export-v4 --planner pcdr_mixed \
-  --terrain gap --level 5 --lifecycle walk --envelope parkour --cap 2.4 \
-  --pointcloud-dr --scan-delay-ms 15 65
 ```
 
-### 3.2 Orin 构建与实机运行速览
+### 3.2 机载构建与控制权交接
 
-配置 `hardware/device.local` 并开启临时连接 `bash hardware/deploy.sh lio_session` 后，在工作站仓库根目录依次构建并绑定版本：
+[机载部署手册](hardware/README.md)列出初始化、模型校验、组件绑定与只读预检步骤。新构建应使用 `infer_build` 实际输出并核验过的包名。工作站可用 `bash hardware/deploy.sh loop --version` 离线核对版本。
 
-```bash
-# 1. 离线导出 ONNX + 参考样本并在 Orin 构建/核验 FP32 TensorRT 引擎（V4 默认包名 trt-498f8165633b76d4）
-PYTHONPATH="$PWD/src" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python -B hardware/inference/export.py outputs/orin-export-v4
-bash hardware/deploy.sh infer_build outputs/orin-export-v4
-bash hardware/deploy.sh infer_setup trt-498f8165633b76d4
-bash hardware/deploy.sh infer_check trt-498f8165633b76d4
-
-# 2. 构建原厂恢复、独立起卧、实时感知控制依赖与四摘要强绑定的平地控制入口
-bash hardware/deploy.sh damping_build
-bash hardware/deploy.sh stand_build
-bash hardware/deploy.sh control_build field-build
-bash hardware/deploy.sh insert_build trt-498f8165633b76d4
-```
-
-现场防坠吊带准备、只读预检、交互终端 `flat.run_once(..., site_confirmed=True)` 双次 `F1` 操作规程以及试验后交还原厂 `ai-w` 的完整步骤，请严格遵照 **[Go2W 机载部署手册（hardware/README.md）](hardware/README.md)** 执行。
+当前仅保留 3 米循环待命的实走入口。每次会话需现场确认，每轮须重新完成遥控交接。历史第二轮的 `motion` 退出原因仍待排查。离线仿真没有验证真实遥控交接或机载时序。

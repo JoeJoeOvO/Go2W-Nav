@@ -30,7 +30,7 @@ from control.controller import Inhibit, Policy
 from control.lowlevel.bounds import intervals
 from control.lowlevel.condition import condition, physical
 from control.lowlevel.draft import HIGH, LOW, SLOTS, X2, targets
-from control.model import DEFAULT_ORIN_PACKAGE, DEFAULT_ORIN_PACKAGE_V4, verified_models
+from control.model import DEFAULT_ORIN_PACKAGE, DEFAULT_ORIN_PACKAGE_V3, DEFAULT_ORIN_PACKAGE_V4, verified_models
 from control.parking import Parking, enter_gait, stand_prediction, terminal_command
 from control.stand.flat import checked_components, checked_slot, service
 from control.stream import HEADER, HERE, MAGIC, Stream
@@ -52,7 +52,7 @@ def exported_packages(tmp_path_factory):
     v4_dir = base / "v4"
     v3_dir = base / "v3"
     export(v4_dir, abi="v4")
-    export(v3_dir, abi="v3")
+    export(v3_dir)
     return {"v4": v4_dir, "v3": v3_dir}
 
 
@@ -709,8 +709,11 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
     with pytest.raises(Inhibit, match="slot configuration rejected"):
         service(FakeLibMissingConfigure(), FakePolicy(), FakeSnapshotStream(), parkour_mode=False)
 
-    # 3. R2-M10: checked_components & DEFAULT_ORIN_PACKAGE_V4 binding
-    assert DEFAULT_ORIN_PACKAGE == DEFAULT_ORIN_PACKAGE_V4
+    # Default builds select V3. Explicit V4 deployments remain pinned to V4.
+    assert DEFAULT_ORIN_PACKAGE == DEFAULT_ORIN_PACKAGE_V3
+    assert DEFAULT_ORIN_PACKAGE_V3.name == "trt-c9820579c0360052"
+    insert_script = (HARDWARE / "scripts/insert_build.sh").read_text()
+    assert "trt_pkg=${1:-" + DEFAULT_ORIN_PACKAGE.name + "}" in insert_script
     assert DEFAULT_ORIN_PACKAGE_V4.name == "trt-498f8165633b76d4"
     adapter_dir = tmp_path / "flat-test"
     adapter_dir.mkdir(mode=0o700)
@@ -720,8 +723,9 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
     with pytest.raises(Inhibit, match="missing components"):
         checked_components(slot_dir, adapter_file=fake_flat)
 
-    (adapter_dir / "components").write_text(f"{HERE}\n{slot_dir}\n{DEFAULT_ORIN_PACKAGE_V4}\n")
-    assert checked_components(slot_dir, adapter_file=fake_flat) == DEFAULT_ORIN_PACKAGE_V4
+    for package in (DEFAULT_ORIN_PACKAGE_V3, DEFAULT_ORIN_PACKAGE_V4):
+        (adapter_dir / "components").write_text(f"{HERE}\n{slot_dir}\n{package}\n")
+        assert checked_components(slot_dir, adapter_file=fake_flat) == package
     with pytest.raises(Inhibit, match="inference package mismatch"):
         checked_components(slot_dir, trt_package="/home/unitree/Go2W-Parkour/inference/trt-0000000000000000", adapter_file=fake_flat)
     with pytest.raises(Inhibit, match="component version mismatch"):
@@ -1116,6 +1120,26 @@ def _find_mujoco_python() -> str | None:
             if chk.returncode == 0:
                 return str(candidate)
     return None
+
+
+def test_sim2sim_defaults_to_v3_and_rejects_conflicting_package(tmp_path):
+    mj_py = _find_mujoco_python()
+    if mj_py is None:
+        pytest.skip("MuJoCo interpreter not found")
+    package = tmp_path / "default-package"
+    report = tmp_path / "result.json"
+    cmd = [
+        mj_py, str(ROOT / "scripts/hardware/run_sim2sim.py"), "--package", str(package),
+        "--lifecycle", "full", "--terrain", "flat", "--flat-distance", "1.0",
+        "--use-flat-precheck-goal", "--output-json", str(report),
+    ]
+    subprocess.run(cmd, check=True)
+    result = json.loads(report.read_text())
+    assert result["abi"] == ABI and result["planner_name"] == "mixed"
+    assert result["success"] and result["stop_reason"] == "cycle_complete"
+    assert set(result["skill_counts"]) == {"gait", "climb"}
+    mismatch = subprocess.run([*cmd, "--abi", "v4"], capture_output=True, text=True)
+    assert mismatch.returncode == 2 and "does not match" in mismatch.stderr
 
 
 def test_closed_loop_mujoco_sim2sim_native_cpp_lifecycle_faults_and_geometry(exported_packages, tmp_path):

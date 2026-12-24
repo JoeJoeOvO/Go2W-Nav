@@ -25,7 +25,7 @@ int main(){
                 case 4:a.motor_state()[0].q()=NAN;break;
                 case 5:a.motor_state()[15].dq()=9;break;
                 case 6:a.motor_state()[3].q()=.45f;break;
-                case 7:a.bms_state().soc()=10;break;
+                case 7:a.bms_state().soc()=9;break;
                 case 8:a.imu_state().gyroscope()[0]=2;break;
                 case 9:a.motor_state()[0].temperature()=61;break;
                 case 10:a.tick()=0;break;

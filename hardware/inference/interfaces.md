@@ -4,22 +4,9 @@
 
 ## 版本和换模
 
-支持 **V4 四技能默认部署接口** `go2w-gait3-climb-v4/10hz/65+3/6-6-6-3` 与向后兼容的 **V3 双技能接口** `go2w-gait-climb-v3/10hz/67+3/12-3`。技能网络均按仓库 loader 校验 SHA-256、任务、轮次、结构（Actor 隐层 512/256/128，ELU，无 Actor 观测归一化）。
+默认使用 **V3 双技能接口**，兼容 **V4 四技能接口**（导出时传入 `--abi v4`）。技能网络均按仓库 loader 校验 SHA-256、任务、轮次、结构（Actor 隐层 512/256/128，ELU，无 Actor 观测归一化）。
 
-### V4 默认 ABI（`go2w-gait3-climb-v4/10hz/65+3/6-6-6-3`）
-
-技能顺序为 `Rolling`、`Trot`、`Bound`、`Climb`（命令头维度 `6 / 6 / 6 / 3`，Actor 输入维度 `56 / 58 / 58 / 53`，高层本体 `65` 维 + 目标 `3` 维 + `scan_delta` `4` 维），完整部署包固定包含 6 个模型：
-
-| 模型 | 类型 | 固定 SHA-256 |
-|---|---|---|
-| `rolling` | Skill (`obs: 56 -> action: 16`) | `464eb04fa9f580d80954f88e78b1eefb816c74b2dd4e395412002373db4cb617` |
-| `trot` | Skill (`obs: 58 -> action: 16`) | `52b9c8dedb1644c1ff0905d36815d480363f62fbc48c27161740b3307ce7a40c` |
-| `bound` | Skill (`obs: 58 -> action: 16`) | `7355905cf86afe695ace7f5d2cbaf7247456ee5353223e620b19c5f38d849d95` |
-| `climb` | Skill (`obs: 53 -> action: 16`) | `2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b` |
-| `mixed` | Planner (`pointcloud_dr=false`) | `a0f77e348cf335a7cc9b876909a6e76aba7fffad76d82ec435b883251b434cc8` |
-| `pcdr_mixed` | Planner (`pointcloud_dr=true`, `0-60 ms` 扫描延迟硬化) | `56becdc62461f0e7ff31889e6067cb7ba60a8ffcb055a8fd70741490e7193885` |
-
-### V3 兼容 ABI（`go2w-gait-climb-v3/10hz/67+3/12-3`）
+### V3 默认 ABI（`go2w-gait-climb-v3/10hz/67+3/12-3`）
 
 顺序为 `Gait`、`Climb`（完整部署包固定包含 `gait`, `climb`, `flat`, `mixed` 4 个模型）：
 
@@ -34,6 +21,19 @@
 - 部署配置要求 scan_delta=true、categorical_gait=false、legacy_skill_commands=false、rolling_hold=0.4、climb_vx_max=1.5、pointcloud_dr=false、延迟上下限均为 −1（按默认关闭解析为零）、navigation_version=2，时间间隔 0.005/0.02/0.1 s。Mixed16 另核对 16 个 profile。缺失 climb_vx_max 的旧配置会被拒绝。
 
 只从可信项目清单加载经过摘要校验的权重。换模步骤见 [模型部署](README.md)。
+
+### V4 可选 ABI（`go2w-gait3-climb-v4/10hz/65+3/6-6-6-3`）
+
+技能顺序为 `Rolling`、`Trot`、`Bound`、`Climb`（命令头维度 `6 / 6 / 6 / 3`，Actor 输入维度 `56 / 58 / 58 / 53`，高层本体 `65` 维 + 目标 `3` 维 + `scan_delta` `4` 维），完整部署包固定包含 6 个模型：
+
+| 模型 | 类型 | 固定 SHA-256 |
+|---|---|---|
+| `rolling` | Skill (`obs: 56 -> action: 16`) | `464eb04fa9f580d80954f88e78b1eefb816c74b2dd4e395412002373db4cb617` |
+| `trot` | Skill (`obs: 58 -> action: 16`) | `52b9c8dedb1644c1ff0905d36815d480363f62fbc48c27161740b3307ce7a40c` |
+| `bound` | Skill (`obs: 58 -> action: 16`) | `7355905cf86afe695ace7f5d2cbaf7247456ee5353223e620b19c5f38d849d95` |
+| `climb` | Skill (`obs: 53 -> action: 16`) | `2dda2b0773dd8e64aad4bddd47dadd2e948b4a1692d129c4848aba99b6ac833b` |
+| `mixed` | Planner (`pointcloud_dr=false`) | `a0f77e348cf335a7cc9b876909a6e76aba7fffad76d82ec435b883251b434cc8` |
+| `pcdr_mixed` | Planner (`pointcloud_dr=true`, `0-60 ms` 扫描延迟硬化) | `56becdc62461f0e7ff31889e6067cb7ba60a8ffcb055a8fd70741490e7193885` |
 
 ## 坐标和时序
 

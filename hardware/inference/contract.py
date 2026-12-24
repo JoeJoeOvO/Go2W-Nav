@@ -1,16 +1,41 @@
 """Pinned offline interface for V3 (dual-skill) and V4 (4-skill gait3) deployment bundles."""
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import hashlib
 import io
 import json
 
 import torch
-from go2w_nav.algorithms.common import checkpoint
-from go2w_nav.planner.config import GAIT3_VERSION, TERRAINS, VERSION, PlannerConfig
+from inference.runtime import ABI_V4 as RUNTIME_ABI_V4, SKILLS_V4
+from go2w_nav.planner.config import TERRAINS, VERSION, PlannerConfig, Rewards
 from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
 from go2w_nav.planner.skill_interface.contracts import CMD_DIMS, SKILL_NAMES
 from go2w_nav.planner.skill_interface.gait3 import GAIT3_CMD_DIMS, GAIT3_HASHES, GAIT3_SKILL_NAMES
 from go2w_nav.planner.skill_interface.loader import HASHES
+
+
+@dataclass
+class _V4Rewards(Rewards):
+    # Only for reading archived deployment metadata. The training schema stays V3.
+    power: float = 0.2
+    leg_vel: float = 0.0
+    angular_pitch: float = 0.005
+    impact_threshold: float = 1.5
+    leg_collision: float = 0.0
+
+
+def _deployment_config(values, is_v4):
+    if not is_v4:
+        return PlannerConfig.from_mapping(values)
+    # Keep the original checkpoint intact for its configuration digest.
+    fields = dict(values)
+    require(fields.pop("skill_set", None) == "gait3", "V4 skill set")
+    for key in ("disable_jump", "disable_climb"):
+        require(fields.pop(key, False) is False, key)
+    course = dict(fields["course"])
+    course.pop("explore_fraction", None)  # Training-only metadata in released checkpoints.
+    fields["course"] = course
+    rewards = _V4Rewards(**fields.pop("reward"))
+    return replace(PlannerConfig.from_mapping(fields), reward=rewards)
 
 
 def _validate_mixed_profiles(config, saved):
@@ -21,7 +46,7 @@ def _validate_mixed_profiles(config, saved):
         raise ValueError("Incomplete Mixed checkpoint")
     shared = replace(config, num_envs=config.num_envs // n)
     for name in TERRAINS:
-        profile = PlannerConfig.from_mapping(saved["terrain_configs"][name])
+        profile = _deployment_config(saved["terrain_configs"][name], saved["version"] == ABI_V4)
         profile.validate()
         if profile != replace(shared, terrain=name, geometry=profile.geometry, reward=profile.reward):
             raise ValueError(f"Mixed common settings differ for {name}")
@@ -35,7 +60,7 @@ PINNED = (
 )
 
 ABI_V4 = "go2w-gait3-climb-v4/10hz/65+3/6-6-6-3"
-PINNED_V4 = GAIT3_HASHES
+PINNED_V4 = tuple(SKILLS_V4.values())
 SKILL_NAMES_V4 = GAIT3_SKILL_NAMES
 CMD_DIMS_V4 = GAIT3_CMD_DIMS
 
@@ -58,7 +83,7 @@ def require(ok, reason):
 
 def check_contract(abi="v3"):
     if abi == "v4" or abi == ABI_V4:
-        require((GAIT3_VERSION, GAIT3_HASHES, GAIT3_SKILL_NAMES, GAIT3_CMD_DIMS) ==
+        require((RUNTIME_ABI_V4, GAIT3_HASHES, GAIT3_SKILL_NAMES, GAIT3_CMD_DIMS) ==
                 (ABI_V4, PINNED_V4, ("rolling", "trot", "bound", "climb"), (6, 6, 6, 3)),
                 "V4 repository contract changed")
         return
@@ -86,7 +111,7 @@ def validate(saved, *, abi=None):
         cfg = saved["config"]
         for key, expected in SETTINGS.items():
             require(type(cfg.get(key)) is type(expected) and cfg[key] == expected, key)
-    parsed = PlannerConfig.from_mapping(cfg)
+    parsed = _deployment_config(cfg, is_v4)
     parsed.validate()
     require(cfg.get("course", {}).get("navigation_version") == 2, "navigation version")
     require(type(saved.get("mixed16", False)) is bool, "mixed flag")
@@ -101,7 +126,7 @@ def load_planner(data, expected_hash, *, abi=None):
     """Only use project-generated, trusted checkpoints. Check digest before deserialization."""
     digest = hashlib.sha256(data).hexdigest()
     require(digest == expected_hash, "Planner SHA-256")
-    saved = checkpoint.load(io.BytesIO(data), evaluation=False)
+    saved = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
     validate(saved, abi=abi)
     require(saved["iteration"] > 0, "test fixture")
     is_v4 = saved["version"] == ABI_V4

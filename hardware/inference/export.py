@@ -1,4 +1,4 @@
-"""Export the repository's V4 (4-skill gait3) or V3 (dual-skill) policy networks and synthetic test vectors."""
+"""Export the repository's V3 (dual-skill, default) or V4 (4-skill gait3) policy networks and synthetic test vectors."""
 from pathlib import Path
 import argparse
 import copy
@@ -26,6 +26,7 @@ from export_inputs import collect_inputs, offline_skills
 from contract import ABI, ABI_V4, PINNED, PINNED_V4, SKILL_NAMES_V4, check_contract, load_planner, require
 from go2w_nav.planner.skill_interface.loader import load_frozen_policy
 
+DEFAULT_ABI = 'v3'
 NAMES = ('occ', 'proprio', 'goal', 'scan_delta')
 
 
@@ -63,7 +64,7 @@ def replace_groups(module):
             replace_groups(child)
 
 
-def synthetic_inputs(*, abi="v4"):
+def synthetic_inputs(*, abi=DEFAULT_ABI):
     """Observe the offline executor across all active skills."""
     is_v4 = abi == "v4"
     skill_keys = SKILL_NAMES_V4 if is_v4 else ('gait', 'climb')
@@ -122,7 +123,7 @@ def export_one(folder, name, module, names, outputs, vectors):
                 shapes={k: list(v[0].shape) for k, v in records.items()}, cpu_max_abs=err)
 
 
-def export(folder, *, abi="v4"):
+def export(folder, *, abi=DEFAULT_ABI):
     is_v4 = abi == "v4"
     check_contract("v4" if is_v4 else "v3")
     torch.set_num_threads(1)
@@ -175,6 +176,6 @@ def export(folder, *, abi="v4"):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('directory', type=Path)
-    p.add_argument('--abi', choices=('v4', 'v3'), default='v4', help='Export V4 4-skill gait3 (default) or legacy V3 dual-skill')
+    p.add_argument('--abi', choices=('v3', 'v4'), default=DEFAULT_ABI, help='V3 Gait/Climb (default) or V4 four-skill gait3')
     args = p.parse_args()
     export(args.directory, abi=args.abi)

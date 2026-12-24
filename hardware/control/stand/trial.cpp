@@ -1,5 +1,11 @@
 // Default: one supported rise and return. GO2W_INSERT is a separate build.
 #include "gate.hpp"
+#ifdef GO2W_INSERT
+#include "remote.hpp"
+#include <cstdlib>
+#include <cerrno>
+#include <memory>
+#endif
 #include <unitree/idl/go2/SportModeState_.hpp>
 #include <unitree/robot/b2/motion_switcher/motion_switcher_api.hpp>
 #include <unitree/robot/b2/motion_switcher/motion_switcher_client.hpp>
@@ -27,16 +33,58 @@ struct Monitor {
     int64_t last_cmd=0,last_status=0;
     int mode=-1,errs=0,ncmd=0,nsport=0,ack=0;
     bool tracking=false;
+#ifdef GO2W_INSERT
+    enum RemotePhase { off, transit, onsite, returning_control, verifying_factory, closed } remote=off;
+    RemoteRequest take,handback;
+    RiseKey rise_key;
+    int gait=-1;
+    int64_t site_until=0,restore_until=0;
+    RemoteIssue context_error(int64_t t,bool factory)const{
+        if(abort_request)return {340,"host_stop"};
+        if(errs)return {341,"sport_error"};
+        if(factory){
+            if(mode!=5)return {342,"not_factory_folded"};
+            if(gait!=0)return {343,"gait_active"};
+            if(nsport<6 || t-last_status>=150*ms)return {344,"sport_stale"};
+            if(t-last_cmd>=20*ms)return {345,"factory_cmd_stale"};
+        }else{
+            if(t-last_cmd<150*ms)return {346,"unexpected_writer"};
+            if(t-last_status<150*ms)return {347,"unexpected_sport"};
+        }
+        return {};
+    }
+#endif
     void low(const void* d){
         std::lock_guard<std::recursive_mutex> lock(mutex);
         auto t=now();
+#ifdef GO2W_INSERT
+        if(remote==verifying_factory){
+            // Factory has the controls. A stop during its 16 s verification
+            // must never be mistaken for permission to wait for another ride.
+            const auto& pad=static_cast<const Low*>(d)->wireless_remote();
+            if(((pad[2]+256*pad[3])&stop)==stop)handback.cancel({320,"L2+B"});
+            return;
+        }
+        if(remote==transit || remote==returning_control){
+            bool site=remote==transit;
+            auto& request=site?take:handback;
+            request.sample(*static_cast<const Low*>(d),t,context_error(t,site));
+            return;
+        }
+#endif
         if(!tracking)return;
         if(g.settling)g.sample_settling(*static_cast<const Low*>(d),t);
+#ifdef GO2W_INSERT
+        else if(remote==onsite)rise_key.sample(g,*static_cast<const Low*>(d),t);
+#endif
         else g.sample(*static_cast<const Low*>(d),t);
     }
     void cmd(const void* d){
         std::lock_guard<std::recursive_mutex> lock(mutex);
         last_cmd=now();++ncmd;
+#ifdef GO2W_INSERT
+        if(remote==returning_control)handback.cancel({346,"unexpected_writer"});
+#endif
         g.echo(*static_cast<const Cmd*>(d),last_cmd);
     }
     void status(const void* d){
@@ -44,6 +92,13 @@ struct Monitor {
         std::lock_guard<std::recursive_mutex> lock(mutex);
         last_status=now();++nsport;mode=a.mode();
         if(a.error_code())++errs;
+#ifdef GO2W_INSERT
+        gait=a.gait_type();
+        if(remote==returning_control)handback.cancel({347,"unexpected_sport"});
+        if(remote==transit && take.engaged()){
+            if(auto error=context_error(last_status,true))take.cancel(error);
+        }
+#endif
         if(tracking && (a.error_code() || a.gait_type()!=0 || mode!=5 || g.phase>=Gate::waiting)){
             if(g.settling)g.abort_settling("sport_changed");
             g.trip("sport_changed",last_status);
@@ -64,6 +119,7 @@ struct Monitor {
         if(abort_request)return g.mark_hard_fault("host_stop",t);
 #ifdef GO2W_INSERT
         if(!g.planner.fresh(t))return g.trip("input_timeout",t);
+        if(remote==onsite && !rise_key.begin_if_ready(g,t,sole))return false;
 #endif
         if(g.writes>g.matched && t-(g.matched?last_cmd:g.started)>=20*ms)
             return g.trip("echo_timeout",t);
@@ -192,6 +248,7 @@ struct System {
             std::lock_guard<std::recursive_mutex> lock(mon.mutex);
             if(!mon.g.release(now()) || abort_request)return 10;
 #ifdef GO2W_INSERT
+            if(mon.remote!=Monitor::onsite || !mon.rise_key.approved_rise || now()>=mon.site_until)return 10;
             if(!mon.g.planner.fresh(now()))return 10;
 #endif
         }
@@ -217,7 +274,11 @@ struct System {
             std::lock_guard<std::recursive_mutex> lock(mon.mutex);
             if(!mon.g.arm(now()))return 15;
         }
+#ifdef GO2W_INSERT
+        std::cout<<"SITE_RISE_ARMED neutral_ms=500\n";
+#else
         std::cout<<"WAIT_F1 time_limit_s=60 no_output_yet=1\n";
+#endif
         while(mon.write(output,unique(rd,own) && dds_get_matched_subscriptions(wr,nullptr,0)>=2))
             std::this_thread::sleep_for(250us);
         // Supervised 1.5 s viscous damping settle ONLY on whitelisted operational vetoes while elevated;
@@ -243,6 +304,9 @@ struct System {
                  <<" walk_samples="<<g.walk_samples
                  <<" walk_max_feedback_gap_ms="<<(g.walk_samples>=2?g.walk_max_gap/1e6:-1)
                  <<" walk_peak_at_ms="<<(g.walk_samples>=2?g.walk_peak_at/1e6:-1)
+                 <<" phase_delay_ms="<<g.planner.phase_delay/1e6
+                 <<" last_scan_check_ms="<<g.planner.last_scan_age/1e6
+                 <<" peak_issued_scan_age_ms="<<g.planner.peak_scan_age/1e6
                  <<" stopped_in_walk="<<(g.planner.stage==Planner::moving && !g.planner.parked)
 #endif
                  <<" last_feedback_to_stop_ms="<<(g.last && end_ns>=g.last?(end_ns-g.last)/1e6:-1)

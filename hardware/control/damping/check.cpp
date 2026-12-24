@@ -58,7 +58,9 @@ int main(){
             case 7: s.m.motor_state()[12].dq()=.5;s.step();break;
             case 8: s.m.motor_state()[5].q()=-1.4;s.step();break;
             case 9: s.m.wireless_remote()[0]=0;s.step();break;
-            case 10:s.m.bms_state().soc()=10;s.step();break;
+            case 10:
+                s.m.bms_state().soc()=10;assert(s.step());
+                s.m.bms_state().soc()=9;assert(!s.step() && std::string(s.g.reason)=="battery");break;
             case 11:s.m.motor_state()[4].q()=NAN;s.step();break;
             case 12:for(int i=0;i<10;++i)s.step(0,true);break;
             case 13:for(int i=0;i<10;++i)s.step();break;
