@@ -4,14 +4,14 @@ import math
 
 import torch
 
-GAIT_VX_LIMIT = 2.0  # m/s
+from go2w_nav.planner.config import GAIT_VX_LIMIT
 
 # Standard normal quantile for 2/3 at the initial log sigma -1.
 ROLL_THRESHOLD = math.tanh(0.4307273 * math.exp(-1))
 
 
-def gait_bounds(reference, legacy=False):
-    vx, vy = (1.0, 0.5) if legacy else (GAIT_VX_LIMIT, 1.0)
+def gait_bounds(reference, legacy=False, *, gait_vx_max=GAIT_VX_LIMIT):
+    vx, vy = (1.0, 0.5) if legacy else (gait_vx_max, 1.0)
     return (
         reference.new_tensor([-vx, -vy, -math.pi, 0.22, 1.5, 0, 0, 0, 0.5, 0]),
         reference.new_tensor([vx, vy, math.pi, 0.46, 4, 0.5, 0.5, 0.5, 1, 0.1]),

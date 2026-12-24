@@ -2,7 +2,7 @@
 
 import torch
 
-from go2w_nav.planner.config import CLIMB_VX_MAX, SUBSTEPS
+from go2w_nav.planner.config import CLIMB_VX_MAX, PREVIOUS_GAIT_VX_LIMIT, SUBSTEPS
 
 from .contracts import SKILL_NAMES, command_tensors, decode_command
 from .gait import gait_clocks
@@ -29,6 +29,8 @@ class FrozenSkills:
         categorical_gait=False,
         *,
         legacy=False,
+        # Standalone export uses the published V3 range. NavigationEnv supplies the run setting.
+        gait_vx_max=PREVIOUS_GAIT_VX_LIMIT,
         climb_vx_max=CLIMB_VX_MAX,
         archive_jump=False,
         disable_jump=False,
@@ -87,7 +89,14 @@ class FrozenSkills:
         self._groups = None
         self._allowed = None
         self._gait_scales = self.command.new_tensor([2, 2, 0.25, 2, 1, 1, 1, 1, 1, 1, 1, 1])
-        self._command_tensors = command_tensors(self.command, legacy, archive_jump=archive_jump)
+        self.set_gait_vx_max(gait_vx_max)
+
+    def set_gait_vx_max(self, limit):
+        """Rebuild the decoder when a replay switches between command ranges."""
+        self.gait_vx_max = limit
+        self._command_tensors = command_tensors(
+            self.command, self.legacy, archive_jump=self.archive_jump, gait_vx_max=limit
+        )
 
     def set_archive_jump(self, enabled):
         """Switch replay format only at a full reset. New training never loads Jump."""
@@ -100,8 +109,8 @@ class FrozenSkills:
             self.models.append(load_frozen_policy(2, self.env.device))
         else:
             self.models.pop()
-        self._command_tensors = command_tensors(self.command, self.legacy, archive_jump=enabled)
         self.archive_jump = enabled
+        self.set_gait_vx_max(self.gait_vx_max)
         self._allowed = None
         self._groups = None
 
@@ -114,7 +123,7 @@ class FrozenSkills:
         self.archive_jump = archive_jump
         n_skills = 4 if skill_set == "gait3" else (len(SKILL_NAMES) + int(self.archive_jump))
         self.models = [load_frozen_policy(i, self.env.device, skill_set=skill_set) for i in range(n_skills)]
-        self._command_tensors = command_tensors(self.command, self.legacy, archive_jump=self.archive_jump)
+        self.set_gait_vx_max(self.gait_vx_max)
         self._allowed = None
         self._groups = None
 

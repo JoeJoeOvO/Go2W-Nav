@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from go2w_nav.planner.config import NINE_FAMILIES, PlannerConfig, Rewards
+from go2w_nav.planner.config import NINE_FAMILIES, PlannerConfig, Rewards, resolve_run
 from go2w_nav.tasks.navigation.curriculum import curriculum
 from go2w_nav.tasks.navigation.gates import Course
 from go2w_nav.tasks.navigation.goals import navigation_bounds
@@ -48,14 +48,16 @@ def test_curriculum_dimensions_and_goals(level):
         assert np.allclose(ramp.vertices[ramp.vertices[:, 0] == landing.bounds[0, 0], 2], z)
 
 
-def episode(name):
+def episode(name, version=3):
     ids = torch.zeros(1, dtype=torch.long)
-    c = Course(PlannerConfig(terrain=name, num_envs=1, variants=1, randomize_navigation=False), ids)
+    cfg = PlannerConfig(terrain=name, num_envs=1, variants=1, randomize_navigation=False)
+    cfg.course.navigation_version = version
+    c = Course(cfg, ids)
     c.reset(ids, ids, ids)
     return c
 
 
-def advance(c, x, z, contacts=4, back=None, y=0.0, steps=1, height=0.38):
+def advance(c, x, z, contacts=4, back=None, y=0.0, steps=1, height=0.38, speed=0.0):
     root = torch.tensor([[x, y, z + height]])
     feet = torch.tensor([[[x, y, z + 0.086]] * 4])
     if back is not None:
@@ -69,11 +71,63 @@ def advance(c, x, z, contacts=4, back=None, y=0.0, steps=1, height=0.38):
         torch.zeros(1),
         torch.tensor([steps]),
         torch.tensor([True]),
+        speed_xy=torch.tensor([speed]),
     )
 
 
-def test_strict_platform_two_gates_once_no_skipping():
-    c = episode("high_platform")
+@pytest.mark.parametrize("terrain", ["bar", "high_platform"])
+def test_finish_stop_only_on_last_gate(terrain):
+    cfg, _ = resolve_run(terrain, None, None)
+    assert cfg["course"]["final_stop_speed"] == 0.2
+    c = PlannerConfig.from_mapping(cfg)
+    c.randomize_navigation = False
+    c.validate()
+    ids = torch.tensor([0])
+    course = Course(c, ids)
+    course.reset(ids, ids, ids)
+    if terrain == "high_platform":
+        x, z = course.gate[0, :2].tolist()
+        gate, win, failed, _ = advance(course, x, z, contacts=4, speed=1.5)
+        assert gate and not win and not failed and course.stop_ticks.item() == 0
+    x, _, z = course.goal()[0].tolist()
+    for _ in range(15):
+        assert not advance(course, x, z, speed=1.5)[0]
+    assert course.reached_finish.item()
+    for speed, y in [(0.2, 0), (0.0, 0.81)]:
+        for _ in range(14):
+            assert not advance(course, x, z, speed=0.19)[1]
+        assert not advance(course, x, z, speed=speed, y=y)[1]
+        assert course.stop_ticks.item() == 0
+    for _ in range(14):
+        assert not advance(course, x, z, speed=0.19)[1]
+    assert advance(course, x, z, speed=0.19)[1]
+    course.reset(ids, ids, ids)
+    assert not course.reached_finish.item() and course.stop_ticks.item() == 0
+    if terrain == "bar":
+        for _ in range(15):
+            assert not advance(course, x, z, speed=0.0, contacts=0)[1]
+        assert advance(course, x, z, speed=0.8, steps=1500)[3]["timeout"]
+
+
+def test_flat_finish_preserves_historical_support_only_for_old_checkpoints():
+    from dataclasses import asdict
+
+    ids = torch.tensor([0])
+    cfg = PlannerConfig(terrain="flat", num_envs=1, randomize_navigation=False)
+    saved = asdict(cfg)
+    del saved["course"]["strict_finish"]
+    previous = PlannerConfig.from_mapping(resolve_run(None, None, {"config": saved, "ppo": {}})[0])
+    for settings, expected in ((cfg, False), (previous, True)):
+        course = Course(settings, ids)
+        course.reset(ids, ids, ids)
+        x = course.goal()[0, 0].item()
+        for _ in range(15):
+            _, win, _, _ = advance(course, x, 0.0, contacts=2)
+        assert win.item() is expected
+
+
+def test_legacy_strict_platform_two_gates_once_no_skipping():
+    c = episode("high_platform", version=2)
     height = c.gate[0, 1].item()
     for _ in range(20):
         assert not advance(c, 8.0, 0.0)[0]
@@ -90,9 +144,34 @@ def test_strict_platform_two_gates_once_no_skipping():
     assert gate and win and not fail
 
 
-def test_rear_wheel_drop_in_gap_triggers_pit_termination():
-    """Rear wheels dropping >20 cm into the gap pit must trigger pit=True even if front wheels & root reached far bank."""
+def test_platform_one_wheel_passes_and_later_wheels_earn_only_their_share():
+    from go2w_nav.tasks.rewards.navigation import navigation_terms
+
+    c = episode("high_platform")
+    h = c.gate[0, 1].item()
+    for _ in range(16):
+        assert not advance(c, 8.0, 0.0)[0]  # Cannot skip the platform.
+    for contacts, passed, bonus in [(0, False, 0), (1, True, .1), (0, False, 0), (1, False, 0),
+                                    (3, False, .2), (4, False, .1), (4, False, 0)]:
+        gate, win, failed, _ = advance(c, 5.0, h, contacts=contacts, speed=1.2)
+        assert gate.item() == passed and not win and not failed
+        terms = navigation_terms(c.c.reward, torch.zeros(1), gate, win, failed, new_wheels=c.new_wheels)
+        assert terms["gate"].item() == pytest.approx(bonus)
+    assert c.stage.item() == 1
+    assert c.stop_ticks.item() == 0
+    for _ in range(15):
+        assert not advance(c, 8.0, 0.0, contacts=1)[0]
+    for _ in range(14):
+        assert not advance(c, 8.0, 0.0)[0]
+    gate, win, failed, _ = advance(c, 8.0, 0.0)
+    terms = navigation_terms(c.c.reward, torch.zeros(1), gate, win, failed, new_wheels=c.new_wheels)
+    assert win and terms["gate"].item() == 0 and terms["finish"].item() == 3
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_rear_wheel_drop_only_terminates_legacy_runs(legacy):
     c = episode("gap")
+    c.c.course.terminate_pit_contacts = legacy
     ids = torch.tensor([0])
     c.reset(ids, torch.tensor([5]), ids)
     a, b = c.pits[c.tile[0]].tolist()
@@ -110,8 +189,47 @@ def test_rear_wheel_drop_in_gap_triggers_pit_termination():
         torch.zeros(1),
         torch.tensor([10]),
         torch.tensor([True]),
+        speed_xy=torch.zeros(1),
     )
-    assert flags["pit"].item() and failed.item() and not win.item()
+    assert flags["pit"].item() == failed.item() == legacy and not win.item()
+
+
+@pytest.mark.parametrize("terrain", ["gap", "high_platform", "pyramid_stairs_inv", "pyramid_stairs"])
+def test_pit_wall_per_tick_cost_and_recovery(terrain):
+    from go2w_nav.tasks.rewards.contact import contact_terms
+
+    c = episode(terrain)
+    x = c.pits[c.tile[0]].mean().item() if terrain == "gap" else 5.0
+    root = torch.tensor([[x, 0., 0.32]])
+    feet = torch.tensor([[[x, 0., 0.086]] * 4])
+    force = torch.zeros(1, 4, 4, 3)
+    force[0, 2, :, 0] = 0.6
+    z = torch.zeros(1)
+
+    def tick():
+        _, _, failed, flags = c.advance(
+            root, feet, torch.ones(1, 4, dtype=torch.bool), z - 1, z, z, torch.ones(1, dtype=torch.long),
+            torch.ones(1, dtype=torch.bool), speed_xy=z, foot_forces_hist=force, leg_forces_hist=torch.ones(1, 4, 12),
+        )
+        assert not failed.item() and not flags["pit"].item()
+        return contact_terms(
+            c.c.reward, force[..., 2], z, pit_wall_severity=c.pit_wall_severity
+        )["pit_wall"].item()
+
+    feet[..., 2] = 0.056
+    assert tick() == pytest.approx(0., abs=1e-7)
+    feet[..., 2] = 0.036
+    assert tick() == pytest.approx(-0.02 if terrain == "gap" else 0.)
+    feet[..., 2] = -0.03
+    assert sum(tick() for _ in range(10)) == pytest.approx(-0.5 if terrain == "gap" else 0.)
+    force[..., 2] = 0.5  # Vertical support dominates, despite high horizontal force.
+    assert tick() == 0
+    force.zero_()
+    force[0, 0, 0, 0] = 0.6
+    feet[0, 0, 2] = 0.086  # Other wheels are low, but only the raised wheel has force.
+    assert tick() == 0
+    feet[..., 2] = 0.086
+    assert tick() == 0
 
 
 def test_gap_requires_all_wheels_and_contact_but_no_airborne_event():
@@ -130,10 +248,10 @@ def test_goal_radius_tracks_each_reset_and_nav_level_override():
     cfg = PlannerConfig(terrain="gap", num_envs=6)
     course = Course(cfg, ids)
     course.reset(ids, ids, ids % cfg.variants)
-    radii = torch.tensor([0.8, 0.7, 0.6, 0.5, 0.4, 0.3])
+    radii = torch.tensor([0.8, 0.65, 0.5, 0.4, 0.3, 0.2])
     torch.testing.assert_close(course.goal_radius, radii)
     course.reset(ids[1:2], ids[5:], ids[:1])
-    radii[1] = 0.30
+    radii[1] = 0.20
     torch.testing.assert_close(course.goal_radius, radii)
     cfg.curriculum = False
     cfg.nav_level = 0
@@ -142,20 +260,22 @@ def test_goal_radius_tracks_each_reset_and_nav_level_override():
     torch.testing.assert_close(course.goal_radius, torch.full((6,), 0.8))
 
 
-def test_gap_distance_uses_horizontal_norm_and_preserves_support_window():
+def test_gap_stop_window_requires_horizontal_distance_inside_radius():
     c = episode("gap")
     ids = torch.tensor([0])
     c.reset(ids, torch.tensor([5]), ids)
     x = c.goal()[0, 0].item()
     for _ in range(15):
         assert not advance(c, 8.8, 0.0, y=1.0)[1]
-    # Both offsets are below 0.3 m, but their Euclidean norm is larger.
-    assert not advance(c, x + 0.24, 0.0, y=0.24)[1]
-    assert advance(c, x, 0.0, y=0.3)[1]
+    # Both offsets are below 0.2 m, but their Euclidean norm is larger.
+    assert not advance(c, x + 0.16, 0.0, y=0.16)[1]
+    for _ in range(14):
+        assert not advance(c, x, 0.0, y=0.2)[1]
+    assert advance(c, x, 0.0, y=0.2)[1]
 
 
-def test_platform_enforces_radius_on_both_goals():
-    c = episode("high_platform")
+def test_legacy_platform_enforces_radius_on_both_goals():
+    c = episode("high_platform", version=2)
     height = c.gate[0, 1].item()
     for _ in range(15):
         assert not advance(c, 5.0, height, y=1.1)[0]
@@ -163,6 +283,8 @@ def test_platform_enforces_radius_on_both_goals():
     assert advance(c, 5.0, height, y=0.80)[0]
     for _ in range(15):
         assert not advance(c, 8.0, 0.0, y=1.1)[1]
+    for _ in range(14):
+        assert not advance(c, 8.0, 0.0, y=0.80)[1]
     assert advance(c, 8.0, 0.0, y=0.80)[1]
 
 
@@ -170,6 +292,7 @@ def test_legacy_area_only_gap():
     ids = torch.tensor([0])
     cfg = PlannerConfig(terrain="gap", num_envs=1, randomize_navigation=False)
     cfg.course.goal_radii = None
+    cfg.course.final_stop_speed = None
     c = Course(cfg, ids)
     c.reset(ids, torch.tensor([5]), ids)
     for _ in range(15):
@@ -196,7 +319,7 @@ def test_random_routes_by_level_and_partial_reset(terrain):
     assert torch.equal(goals[:, :, 2], c.table[c.tile, :, 1])
     assert (goals[:, :, 0] >= c.route_gates[:, :, 2] + 0.44).all()
     assert (goals[:, :, 0] <= c.route_gates[:, :, 3] - 0.44).all()
-    direction = torch.atan2(goals[:, 0, 1] - y, goals[:, 0, 0] - x)
+    direction = torch.atan2(goals[:, -1, 1] - y, goals[:, -1, 0] - x)
     assert ((direction - yaw).abs() <= torch.deg2rad(bounds[:, 6]) + 1e-6).all()
     if terrain == "gap":
         assert (edge - x >= bounds[:, 8] - 1e-6).all()
@@ -210,9 +333,42 @@ def test_random_routes_by_level_and_partial_reset(terrain):
     assert not torch.equal(c.spawn[::2], spawn[::2]) and not torch.equal(c.targets[::2], goals[::2])
 
 
-def test_random_goal_uses_its_own_y_and_switches_without_resampling():
+def test_platform_observation_and_progress_keep_exit_while_scoring_surface_once():
+    from types import SimpleNamespace
+
+    from go2w_nav.tasks.observations import observation
+    from go2w_nav.tasks.rewards.navigation import navigation_terms
+
     ids = torch.tensor([0])
     c = Course(PlannerConfig(terrain="high_platform", num_envs=1), ids)
+    c.reset(ids, ids + 5, ids)
+    finish = c.targets[:, 1].clone()
+    x, z = c.gate[0, :2].tolist()
+    pos = torch.tensor([[x, 1.1, z + 0.38]])
+    quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]])
+    env = SimpleNamespace(
+        course=c, origin=torch.zeros_like(pos), occ=None, skills=SimpleNamespace(proprio=lambda: None),
+        robot=SimpleNamespace(data=SimpleNamespace(root_pos_w=pos, root_quat_w=quat)),
+        vision_queue=SimpleNamespace(scan_pos_w=pos, scan_quat_w=quat),
+    )
+    # Same robot pose, different gate state. No intermediate coordinate or stage in the observation.
+    for bonus in (0.4, 0.0):
+        obs = observation(env)
+        assert set(obs) == {"occ", "proprio", "goal", "scan_delta"}
+        torch.testing.assert_close(obs["goal"], finish - pos)
+        before = (c.goal() - pos)[:, :2].norm(dim=-1)
+        gate, won, failed, _ = advance(c, x, z, y=1.1, speed=1.0)
+        progress = before - (c.goal() - pos)[:, :2].norm(dim=-1)
+        terms = navigation_terms(c.c.reward, progress, gate, won, failed, new_wheels=c.new_wheels)
+        assert terms["gate"].item() == pytest.approx(bonus) and terms["progress"].item() == 0
+        assert c.stage.item() == 1 and not won and not failed
+
+
+def test_legacy_random_goal_uses_its_own_y_and_switches_without_resampling():
+    ids = torch.tensor([0])
+    cfg = PlannerConfig(terrain="high_platform", num_envs=1)
+    cfg.course.navigation_version = 2
+    c = Course(cfg, ids)
     c.reset(ids, torch.tensor([5]), ids)
     c.targets[0, 0, 1] = 0.85
     goals = c.targets.clone()
@@ -356,6 +512,7 @@ def test_usd_wheel_centers_true_void_decks_and_pit_wall_climb():
     # Stepping stones: wheel on stone pad is safe even if slightly depressed; wheel in inter-stone void below -0.01 fails.
     ids = torch.zeros(1, dtype=torch.long)
     stones = Course(PlannerConfig(terrain="stepping_stones", num_envs=1, variants=1, randomize_navigation=False), ids)
+    stones.c.course.terminate_pit_contacts = True
     stones.reset(ids, torch.tensor([5]), ids)
     d0 = stones.decks[stones.tile[0], 0]
     pad_cx, pad_cy = float((d0[0] + d0[1]) * 0.5), float((d0[2] + d0[3]) * 0.5)
@@ -363,7 +520,7 @@ def test_usd_wheel_centers_true_void_decks_and_pit_wall_climb():
     on_pad_feet = torch.tensor([[[pad_cx, pad_cy, -0.005]] * 4])
     _, _, failed_pad, flags_pad = stones.advance(
         root, on_pad_feet, torch.ones(1, 4, dtype=torch.bool), torch.tensor([-1.0]),
-        torch.zeros(1), torch.zeros(1), torch.tensor([5]), torch.tensor([True]),
+        torch.zeros(1), torch.zeros(1), torch.tensor([5]), torch.tensor([True]), speed_xy=torch.zeros(1),
     )
     assert not flags_pad["pit"].item() and not failed_pad.item()
 
@@ -372,12 +529,13 @@ def test_usd_wheel_centers_true_void_decks_and_pit_wall_climb():
     in_void_feet[0, 2, 2] = -0.02
     _, _, failed_void, flags_void = stones.advance(
         root, in_void_feet, torch.ones(1, 4, dtype=torch.bool), torch.tensor([-1.0]),
-        torch.zeros(1), torch.zeros(1), torch.tensor([5]), torch.tensor([True]),
+        torch.zeros(1), torch.zeros(1), torch.tensor([5]), torch.tensor([True]), speed_xy=torch.zeros(1),
     )
     assert flags_void["pit"].item() and failed_void.item()
 
     # Gap 5 ms swept trajectory + pit-wall climbing caught even when end-of-tick wheel bounced back above lip.
     gap = episode("gap")
+    gap.c.course.terminate_pit_contacts = True
     gap.reset(ids, torch.tensor([5]), ids)
     a, b = gap.pits[gap.tile[0]].tolist()
     prev_feet = torch.tensor([[[b - 0.08, 0.19, 0.02]] * 4])
@@ -387,7 +545,7 @@ def test_usd_wheel_centers_true_void_decks_and_pit_wall_climb():
     _, _, failed_wall, flags_wall = gap.advance(
         torch.tensor([[b - 0.05, 0.0, 0.32]]), end_feet, torch.ones(1, 4, dtype=torch.bool),
         torch.tensor([-0.98]), torch.zeros(1), torch.zeros(1), torch.tensor([8]), torch.tensor([True]),
-        prev_feet=prev_feet, foot_forces_hist=foot_hist,
+        prev_feet=prev_feet, foot_forces_hist=foot_hist, speed_xy=torch.zeros(1),
     )
     assert flags_wall["pit"].item() and failed_wall.item()
 

@@ -19,12 +19,14 @@ def profiles(config, saved=None):
         raise ValueError(f"Mixed requires --num-envs divisible by {N}")
     if saved and (not saved.get("mixed16") or set(saved["terrain_configs"]) != set(TERRAINS)):
         raise ValueError("Incomplete Mixed checkpoint")
+    config.validate_training()
     size = config.num_envs // N
     result = {}
     shared = replace(config, num_envs=size)
     for name in TERRAINS:
         if saved:
-            settings = saved["terrain_configs"][name]
+            checkpoint = {"config": saved["terrain_configs"][name], "ppo": saved.get("ppo", {})}
+            settings, _ = resolve_run(None, None, checkpoint)
             profile = PlannerConfig.from_mapping(settings)
         else:
             settings, _ = resolve_run(name, None, None)
@@ -34,10 +36,8 @@ def profiles(config, saved=None):
                 seed=config.seed,
                 rank=config.rank,
                 initial_level=config.initial_level,
-                skill_set=config.skill_set,
                 categorical_gait=config.categorical_gait,
-                disable_jump=config.disable_jump,
-                disable_climb=config.disable_climb,
+                gait_vx_max=config.gait_vx_max,
                 climb_vx_max=config.climb_vx_max,
                 scan_delta=config.scan_delta,
                 pointcloud_dr=config.pointcloud_dr,
@@ -71,6 +71,7 @@ class MixedCourse(Course):
     def __init__(self, configs, ids):
         self.ids = ids
         self.c = next(iter(configs.values()))
+        self._init_finish(ids)
         self.size = self.c.num_envs
         assert len(ids) == N * self.size and tuple(configs) == TERRAINS
         self.cuts = ids[::self.size].contiguous()
@@ -98,6 +99,7 @@ class MixedCourse(Course):
         self.body_load = torch.zeros_like(ids)
         self.unstable = torch.zeros_like(ids)
         width = max(p.table.size(1) for p in self.parts)
+        self._init_regions(ids, width)
         self.spawn = self.pits.new_zeros(len(ids), 3)
         self.targets = self.pits.new_zeros(len(ids), width, 3)
         self.route_gates = self.pits.new_zeros(len(ids), width, 6)
@@ -135,5 +137,4 @@ class MixedCourse(Course):
             self.spawn[env] = p.spawn[local]
             self.targets[env,:width] = p.targets[local]
             self.route_gates[env,:width] = p.route_gates[local]
-        for v in (self.stage, self.unstable, self.inverted, self.body_load, self.support.age, self.support.window):
-            v[ids] = 0
+        self._reset_progress(ids)

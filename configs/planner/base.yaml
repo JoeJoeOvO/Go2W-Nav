@@ -5,11 +5,16 @@ variants: 4
 initial_level: 0
 curriculum: true
 timeout: 30.0
+course:
+  navigation_version: 3
+  final_stop_speed: 0.2
+  strict_finish: true
+  terminate_pit_contacts: false
 reward:
   progress: 0.5
   legacy_speed_terms: false
-  intermediate: 5.0
-  finish: 20.0
+  intermediate: 0.4  # Total per region, split equally across first contacts by the four wheels.
+  finish: 3.0
   failure: 5.0
   time: 0.2
   load: 0.1
@@ -21,3 +26,4 @@ reward:
   impact_threshold: 1.5
   base_collision: 0.0
   leg_collision: 0.0
+  pit_wall: 2.5  # Per second, at most 0.05 per 20 ms control step.

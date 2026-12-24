@@ -21,6 +21,8 @@ def load(path, *, evaluation=False):
             raise ValueError("Archived frozen skill hashes differ")
         names = ARCHIVE_SKILL_NAMES
     elif ver == GAIT3_VERSION and skills == GAIT3_HASHES:
+        if not evaluation:
+            raise ValueError("V4 checkpoints are for evaluation and replay only. Train V3 Gait + Climb.")
         names = GAIT3_SKILL_NAMES
     elif ver == VERSION and skills == HASHES:
         names = SKILL_NAMES

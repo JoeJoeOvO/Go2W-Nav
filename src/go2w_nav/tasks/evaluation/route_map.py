@@ -48,7 +48,7 @@ class RouteMap:
         self.path.clear()
         course = env.course
         count = int(course.counts[course.tile[0]])
-        self.goals = course.targets[0, :count, :2].tolist() if course.randomized else []
+        self.goals = course.targets[0, :count, :2].tolist() if course.randomized and not course.final_goal_only else []
 
     def update(self, env):
         root = env.robot.data

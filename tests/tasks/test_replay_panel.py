@@ -60,6 +60,35 @@ def test_fixed_replay_profiles_and_checkpoint_mismatch(tmp_path):
         policy(file, "gap", 100, args)
 
 
+def test_stop_checkpoint_replay_preserves_final_condition(tmp_path):
+    from go2w_nav.planner.networks.actor_critic import NavigationActorCritic
+
+    args = SimpleNamespace(level=5, nav_level=5, seed=1042, split="validation")
+    cfg = profile("bar", args)
+    assert cfg.course.final_stop_speed == 0.2
+    file = tmp_path / "checkpoint_000100.pt"
+    torch.save(dict(version=VERSION, skills=HASHES, iteration=100, config=asdict(cfg),
+                    model=NavigationActorCritic().state_dict()), file)
+    new = policy(file, "bar", 100, args)
+    assert new.replay_course.final_stop_speed == 0.2 and new.replay_course.strict_finish
+    assert new.replay_course.navigation_version == 3
+    assert not new.replay_course.terminate_pit_contacts and new.replay_rewards["bar"].pit_wall == 2.5
+    assert new.gait_vx_max == 1.5 and new.replay_course.goal_radii[-1] == 0.2
+    saved = torch.load(file, map_location="cpu", weights_only=False)
+    saved["config"]["course"]["navigation_version"] = 2
+    del saved["config"]["gait_vx_max"]
+    saved["config"]["course"]["goal_radii"] = [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]
+    del saved["config"]["course"]["final_stop_speed"]
+    del saved["config"]["course"]["strict_finish"]
+    del saved["config"]["course"]["terminate_pit_contacts"], saved["config"]["reward"]["pit_wall"]
+    torch.save(saved, file)
+    old = policy(file, "bar", 100, args)
+    assert old.replay_course.final_stop_speed is None and not old.replay_course.strict_finish
+    assert old.replay_course.navigation_version == 2
+    assert old.replay_course.terminate_pit_contacts and old.replay_rewards["bar"].pit_wall == 0.0
+    assert old.gait_vx_max == 2.0 and old.replay_course.goal_radii[-1] == 0.3
+
+
 def test_mixed_catalog_and_profile_guards(tmp_path):
     args = SimpleNamespace(level=5, nav_level=5, seed=1042, split="validation")
     folder = tmp_path / "mixed16384"

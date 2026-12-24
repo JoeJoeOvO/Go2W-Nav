@@ -4,7 +4,8 @@
 
 ## 从哪里开始
 
-- 直接使用 [V4 四技能通用奖励发布模型与实跑视频](models/planner/v4/README.md) 回放 16 地形共享四技能（`Rolling`、`Trot`、`Bound`、`Climb`）策略，或使用 [V3 双技能发布模型](models/planner/v3/README.md) 回放 16 个单地形策略、Mixed 共享策略及梅花桩补训策略。
+- 回放 [V3 双技能 Planner](models/planner/v3/README.md)，可选择 16 个单地形策略、Mixed 共享策略或梅花桩补训策略。[V4 四技能模型和视频](models/planner/v4/README.md)用于兼容性验证和对照。
+- 查看 [06 同类算法对比](comparisons/README.md)和 [Go2 跨地形动作重叠实验](comparisons/06_1_go2_rough/README.md)。
 - **真机部署（Jetson Orin + Livox Mid-360 + Unitree SDK 2.0.2）与 1:1 原生 C++ 闭环 MuJoCo Sim2Sim**，直接阅读[第 3 节](#3-真机部署与-11-闭环-sim2sim)和完整操作手册 [hardware/README.md](hardware/README.md)。
 - 使用现有技能训练导航策略，直接阅读[第 2 节](#2-planner-训练)和[任务、接口与验收协议](docs/planner.md)。
 - 复现技能训练见[第 1 节](#1-技能训练)。底层训练、执行器、单技能回放和原始参考轨迹沿用 Go2W-Nav。
@@ -14,7 +15,7 @@
 
 每 100 ms，Planner 读取 Mid-360 局部占据栅格、当前本体状态、目标相对位置和扫描位姿差，选择一个技能并生成该技能的命令。接下来的五个 20 ms 控制步中，冻结的技能 Actor 分别读取实时本体状态并输出 16 维动作。每步进行四次物理仿真。
 
-每次只显示当前关的目标。以高台为例，机器人进入台顶目标范围并触及台面后，目标切到远端地面。只有完成两关才记一次成功。奖励由运动和通关结果决定，不给特定技能、步态或切换行为加分。
+新训练从起步到结束只给出最终目标。以高台为例，机器人始终看到远端地面上的终点，自行选择上台位置。任一车轮有效接触台顶区域即算通过，每个轮子首次接触该区域各得 0.1 分，随后须在终点范围内停稳。奖励由运动和通关结果决定，不给特定技能、步态或切换行为加分。
 
 ## 安装
 
@@ -40,6 +41,9 @@ python -m pip install PyYAML imageio imageio-ffmpeg pillow
 | [algorithms](src/go2w_nav/algorithms/) | 决策采样、SMDP 优势估计、Hybrid PPO、分布式同步和检查点。 |
 | [configs/planner](configs/planner/) | 公共参数与 16 份地形配置，详见[覆盖规则](docs/planner.md#配置与复现)。 |
 | [hardware](hardware/) 和 [scripts/hardware](scripts/hardware/) | Orin 真机部署（FAST-LIO + OCC、ONNX/TensorRT 导出核验、500 Hz C++ `Guard/Cycle` 安全伺服）与 1:1 MuJoCo 闭环 Sim2Sim，详见[机载部署手册](hardware/README.md)。 |
+| [comparisons](comparisons/README.md) | 06 维护的对比实验，按研究主题保存代码、图表、结果和复现说明。 |
+| [models](models/) | 发布的技能权重、Planner 检查点及来源记录。 |
+| `outputs/` | 本地训练与回放产物，包括三个技能的训练记录、Planner V3 归档和演示视频。Git 忽略此目录。 |
 | [tests](tests/) | 按模块组织的回归测试（含机载 C++ / Python 3.8 / Sim2Sim 回归），结果见[验证记录](docs/validation.md)。 |
 
 Skill 训练与回放使用 [scripts/skill](scripts/skill/)，Planner 训练、评估与回放使用 [scripts/planner](scripts/planner/)。旧命令中的 `scripts/*.py` 需改为对应子目录下的路径。训练数据、冻结模型与历史归档见[输出目录](docs/output_layout.md)。
@@ -54,7 +58,14 @@ Skill 训练与回放使用 [scripts/skill](scripts/skill/)，Planner 训练、�
 | Climb（新 Planner） | `climb/model_005000.pt` |
 | Jump（独立技能和旧模型回放） | `jump/model_006000.pt` |
 
-**新版 Planner 需要自行训练。** 使用[第 2 节](#2-planner-训练)的命令生成检查点，再进行导航评估或回放。
+**直接回放 V3**。以下两条命令分别加载 Gap 单地形策略和 Mixed 共享策略，只需仓库里的发布权重。已发布的 V3 权重按保存的到点规则回放。若要验证新的终点停车要求，请按[第 2 节](#2-planner-训练)重新训练。
+
+```bash
+python scripts/planner/play_planner.py --root models/planner/v3 --terrain gap --iteration 500
+python scripts/planner/play_planner.py --root models/planner/v3 --mixed 16384 --terrain gap --iteration 2000
+```
+
+单独回放底层技能时，选择对应的命令。
 
 ```bash
 python scripts/skill/play_gait.py --checkpoint models/skills/gait/model_005000.pt
@@ -96,12 +107,12 @@ python scripts/skill/train_skill.py \
 
 ## 2. Planner 训练
 
-单地形与 Mixed 共用 Gait、Climb 双技能 Planner。Gait 下的 Bound 可用于跨越障碍，实际步态由策略决定。每次运行需要新的输出目录。首次使用推荐先以小批量跑通闭环，再按显存提高并行度。
+单地形与 Mixed 仅训练 V3 双技能 Planner（Gait、Climb）。新训练默认要求终点停车。机身须在终点半径内连续 15 个控制步（0.30 s）保持水平速率低于 0.2 m/s，同时保持四轮有效支撑、姿态合格且竖直速度绝对值低于 0.3 m/s。通过中间区域无需停车。V4 可评估、回放和部署，不能续训。Gait 下的 Bound 可用于跨越障碍，实际步态由策略决定。每次运行需要新的输出目录。首次使用推荐先以小批量跑通闭环，再按显存提高并行度。
 
 ```bash
 python scripts/planner/train_planner.py --headless --device cuda:0 \
   --terrain high_platform --num-envs 16 --iterations 1 --epochs 1 \
-  --batch-size 128 --output outputs/planner/skill_v2/platform_check
+  --batch-size 128 --output outputs/planner/gait_climb/platform_check
 
 python scripts/planner/train_planner.py --headless --device cuda:0 \
   --terrain gap --num-envs 160 --iterations 1000 --seed 42 \
@@ -172,7 +183,7 @@ python scripts/planner/play_planner.py --headless --resume "$RUN/last.pt" \
 
 ```bash
 python scripts/planner/play_planner.py --headless --terrain flat --calibrate bound \
-  --steps 60 --video --output outputs/planner/skill_v2/bound_probe
+  --steps 60 --video --output outputs/planner/gait_climb/bound_probe
 ```
 
 ### 单服务器多卡
@@ -180,7 +191,7 @@ python scripts/planner/play_planner.py --headless --terrain flat --calibrate bou
 ```bash
 torchrun --standalone --nproc-per-node=4 scripts/planner/train_planner.py \
   --headless --distributed --terrain gap --num-envs 160 \
-  --iterations 1000 --output outputs/planner/skill_v2/gap_ddp
+  --iterations 1000 --output outputs/planner/gait_climb/gap_ddp
 ```
 
 `--num-envs` 为每卡数量。各进程写入 `rankN/`，总指标在 `rank0/`。多卡续训指定整个运行目录，单卡评估指定 `rank0/last.pt`。多卡示例需要在目标服务器另行验证。

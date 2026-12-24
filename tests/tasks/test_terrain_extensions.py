@@ -68,8 +68,14 @@ def test_training_tiles_and_ordered_targets(name):
             assert lane.meshes[3].bounds[0, 0] == pytest.approx(d)
 
 
+def surface_center(course):
+    x, z = course.gate[:, :2].unbind(-1)
+    y = course.surfaces[course.tile, course.stage, 0]
+    return torch.stack((x, y, z), -1)
+
+
 def stand(course, xy, grade=0.0, *, steps=1, distance=None):
-    root = course.goal().clone()
+    root = course.targets[course.ids, course.stage].clone()
     root[:, 2] += 0.38
     feet = root[:, None].repeat(1, 4, 1)
     feet[:, :, :2] += xy
@@ -86,8 +92,41 @@ def stand(course, xy, grade=0.0, *, steps=1, distance=None):
             zeros + step,
             torch.ones_like(zeros, dtype=torch.bool),
             goal_distance=distance,
+            speed_xy=zeros,
         )
     return result[:2]
+
+
+def test_stones_wheel_credits_span_regions_and_reset_independently():
+    ids = torch.arange(2)
+    c = Course(PlannerConfig(terrain="stepping_stones"), ids)
+    c.reset(ids, ids * 0, ids * 0)
+    z = torch.zeros(2)
+    root = c.targets[:, 0].clone()
+    root[:, 2] += 0.38
+
+    def touch(indices, *, steps=1, alive=None):
+        idx = torch.tensor(indices)
+        feet = c.targets[:, idx.clamp_min(0)].clone()
+        feet[:, :, 2] += 0.086
+        contacts = (idx >= 0).expand(2, -1)
+        return c.advance(root, feet, contacts, z - 1, z, z, z + steps, ids >= 0 if alive is None else alive, speed_xy=z)
+
+    # A later pad cannot award credit before the first one. Timeout also suppresses credit.
+    assert not touch([1, -1, -1, -1])[0].any() and not c.new_wheels.any()
+    assert touch([0, -1, -1, -1], steps=1500)[2].all() and not c.wheel_history.any()
+    c.reset(ids, ids * 0, ids * 0)
+    assert touch([0, -1, -1, -1])[0].all() and c.new_wheels.tolist() == [1, 1]
+    # Same front wheel on the next pad, two new rear wheels on the previous one.
+    assert touch([1, -1, 0, 0])[0].all() and c.new_wheels.tolist() == [3, 3]
+    assert not touch([1, -1, 0, 0])[0].any() and not c.new_wheels.any()
+    assert not touch([1, 0, 0, 0], alive=ids == 1)[0].any() and c.new_wheels.tolist() == [0, 1]
+    assert c.stage.tolist() == [2, 2]
+    c.reset(ids[:1], ids[:1], ids[:1])
+    assert c.new_wheels.tolist() == [0, 1]
+    assert touch([0, 0, 0, 0])[0].tolist() == [True, False]
+    assert c.new_wheels.tolist() == [4, 0]
+    assert c.stage.tolist() == [1, 2]
 
 
 def test_stones_use_square_support_and_stop_at_actual_exit():
@@ -99,12 +138,15 @@ def test_stones_use_square_support_and_stop_at_actual_exit():
     assert not gate[2]
     course.reset(ids, torch.tensor([0, 2, 5]), ids * 0)
     xy = torch.tensor([[0.33, 0.31], [0.33, -0.31], [-0.33, 0.31], [-0.33, -0.31]])
+    finish = course.targets[ids, course.counts[course.tile] - 1].clone()
     for _ in range(3):
+        torch.testing.assert_close(course.goal(), finish)
         gate, won = stand(course, xy)
         assert gate.all() and not won.any()
     gate, won = stand(course, xy)
     assert gate.tolist() == [False, False, True] and not won.any()
     assert course.stage.tolist() == [3, 3, 4]
+    torch.testing.assert_close(course.goal(), finish)
     assert not stand(course, xy, steps=13)[0].any()
     assert stand(course, xy)[1].tolist() == [True, True, False]
     assert stand(course, xy)[1].tolist() == [False, False, True]
@@ -116,11 +158,11 @@ def test_dynamic_touch_must_match_current_surface_and_wheel(terrain, randomized)
     ids = torch.arange(8)
     c = Course(PlannerConfig(terrain=terrain, randomize_navigation=randomized), ids)
     c.reset(ids, ids * 0 + 5, ids * 0)
-    root = c.goal().clone()
+    root = surface_center(c)
     root[:, 0] -= 0.5  # Outside the N5 goal radius, even on the valid touch.
     root[:, 2] = 0.38
     root[6, 1] = 2.6  # Physical failure overrides the touch.
-    feet = c.goal()[:, None].repeat(1, 4, 1)
+    feet = surface_center(c)[:, None].repeat(1, 4, 1)
     feet[:, :, 2] = 0.086
     contacts = torch.zeros_like(feet[:, :, 0], dtype=torch.bool)
     contacts[:, 0] = True
@@ -130,10 +172,11 @@ def test_dynamic_touch_must_match_current_surface_and_wheel(terrain, randomized)
     feet[4, 0, 0] = c.table[c.tile[4], 1, 0]  # A later gate.
     feet[5, 0, 1] += 0.41 if terrain == "stepping_stones" else 2.6
     z = torch.zeros_like(ids, dtype=torch.float32)
-    gate, won, failed, _ = c.advance(root, feet, contacts, z - 1, z - 1.2, z, ids, ids != 7)
+    gate, won, failed, _ = c.advance(root, feet, contacts, z - 1, z - 1.2, z, ids, ids != 7, speed_xy=z)
     assert gate.tolist() == [True] + [False] * 7
+    assert c.new_wheels.tolist() == [1] + [0] * 7
     assert not won.any() and failed[6] and c.stage.tolist() == gate.long().tolist()
-    assert not c.advance(root, feet, contacts, z - 1, z - 1.2, z, ids, ids != 7)[0].any()
+    assert not c.advance(root, feet, contacts, z - 1, z - 1.2, z, ids, ids != 7, speed_xy=z)[0].any()
 
 
 @pytest.mark.parametrize("terrain", ["stepping_stones", "slanted_landing"])
@@ -145,6 +188,7 @@ def test_touch_does_not_bypass_exit_radius_or_hold(terrain):
     xy = torch.zeros(4, 2)
     assert not stand(c, xy, steps=14)[0].item()
     assert not stand(c, xy, distance=c.goal_radius + 0.01)[0].item()
+    assert not stand(c, xy, steps=14)[1].item()
     assert stand(c, xy)[1].item()
 
 
@@ -198,10 +242,11 @@ def test_pillars_preserve_an_unobstructed_route(level):
                 assert m.extents[2] >= 1.6
 
 
-def test_boulder_sampling_is_inside_summit_and_uses_collision_height():
+def test_legacy_boulder_sampling_is_inside_summit_and_uses_collision_height():
     from go2w_nav.tasks.terrains.boulder import WHEEL_MARGIN
 
     cfg = PlannerConfig(terrain="boulder")
+    cfg.course.navigation_version = 2
     ids = torch.arange(6 * cfg.variants * 64)
     course = Course(cfg, ids)
     course.reset(ids, ids // cfg.variants % 6, ids % cfg.variants)
@@ -226,7 +271,7 @@ def test_boulder_requires_ordered_summit_and_exit(randomized):
     ids = torch.arange(6)
     c = Course(PlannerConfig(terrain="boulder", randomize_navigation=randomized), ids)
     c.reset(ids, ids, ids * 0)
-    root = c.goal().clone()
+    root = surface_center(c)
     root[:, 2] += 0.38
     feet = root[:, None].repeat(1, 4, 1)
     feet[:, :, :2] += torch.tensor([[0.2, 0.19], [0.2, -0.19], [-0.2, 0.19], [-0.2, -0.19]])
@@ -236,11 +281,12 @@ def test_boulder_requires_ordered_summit_and_exit(randomized):
 
     def hold(pos, wheels, duration):
         for step in range(duration):
-            gate, won, failed, _ = c.advance(pos, wheels, contacts, z - 1, z, z, z + step, z == 0)
+            gate, won, failed, _ = c.advance(pos, wheels, contacts, z - 1, z, z, z + step, z == 0, speed_xy=z)
             assert not failed.any()
         return gate, won
 
     exit_root = c.targets[:, 1].clone() if randomized else torch.stack((c.table[c.tile, 1, 0], z, z), -1)
+    torch.testing.assert_close(c.goal(), exit_root)
     exit_root[:, 2] = 0.38
     exit_feet = feet.clone()
     exit_feet[:, :, :2] += (exit_root - root)[:, None, :2]
@@ -325,5 +371,5 @@ def test_legacy_bridge_heading_and_platform_hold():
             feet[:, :, 2] += 0.086
             z = torch.zeros(len(ids))
             for step in range(15):
-                gate, won, _, _ = c.advance(root, feet, feet[:, :, 2] > 0, z - 1, z, z, z + step, z == 0)
+                gate, won, _, _ = c.advance(root, feet, feet[:, :, 2] > 0, z - 1, z, z, z + step, z == 0, speed_xy=z)
                 assert bool(gate.all()) == (step == 14) and not won.any()

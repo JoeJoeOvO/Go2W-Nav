@@ -191,7 +191,7 @@ def test_templates_body_commands_and_training_bank():
     new = command_tensors(u)
     assert "jump_goals" not in new
     gait = decode_command(0, u)
-    torch.testing.assert_close(gait[:, :2], u[:, :2] * torch.tensor([2.0, 1.0]))
+    torch.testing.assert_close(gait[:, :2], u[:, :2] * torch.tensor([1.5, 1.0]))
     torch.testing.assert_close(decode_command(0, u, tensors=new), gait)
     u[:, :3] = torch.tensor([[-1., -1., -1.], [0.2, 0.4, 0.3], [1., 1., 1.]])
     with pytest.raises(ValueError, match="Unknown skill"):
@@ -204,6 +204,23 @@ def test_templates_body_commands_and_training_bank():
     torch.testing.assert_close(decode_command(0, u, tensors=old)[:, :2], u[:, :2] * torch.tensor([1., .5]))
     projected = decode_command(2, u, tensors=old)
     assert (torch.cdist(projected[:, 1:], torch.tensor(load_goals())).amin(1) < 1e-3).all()
+
+
+def test_replay_switch_rebuilds_speed_limits_and_preserves_probe_speed():
+    from go2w_nav.tasks.evaluation.probes import probe
+
+    skills = FrozenSkills.__new__(FrozenSkills)
+    skills.legacy = skills.archive_jump = False
+    skills.command = torch.zeros(1, 12)
+    allowed = torch.ones(1, 2, dtype=torch.bool)
+    for limit in (1.5, 2.0, 1.5):
+        skills.set_gait_vx_max(limit)
+        u = torch.zeros(3, 12)
+        u[:, 0] = torch.tensor([-1.1, 0.5, 1.1])
+        decoded = decode_command(0, u, tensors=skills._command_tensors)
+        torch.testing.assert_close(decoded[:, 0], torch.tensor([-limit, limit / 2, limit]))
+        _, cmd = probe("rolling", allowed, gait_vx_max=limit)
+        assert decode_command(0, cmd, tensors=skills._command_tensors)[0, 0].item() == pytest.approx(0.75)
 
 
 def test_climb_forward_range_and_unchanged_lateral_and_yaw_commands():

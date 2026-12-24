@@ -95,6 +95,7 @@ class NavigationEnv:
             config.rolling_hold,
             config.categorical_gait,
             legacy=config.legacy_skill_commands,
+            gait_vx_max=config.gait_vx_max,
             climb_vx_max=config.climb_vx_max,
             archive_jump=archive_jump,
             disable_jump=config.disable_jump,
@@ -293,6 +294,7 @@ class NavigationEnv:
             )
             # Arrival and progress must use the same goal, even on a gate transition.
             goal_distance = (goal - root)[:, :2].norm(dim=-1)
+            speed_xy = d.root_lin_vel_w[:, :2].norm(dim=-1) if self.course.stop_speed is not None else None
             gate, win, failed, flags = self.course.advance(
                 root,
                 feet,
@@ -306,8 +308,11 @@ class NavigationEnv:
                 prev_feet=self.prev_feet,
                 foot_forces_hist=foot_hist_norm,
                 leg_forces_hist=leg_hist_norm,
+                speed_xy=speed_xy,
             )
             self.prev_feet.copy_(feet)
+            if speed_xy is not None:
+                add("finish_speed_sum", speed_xy * win)
             progress = before - goal_distance
             leg_vel_rel = d.joint_vel[:, self.skills.legs] - d.default_joint_vel[:, self.skills.legs]
             # Penalize positive mechanical work of the 12 leg actuators; wheel hub effort remains in `load`
@@ -324,9 +329,11 @@ class NavigationEnv:
                 d.applied_torque / d.joint_effort_limits.clamp_min(1.0),
                 foot_hist_norm[..., 2].relu(),
                 base_collision=base_collision,
+                new_wheels=self.course.new_wheels,
                 joint_power=leg_power,
                 leg_vel=leg_vel_rel,
                 leg_collision=leg_collision,
+                pit_wall_severity=self.course.pit_wall_severity,
             )
             for key, value in terms.items():
                 add("reward_" + key, value * alive)
@@ -344,6 +351,8 @@ class NavigationEnv:
         self.episode_return += reward
         add("episodes", done)
         add("wins", won)
+        if self.course.stop_speed is not None:
+            add("reached_finish", self.course.reached_finish & done)
         add("return_sum", self.episode_return * done)
         if self.skills.archive_jump:
             add("jump_failed", jump_fail)

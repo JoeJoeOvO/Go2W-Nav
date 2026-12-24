@@ -11,16 +11,22 @@ from .support import Support, summit_height
 class Course:
     def __init__(self, c, ids):
         self.c = c
+        self._init_finish(ids)
         lanes = [
             make_lane(c.terrain, l, v, c.map_seed, c.split, c.geometry)
             for l in range(LEVELS)
             for v in range(c.variants)
         ]
+        if c.course.strict_finish:
+            # Mark each real exit before padding variable-length routes. Keep intermediate rules intact.
+            for lane in lanes:
+                lane.gates[-1][4] = 1.0
         # Stone counts vary across levels. Right-align
         # the exit at the last slot for sampling, but never require padded gates.
         counts = [len(a.gates) for a in lanes]
         self.counts = torch.tensor(counts, device=ids.device)
         width = max(counts)
+        self._init_regions(ids, width)
         self.table = torch.tensor(
             [a.gates + [a.gates[-1]] * (width - len(a.gates)) for a in lanes], device=ids.device, dtype=torch.float32
         )
@@ -70,6 +76,32 @@ class Course:
         self.inverted = torch.zeros_like(ids)
         self.body_load = torch.zeros_like(ids)
 
+    def _init_finish(self, ids):
+        self.final_goal_only = self.c.course.navigation_version >= 3
+        self.stop_speed = self.c.course.final_stop_speed
+        if self.stop_speed is not None:
+            self.stop_ticks = torch.zeros_like(ids)
+            self.reached_finish = torch.zeros_like(ids, dtype=torch.bool)
+
+    def _init_regions(self, ids, width):
+        self.new_wheels = None
+        self.wheel_history = None
+        if self.final_goal_only and width > 1:
+            # Never include the exit or any padding in the wheel credits.
+            self.region_index = torch.arange(width - 1, device=ids.device)
+            self.wheel_history = torch.zeros(len(ids), width - 1, 4, dtype=torch.bool, device=ids.device)
+            self.new_wheels = torch.zeros_like(ids)
+
+    def _reset_progress(self, ids):
+        if self.wheel_history is not None:
+            self.wheel_history[ids] = False
+            self.new_wheels[ids] = 0
+        if self.stop_speed is not None:
+            self.stop_ticks[ids] = 0
+            self.reached_finish[ids] = False
+        for value in (self.stage, self.unstable, self.inverted, self.body_load, self.support.age, self.support.window):
+            value[ids] = 0
+
     def reset(self, ids, level, variant):
         tile = level * self.c.variants + variant
         self.tile[ids] = tile
@@ -107,7 +139,8 @@ class Course:
             else:
                 half_width = None if self.summit_planes is None else self.surfaces[tile, 0, 1]
                 spawn, goals = sample_route(
-                    self.c.terrain, self.bounds[nav], self.edges[tile], gates, summit_half_width=half_width
+                    self.c.terrain, self.bounds[nav], self.edges[tile], gates,
+                    final_goal_only=self.final_goal_only, summit_half_width=half_width,
                 )
                 if self.summit_planes is not None:
                     goals[:, 0, 2] = summit_height(self.summit_planes[tile], goals[:, :1, :2])[:, 0]
@@ -118,9 +151,10 @@ class Course:
                     end = torch.arange(gates.size(1), device=ids.device)[None] >= self.counts[tile, None] - 1
                     goals[:, :, 0] = torch.where(end, goals[:, -1:, 0], gates[:, :, 0])
                     goals[:, :, 1] = torch.where(end, goals[:, -1:, 1], self.surfaces[tile, :, 0])
-                    direction = torch.atan2(goals[:, 0, 1] - spawn[:, 1], goals[:, 0, 0] - spawn[:, 0])
-                    cone = self.bounds[nav, 6].deg2rad()
-                    spawn[:, 2] = spawn[:, 2].clamp(direction - cone, direction + cone)
+                    if not self.final_goal_only:
+                        direction = torch.atan2(goals[:, 0, 1] - spawn[:, 1], goals[:, 0, 0] - spawn[:, 0])
+                        cone = self.bounds[nav, 6].deg2rad()
+                        spawn[:, 2] = spawn[:, 2].clamp(direction - cone, direction + cone)
             gates[:, :, 0] = goals[:, :, 0]
             # Extend only the far end of the exit pad for the longest routes.
             if self.surfaces is None:
@@ -131,8 +165,7 @@ class Course:
                 rows = torch.arange(len(ids), device=ids.device)
                 gates[rows, exit_idx, 3] = torch.maximum(gates[rows, exit_idx, 3], goals[rows, exit_idx, 0] + 0.45)
             self.spawn[ids], self.targets[ids], self.route_gates[ids] = spawn, goals, gates
-        for value in (self.stage, self.unstable, self.inverted, self.body_load, self.support.age, self.support.window):
-            value[ids] = 0
+        self._reset_progress(ids)
 
     @property
     def gate(self):
@@ -141,11 +174,13 @@ class Course:
         return self.table[self.tile, self.stage]
 
     def goal(self):
+        """Shared target for observations, progress and replay. Mixed routes have padded columns."""
+        index = self.counts[self.tile] - 1 if self.final_goal_only else self.stage
         if self.randomized:
-            return self.targets[self.ids, self.stage]
-        goal = current_goal(self.gate)
+            return self.targets[self.ids, index]
+        goal = current_goal(self.table[self.tile, index])
         if self.surfaces is not None:
-            goal[:, 1] = self.surfaces[self.tile, self.stage, 0]
+            goal[:, 1] = self.surfaces[self.tile, index, 0]
         return goal
 
     def advance(
@@ -163,34 +198,35 @@ class Course:
         prev_feet=None,
         foot_forces_hist=None,
         leg_forces_hist=None,
+        speed_xy=None,
     ):
-        target = self.gate
-        surface = None if self.surfaces is None else self.surfaces[self.tile, self.stage]
         planes = None if self.summit_planes is None else self.summit_planes[self.tile]
-        last = self.stage + 1 == self.counts[self.tile]
-        if torch.is_tensor(self.instant_intermediates):
-            immediate = ~last & self.instant_intermediates
+        exit_index = self.counts[self.tile] - 1
+        last = self.stage == exit_index
+        if self.wheel_history is not None:
+            gates = self.route_gates if self.randomized else self.table[self.tile]
+            surfaces = None if self.surfaces is None else self.surfaces[self.tile]
+            held, touched = self.support.check_route(
+                gates, root, feet, contacts, gz, vz, surfaces, planes, self.ids, self.stage
+            )
+            gate = torch.where(last, held, touched[self.ids, self.stage].any(-1))
         else:
-            immediate = ~last if self.instant_intermediates else None
-        gate = self.support.check(
-            target,
-            root,
-            feet,
-            contacts,
-            gz,
-            vz,
-            surface,
-            planes,
-            touch_only=immediate,
-            single_wheel_touch=self.touch_intermediates,
-        )
+            surface = None if self.surfaces is None else self.surfaces[self.tile, self.stage]
+            if torch.is_tensor(self.instant_intermediates):
+                immediate = ~last & self.instant_intermediates
+            else:
+                immediate = ~last if self.instant_intermediates else None
+            gate = self.support.check(
+                self.gate, root, feet, contacts, gz, vz, surface, planes,
+                touch_only=immediate, single_wheel_touch=self.touch_intermediates,
+            )
         # Keep the support history independent of the current distance to the waypoint.
         if self.radii is not None:
             if goal_distance is None:
                 goal_distance = (self.goal() - root)[:, :2].norm(dim=-1)
             near = goal_distance <= self.goal_radius
-            # Stone and slanted-deck targets represent the entire landing surface.
-            gate &= near | (~last & self.touch_intermediates)
+            # Hidden gates are physical surfaces, never a radius around an invisible waypoint.
+            gate &= near | (~last if self.final_goal_only else ~last & self.touch_intermediates)
         flags = physical_failures(
             self,
             root,
@@ -205,11 +241,27 @@ class Course:
         )
         unsafe = torch.stack(list(flags.values())).any(0)
         gate &= alive & ~unsafe
+        if self.stop_speed is not None:
+            if speed_xy is None:
+                raise ValueError("Final stop requires the measured horizontal speed")
+            # Track arrival with valid support separately from the speed requirement.
+            self.reached_finish |= gate & last
+            # The stop and support windows run concurrently. No credit before entering the final radius.
+            stopped = last & near & alive & ~unsafe & (speed_xy < self.stop_speed)
+            self.stop_ticks = (self.stop_ticks + 1) * stopped
+            gate &= ~last | (self.stop_ticks >= self.c.course.hold_steps)
         win = gate & last
         flags["timeout"] = (steps >= round(self.c.timeout / DT)) & ~win
         failed = alive & (unsafe | flags["timeout"])
         gate &= ~failed
         self.stage += (gate & ~win).long()
+        if self.wheel_history is not None:
+            # After advancing, every passed region remains eligible, including the one just touched.
+            passed = self.region_index < self.stage[:, None]
+            valid = passed & (alive & ~failed & ~win)[:, None]
+            first = touched[:, :-1] & valid[..., None] & ~self.wheel_history
+            self.wheel_history |= first
+            self.new_wheels = first.sum(dim=(1, 2))
         self.support.age[gate] = 0
         self.support.window[gate] = False
         return gate, win, failed, {k: v & alive for k, v in flags.items()}

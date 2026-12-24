@@ -4,7 +4,9 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
-from go2w_nav.planner.config import ARCHIVE_VERSION, GAIT3_VERSION, PROFILE_NAMES, VERSION, PlannerConfig, resolve_run
+from go2w_nav.planner.config import (
+    ARCHIVE_VERSION, GAIT3_VERSION, PREVIOUS_GAIT_VX_LIMIT, PROFILE_NAMES, VERSION, PlannerConfig, resolve_run,
+)
 from go2w_nav.planner.skill_interface.gait3 import GAIT3_HASHES, GAIT3_SKILL_NAMES
 
 # Display order also determines the columns of the combined Isaac Lab terrain.
@@ -184,12 +186,17 @@ def policy(path, name, iteration, args, mixed=None):
     # A shared actor stays loaded across terrain changes. Check each route before first use.
     # Old checkpoints have the same network shape but mapped Climb to 0.5–1.0 m/s.
     for settings in configs.values():
+        settings.setdefault("gait_vx_max", PREVIOUS_GAIT_VX_LIMIT)
         settings.setdefault("climb_vx_max", 1.0)
         course = settings.setdefault("course", {})
         course.setdefault("navigation_version", 1)
+        course.setdefault("final_stop_speed", None)
+        course.setdefault("strict_finish", False)
+        course.setdefault("terminate_pit_contacts", True)
         course.pop("explore_fraction", None)
         reward = settings.setdefault("reward", {})
         reward.pop("skill_switch", None)
+        reward.setdefault("pit_wall", 0.0)
         if "power" not in reward:
             reward.setdefault("power", 0.0)
             reward.setdefault("angular_pitch", reward.get("angular", 0.02))
@@ -204,6 +211,7 @@ def policy(path, name, iteration, args, mixed=None):
         rewards[terrain] = trained.reward
         expected = replace(
             profile(terrain, args),
+            gait_vx_max=cfg.gait_vx_max,
             climb_vx_max=cfg.climb_vx_max,
             skill_set=cfg.skill_set,
             pointcloud_dr=trained.pointcloud_dr,
@@ -215,6 +223,9 @@ def policy(path, name, iteration, args, mixed=None):
             expected.course,
             navigation_version=cfg.course.navigation_version,
             goal_radii=cfg.course.goal_radii,
+            final_stop_speed=cfg.course.final_stop_speed,
+            strict_finish=cfg.course.strict_finish,
+            terminate_pit_contacts=cfg.course.terminate_pit_contacts,
         )
         if trained != expected:
             raise ValueError(f"Training profile differs from this replay world for {terrain}")
@@ -235,6 +246,7 @@ def policy(path, name, iteration, args, mixed=None):
         model.cmd_dims = model.cmd_dims[:1]
         model.cmd_heads = model.cmd_heads[:count]
         model.log_std = model.log_std[:count]
+    model.gait_vx_max = cfg.gait_vx_max
     model.climb_vx_max = cfg.climb_vx_max
     model.replay_course = cfg.course
     model.replay_rewards = rewards

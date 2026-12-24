@@ -2,7 +2,7 @@
 
 import math
 
-from go2w_nav.planner.config import CLIMB_VX_MAX
+from go2w_nav.planner.config import CLIMB_VX_MAX, GAIT_VX_LIMIT
 
 from .climb import climb_command
 from .gait import gait_bounds, gait_command
@@ -16,9 +16,9 @@ GAIT_PROPRIO_DIM = 67
 GAIT_REMAINING_INDEX = GAIT_PROPRIO_DIM - 8  # Remaining time, six gait parameters, busy flag.
 
 
-def command_tensors(reference, legacy=False, *, archive_jump=False):
+def command_tensors(reference, legacy=False, *, archive_jump=False, gait_vx_max=GAIT_VX_LIMIT):
     """Allocate immutable command constants once on the executor's device/dtype."""
-    low, high = gait_bounds(reference, legacy)
+    low, high = gait_bounds(reference, legacy, gait_vx_max=gait_vx_max)
     return {
         "gait_low": low,
         "gait_high": high,

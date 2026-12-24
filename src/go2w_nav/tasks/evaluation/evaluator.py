@@ -68,7 +68,7 @@ def evaluate(env, model, args, app):
             allowed = env.skills.allowed()
             busy = env.skills.busy.clone()
             if args.calibrate:
-                skill, command = probe(args.calibrate, allowed)
+                skill, command = probe(args.calibrate, allowed, gait_vx_max=env.config.gait_vx_max)
             else:
                 action = model.sample(obs, allowed, deterministic=args.eval_mode == "mean")
                 skill, command = action["skill"], action["command"]

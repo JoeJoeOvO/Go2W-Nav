@@ -21,7 +21,7 @@ LEGACY_NARROW_Y = ((0.12, 0.12), (0.30, 0.30), (0.55, 0.50), (0.80, 0.75), (1.00
 NARROW_Y = ((0.15, 0.15), (0.40, 0.40), (0.70, 0.70), (0.90, 0.90), (1.05, 1.05), (1.20, 1.15))
 
 
-def navigation_bounds(terrain, version=2):
+def navigation_bounds(terrain, version=3):
     if terrain == "flat":
         from ..terrains.flat import LATERAL
 
@@ -63,8 +63,8 @@ def sample_endpoints(terrain, bounds, edge, gates):
     return torch.stack((x, y, heading), -1), goals
 
 
-def sample_route(terrain, bounds, edge, gates, *, summit_half_width=None):
-    """Sample the spawn and all targets together, in the same lane frame as support."""
+def sample_route(terrain, bounds, edge, gates, *, final_goal_only, summit_half_width=None):
+    """Sample the spawn and exit. Only historical routes need intermediate waypoints."""
     dx, dy, yaw, gy, near, far, bearing, inner, approach, crossing = bounds.unbind(-1)
     u = torch.rand((len(edge), 7), device=edge.device)
     if terrain in ("gap", "slanted_landing"):
@@ -84,19 +84,20 @@ def sample_route(terrain, bounds, edge, gates, *, summit_half_width=None):
     xmax = torch.maximum(end + far, gates[:, -1, 0] + 0.12)
     exit_x = torch.lerp(xmin, xmax, u[:, 2])
     goals = torch.zeros_like(gates[:, :, :3])
+    goals[:, :, 0] = gates[:, :, 0]
     goals[:, :, 2] = gates[:, :, 1]
     goals[:, -1, 0] = exit_x
     ymin, ymax = -gy, gy
     if terrain in ("gap", "slanted_landing"):
         lateral = (exit_x - x) * torch.deg2rad(crossing).tan()
         ymin, ymax = torch.maximum(ymin, y - lateral), torch.minimum(ymax, y + lateral)
-    elif terrain == "boulder":
+    elif not final_goal_only and terrain == "boulder":
         from ..terrains.boulder import WHEEL_MARGIN
 
         room = (gates[:, 0, 3] - gates[:, 0, 2]) / 2 - WHEEL_MARGIN
         goals[:, 0, 0] = gates[:, 0, 0] + (2 * u[:, 3] - 1) * torch.minimum(inner, room)
         goals[:, 0, 1] = (2 * u[:, 4] - 1) * torch.minimum(gy, summit_half_width - WHEEL_MARGIN)
-    elif terrain in ("high_platform", "low_pass"):
+    elif not final_goal_only and terrain in ("high_platform", "low_pass"):
         goals[:, 0, 0] = gates[:, 0, 0] + (2 * u[:, 3] - 1) * inner
         inner_y = gy if terrain == "high_platform" else gy * 0.75
         first_y = (2 * u[:, 4] - 1) * inner_y
@@ -105,7 +106,8 @@ def sample_route(terrain, bounds, edge, gates, *, summit_half_width=None):
         ymin, ymax = torch.maximum(ymin, first_y - lateral), torch.minimum(ymax, first_y + lateral)
     goals[:, -1, 1] = torch.lerp(ymin, ymax, u[:, 5])
 
-    heading = sample_heading(x, y, goals, yaw, bearing, u[:, 6])
+    visible = goals[:, -1:] if final_goal_only else goals
+    heading = sample_heading(x, y, visible, yaw, bearing, u[:, 6])
     return torch.stack((x, y, heading), -1), goals
 
 

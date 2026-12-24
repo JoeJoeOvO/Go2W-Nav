@@ -38,6 +38,8 @@ GAIT3_VERSION = "go2w-gait3-climb-v4/10hz/65+3/6-6-6-3"
 VALID_SKILL_SETS = ("default", "gait3")
 DT = 0.02
 SUBSTEPS = 5
+GAIT_VX_LIMIT = 1.5
+PREVIOUS_GAIT_VX_LIMIT = 2.0
 CLIMB_VX_MAX = 1.5
 LEVELS = 6
 
@@ -52,8 +54,8 @@ def planner_version(skill_set: str = "default", *, archive_jump: bool = False) -
 class Rewards:
     progress: float = 0.5
     legacy_speed_terms: bool = False
-    intermediate: float = 5.0
-    finish: float = 20.0
+    intermediate: float = 0.4
+    finish: float = 3.0
     failure: float = 5.0
     time: float = 0.2
     load: float = 0.1
@@ -65,6 +67,7 @@ class Rewards:
     impact_threshold: float = 1.5
     base_collision: float = 0.0
     leg_collision: float = 0.0
+    pit_wall: float = 2.5  # Maximum cost per second across all four wheels.
 
 
 @dataclass
@@ -73,19 +76,33 @@ class CourseConfig:
     promote_wins: int = 6
     demote_wins: int = 2
     hold_steps: int = 15
-    support_steps: int = 10
+    support_steps: int = 10  # Only used by non-strict gates in historical runs.
     # Horizontal root-to-goal distance in metres. None preserves legacy area-only scoring.
-    goal_radii: list[float] | None = field(default_factory=lambda: [0.80, 0.70, 0.60, 0.50, 0.40, 0.30])
+    goal_radii: list[float] | None = field(default_factory=lambda: [0.80, 0.65, 0.50, 0.40, 0.30, 0.20])
     # V1 used narrower sampling, sideways bridge starts and held intermediate gates.
-    navigation_version: int = 2
+    # V2 exposed successive waypoints. V3 exposes only the exit and scores physical gates.
+    navigation_version: int = 3
+    # Horizontal speed in m/s. None is reserved for legacy arrival-only checkpoints.
+    final_stop_speed: float | None = 0.2
+    strict_finish: bool = True
+    terminate_pit_contacts: bool = False
 
     def validate(self):
         counts = (self.window_size, self.promote_wins, self.demote_wins, self.hold_steps, self.support_steps)
         if any(type(v) is not int for v in counts):
             raise ValueError("Course counts must be integers")
-        if type(self.navigation_version) is not int or self.navigation_version not in (1, 2):
-            raise ValueError("navigation_version must be 1 or 2")
+        if type(self.navigation_version) is not int or self.navigation_version not in (1, 2, 3):
+            raise ValueError("navigation_version must be 1, 2 or 3")
+        if type(self.strict_finish) is not bool:
+            raise ValueError("strict_finish must be a boolean")
+        if type(self.terminate_pit_contacts) is not bool:
+            raise ValueError("terminate_pit_contacts must be a boolean")
         radii = self.goal_radii
+        speed = self.final_stop_speed
+        if speed is not None and (
+            type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0 or radii is None
+        ):
+            raise ValueError("final_stop_speed requires a positive speed and configured goal radii")
         if radii is not None and (
             not isinstance(radii, (list, tuple))
             or len(radii) != LEVELS
@@ -149,6 +166,7 @@ def resolve_run(terrain, path, saved):
         reward.pop("skill_switch", None)
         reward.setdefault("base_collision", 0.0)
         reward.setdefault("leg_collision", 0.0)
+        reward.setdefault("pit_wall", 0.0)
         reward.setdefault("leg_vel", 0.0)
         reward.setdefault("power", 0.0)
         reward.setdefault("angular_pitch", reward.get("angular", 0.02))
@@ -167,8 +185,12 @@ def resolve_run(terrain, path, saved):
             )
         settings.setdefault("course", {}).setdefault("goal_radii", None)
         settings["course"].setdefault("navigation_version", 1)
+        settings["course"].setdefault("final_stop_speed", None)
+        settings["course"].setdefault("strict_finish", False)
+        settings["course"].setdefault("terminate_pit_contacts", True)
         settings["course"].pop("explore_fraction", None)
         settings.setdefault("legacy_skill_commands", True)
+        settings.setdefault("gait_vx_max", PREVIOUS_GAIT_VX_LIMIT)
         settings.setdefault("climb_vx_max", 1.0)  # Checkpoints predating the wider command range.
         settings.setdefault("randomize_navigation", False)
         settings.setdefault("disable_jump", False)
@@ -198,6 +220,10 @@ def resolve_run(terrain, path, saved):
                 settings[key] = {**settings.get(key, {}), **deepcopy(value)}
             else:
                 settings[key] = value
+    if settings["course"].get("final_stop_speed") is None:
+        raise ValueError("New Planner runs require final_stop_speed")
+    if settings["course"].get("strict_finish") is not True:
+        raise ValueError("New Planner runs require strict_finish")
     ppo = {**read_mapping(CONFIG_ROOT / "ppo.yaml"), **settings.pop("ppo", {})}
     return settings, ppo
 
@@ -223,6 +249,7 @@ class PlannerConfig:
     disable_jump: bool = False
     disable_climb: bool = False
     rolling_hold: float = 0.4
+    gait_vx_max: float = GAIT_VX_LIMIT
     climb_vx_max: float = CLIMB_VX_MAX
     pointcloud_dr: bool = False
     vision_delay_min_steps: int = -1
@@ -253,6 +280,11 @@ class PlannerConfig:
             }
         )
 
+    def validate_training(self):
+        self.validate()
+        if self.skill_set != "default" or self.disable_jump or self.disable_climb:
+            raise ValueError("Planner training requires V3 Gait + Climb with no skill masks")
+
     def validate(self):
         if self.terrain not in TERRAINS or self.split not in SPLITS:
             raise ValueError("Select one terrain and one layout split")
@@ -264,6 +296,8 @@ class PlannerConfig:
         if (lo, hi) != (-1, -1) and not 0 <= lo <= hi <= SUBSTEPS:
             raise ValueError("Delivery delay must be 0..5 low-level ticks")
 
+        if self.gait_vx_max not in (GAIT_VX_LIMIT, PREVIOUS_GAIT_VX_LIMIT):
+            raise ValueError("gait_vx_max must be 1.5 m/s or 2.0 m/s for archived checkpoints")
         if isinstance(self.climb_vx_max, bool) or self.climb_vx_max not in (1.0, CLIMB_VX_MAX):
             raise ValueError("climb_vx_max must match the original 1.0 or current 1.5 m/s interface")
         self.course.validate()
@@ -289,6 +323,8 @@ class PlannerConfig:
                 continue
             if type(val) not in (int, float) or not math.isfinite(val):
                 raise ValueError(f"Invalid reward {key}")
+        if self.reward.pit_wall < 0:
+            raise ValueError("pit_wall must be non-negative")
         shapes = {
             "gap": {"widths", "depth"},
             "high_platform": {"heights"},

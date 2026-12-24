@@ -194,6 +194,7 @@ class ReplayPanel:
                     self.env.skills.set_skill_set(target_set, archive_jump=archive_jump)
                     self.telemetry.close()
                     self.telemetry = ReplayTelemetry(self.env.skills)
+                self.env.skills.set_gait_vx_max(self.model.gait_vx_max)
                 self.env.skills.climb_vx_max = self.model.climb_vx_max
                 self.note = "Ready"
                 print("Loaded", entries[self.step], flush=True)

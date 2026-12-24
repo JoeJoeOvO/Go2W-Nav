@@ -11,7 +11,6 @@ from go2w_nav.planner.config import (
     DT,
     SUBSTEPS,
     TERRAINS,
-    VALID_SKILL_SETS,
     CourseConfig,
     PlannerConfig,
     planner_version,
@@ -52,10 +51,7 @@ def main(play=False):
     )
     p.add_argument("--pointcloud-dr", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--vision-delay", nargs=2, type=int, metavar=("MIN", "MAX"))
-    p.add_argument("--skill-set", choices=VALID_SKILL_SETS, help="Frozen skill library ('default' 3-skill or 'gait3' 4-skill)")
     p.add_argument("--categorical-gait", action="store_true")
-    p.add_argument("--disable-jump", action="store_true", help="Mask out Jump skill (allow only Gait and Climb)")
-    p.add_argument("--disable-climb", action="store_true", help="Mask out Climb skill")
     p.add_argument("--no-scan-delta", action="store_true")
     p.add_argument("--level", "--eval-level", type=int, choices=range(6))
     p.add_argument("--nav-level", type=int, choices=range(6), help="Set navigation sampling and radius for evaluation")
@@ -85,10 +81,7 @@ def main(play=False):
         args.calibrate
         or args.terrain
         or args.config
-        or args.skill_set
         or args.categorical_gait
-        or args.disable_jump
-        or args.disable_climb
         or args.no_scan_delta
     ):
         p.error("Checkpoint determines the terrain and architecture")
@@ -164,14 +157,8 @@ def main(play=False):
                 setattr(cfg, name, getattr(args, name))
         if args.vision_delay is not None:
             cfg.vision_delay_min_steps, cfg.vision_delay_max_steps = args.vision_delay
-        if args.skill_set is not None:
-            cfg.skill_set = args.skill_set
         if args.categorical_gait:
             cfg.categorical_gait = True
-        if args.disable_jump:
-            cfg.disable_jump = True
-        if args.disable_climb:
-            cfg.disable_climb = True
         if args.no_scan_delta:
             cfg.scan_delta = False
         if args.level is not None:
@@ -193,7 +180,10 @@ def main(play=False):
             raise ValueError("Restore each rank with its original environment count")
         if not args.evaluate and cfg.split != "train":
             raise ValueError("Training requires the train split")
-        cfg.validate()
+        if args.evaluate:
+            cfg.validate()
+        else:
+            cfg.validate_training()
         args.ppo = {k: getattr(args, k) for k in defaults}
         enabled_names = (
             ARCHIVE_SKILL_NAMES

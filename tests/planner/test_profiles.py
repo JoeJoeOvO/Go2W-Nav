@@ -19,6 +19,7 @@ from go2w_nav.tasks.terrains import generate
 def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     cfg = asdict(PlannerConfig(terrain=terrain))
     del cfg["geometry"], cfg["course"], cfg["randomize_navigation"], cfg["legacy_skill_commands"]
+    del cfg["reward"]["pit_wall"]
     original = {"config": cfg, "ppo": DEFAULTS}
     settings, ppo = resolve_run(terrain, None, None)
     frozen, old_ppo = resolve_run(None, None, original)
@@ -39,9 +40,17 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     assert not legacy.randomize_navigation and legacy.legacy_skill_commands
     current.randomize_navigation = False
     current.legacy_skill_commands = True
-    assert current.course.goal_radii == [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]
-    assert current.course.navigation_version == 2 and legacy.course.navigation_version == 1
+    assert current.course.goal_radii == [0.8, 0.65, 0.5, 0.4, 0.3, 0.2]
+    assert current.course.navigation_version == 3 and legacy.course.navigation_version == 1
     current.course.navigation_version = 1
+    assert current.course.final_stop_speed == 0.2 and legacy.course.final_stop_speed is None
+    assert current.course.strict_finish and not legacy.course.strict_finish
+    assert not current.course.terminate_pit_contacts and legacy.course.terminate_pit_contacts
+    assert current.reward.pit_wall == 2.5 and legacy.reward.pit_wall == 0
+    current.reward.pit_wall = 0.0
+    current.course.terminate_pit_contacts = True
+    current.course.strict_finish = False
+    current.course.final_stop_speed = None
     current.course.goal_radii = None
     assert (
         current.reward.power == 0.2
@@ -61,6 +70,20 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
 def test_invalid_slope_angles(angles):
     with pytest.raises(ValueError, match="angles_deg"):
         PlannerConfig(terrain="hf_pyramid_slope", geometry={"angles_deg": angles}).validate()
+
+
+def test_gait_speed_and_radii_follow_checkpoint_on_resume():
+    settings, ppo = resolve_run("gap", None, None)
+    cfg = PlannerConfig.from_mapping(settings)
+    assert cfg.gait_vx_max == 1.5
+    saved = dict(config=asdict(cfg), ppo=ppo)
+    assert PlannerConfig.from_mapping(resolve_run(None, None, saved)[0]) == cfg
+    del saved["config"]["gait_vx_max"]
+    saved["config"]["course"]["goal_radii"] = [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]
+    old = PlannerConfig.from_mapping(resolve_run(None, None, saved)[0])
+    assert old.gait_vx_max == 2.0
+    assert old.course.goal_radii == saved["config"]["course"]["goal_radii"]
+    assert "gait_vx_max" not in saved["config"]
 
 
 def test_climb_speed_limit_round_trips_and_old_checkpoints_keep_their_range():
@@ -130,7 +153,7 @@ ppo:
     settings, ppo = resolve_run(None, path, None)
     cfg = PlannerConfig.from_mapping(settings)
     cfg.validate()
-    assert cfg.reward.finish == 13 and cfg.reward.intermediate == 5
+    assert cfg.reward.finish == 13 and cfg.reward.intermediate == 0.4
     course = Course(cfg, torch.arange(1))
     course.reset(torch.arange(1), torch.arange(1), torch.arange(1))
     meshes, _ = generate(
@@ -192,3 +215,35 @@ def test_base_collision_cost_for_new_and_saved_runs():
     restored, _ = resolve_run(None, None, {"config": settings, "ppo": ppo})
     assert PlannerConfig.from_mapping(restored).reward.base_collision == 0.0
     assert "base_collision" not in settings["reward"]
+
+
+@pytest.mark.parametrize("overrides", [{"skill_set": "gait3"}, {"disable_climb": True}, {"disable_jump": True}])
+def test_training_only_accepts_dual_planner(overrides):
+    PlannerConfig(terrain="flat").validate_training()
+    with pytest.raises(ValueError, match="V3 Gait"):
+        PlannerConfig(terrain="flat", **overrides).validate_training()
+
+
+def test_v4_checkpoint_only_for_evaluation(tmp_path):
+    from go2w_nav.algorithms.common.checkpoint import load
+    from go2w_nav.planner.skill_interface.gait3 import GAIT3_HASHES
+
+    path = tmp_path / "v4.pt"
+    torch.save(dict(version=config.GAIT3_VERSION, skills=GAIT3_HASHES), path)
+    with pytest.raises(ValueError, match="V4"):
+        load(path)
+    assert load(path, evaluation=True)["version"] == config.GAIT3_VERSION
+
+
+def test_new_runs_require_strict_finish(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("course: {strict_finish: false}")
+    with pytest.raises(ValueError, match="strict_finish"):
+        resolve_run("flat", path, None)
+
+
+def test_new_runs_require_stop(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("course: {final_stop_speed: null}")
+    with pytest.raises(ValueError, match="final_stop_speed"):
+        resolve_run("flat", path, None)

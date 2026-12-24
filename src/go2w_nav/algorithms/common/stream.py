@@ -12,13 +12,12 @@ from go2w_nav.planner.skill_interface.contracts import CMD_DIMS
 
 
 class OptionStream:
-    def __init__(self, observation, occ_packed, gamma=0.99, max_ticks=32, *, max_cmd=None, num_skills=None):
+    def __init__(self, observation, occ_packed, gamma=0.99, max_ticks=32):
         n = len(observation["proprio"])
         device = observation["proprio"].device
         self.gamma = float(gamma)
         self.max_ticks = int(max_ticks)
-        max_cmd = int(max(CMD_DIMS) if max_cmd is None else max_cmd)
-        n_skills = len(CMD_DIMS) if num_skills is None else int(num_skills)
+        max_cmd = max(CMD_DIMS)
         self.pending = {
             "proprio": torch.zeros_like(observation["proprio"]),
             "goal": torch.zeros_like(observation["goal"]),
@@ -29,7 +28,7 @@ class OptionStream:
             "command_mask": torch.zeros(n, max_cmd, dtype=torch.bool, device=device),
             "log_prob": torch.zeros(n, device=device),
             "value": torch.zeros(n, device=device),
-            "allowed": torch.zeros(n, n_skills, dtype=torch.bool, device=device),
+            "allowed": torch.zeros(n, len(CMD_DIMS), dtype=torch.bool, device=device),
         }
         self.active = torch.zeros(n, dtype=torch.bool, device=device)
         self.total = torch.zeros(n, device=device)
