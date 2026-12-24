@@ -25,7 +25,7 @@ SKILL_NAMES_V4 = ('rolling', 'trot', 'bound', 'climb')
 HEAD_KEYS_V4 = ('rolling_mean', 'trot_mean', 'bound_mean', 'climb_mean')
 
 
-def decode(skill, u):
+def decode(skill, u, *, gait_vx_max=2.0):
     u = vector(u, 12).clip(-1, 1)
     cmd = np.zeros(12, dtype='f')
     if skill == 1:
@@ -33,6 +33,9 @@ def decode(skill, u):
         cmd[2] = F(math.pi) * u[2]
     elif skill == 0:
         cmd[:10] = LOW + (u[:10] + 1) * (HIGH - LOW) / 2
+        if gait_vx_max != 2.0:
+            limit = F(gait_vx_max)
+            cmd[0] = -limit + (u[0] + F(1)) * (F(2) * limit) / F(2)
         cmd[10:] = u[10:] * F(math.pi / 9)
         if u[8] > THRESHOLD:
             cmd[4:10] = [2.5, 0, 0, 0, 1, 0]
@@ -83,7 +86,10 @@ class History:
     abi = "go2w-gait-climb-v3/10hz/67+3/12-3"
     skill_names = SKILL_NAMES_V3
 
-    def __init__(self):
+    def __init__(self, *, gait_vx_max=2.0):
+        if gait_vx_max not in (1.5, 2.0):
+            raise ValueError("unsupported Gait forward range")
+        self.gait_vx_max = float(gait_vx_max)
         self.skill = 0
         self.cmd = np.zeros(12, dtype='f')
         self.cmd[[3, 4, 8]] = [.34, 2.5, 1]
@@ -107,7 +113,7 @@ class History:
         self.select(skill, u)
 
     def select(self, skill, u):
-        command = decode(skill, u)
+        command = decode(skill, u, gait_vx_max=self.gait_vx_max)
         if skill == 1:
             if self.remaining > 1e-6:
                 raise ValueError('Gait hold active')

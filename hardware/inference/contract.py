@@ -25,7 +25,11 @@ class _V4Rewards(Rewards):
 
 def _deployment_config(values, is_v4):
     if not is_v4:
-        return PlannerConfig.from_mapping(values)
+        # Missing fields identify published pre-stop V3 checkpoints.
+        course = dict(values["course"])
+        course.setdefault("final_stop_speed", None)
+        course.setdefault("strict_finish", False)
+        return PlannerConfig.from_mapping(dict(values, course=course, gait_vx_max=values.get("gait_vx_max", 2.0)))
     # Keep the original checkpoint intact for its configuration digest.
     fields = dict(values)
     require(fields.pop("skill_set", None) == "gait3", "V4 skill set")
@@ -113,13 +117,17 @@ def validate(saved, *, abi=None):
             require(type(cfg.get(key)) is type(expected) and cfg[key] == expected, key)
     parsed = _deployment_config(cfg, is_v4)
     parsed.validate()
-    require(cfg.get("course", {}).get("navigation_version") == 2, "navigation version")
+    if not is_v4:
+        require(parsed.skill_set == "default" and not parsed.disable_climb and not parsed.disable_jump,
+                "V3 requires both unmasked Gait and Climb")
+    require(cfg.get("course", {}).get("navigation_version") in (2, 3), "navigation version")
     require(type(saved.get("mixed16", False)) is bool, "mixed flag")
     if saved.get("mixed16"):
         _validate_mixed_profiles(parsed, saved)
     else:
         require("terrain_configs" not in saved, "unexpected mixed profiles")
     require(type(saved["iteration"]) is int and saved["iteration"] >= 0, "iteration")
+    return parsed
 
 
 def load_planner(data, expected_hash, *, abi=None):
@@ -127,7 +135,7 @@ def load_planner(data, expected_hash, *, abi=None):
     digest = hashlib.sha256(data).hexdigest()
     require(digest == expected_hash, "Planner SHA-256")
     saved = torch.load(io.BytesIO(data), map_location="cpu", weights_only=True)
-    validate(saved, abi=abi)
+    parsed = validate(saved, abi=abi)
     require(saved["iteration"] > 0, "test fixture")
     is_v4 = saved["version"] == ABI_V4
     model = NavigationActorCritic(4, skill_set=("gait3" if is_v4 else "default"))
@@ -147,4 +155,10 @@ def load_planner(data, expected_hash, *, abi=None):
         sha256=digest,
         config_sha256=hashlib.sha256(config_bytes).hexdigest(),
     )
+    if not is_v4:
+        info.update(gait_vx_max=float(parsed.gait_vx_max),
+                    navigation_version=parsed.course.navigation_version,
+                    final_stop_speed=parsed.course.final_stop_speed,
+                    strict_finish=parsed.course.strict_finish,
+                    hold_steps=parsed.course.hold_steps)
     return model.eval().requires_grad_(False), info

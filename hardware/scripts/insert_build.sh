@@ -80,6 +80,11 @@ echo Verified $entry/onboard.py
 
 # Publish only after all components and the detached launcher have verified.
 # Never overwrite an unknown file, switch while a trial is live or start a trial.
+# Stage a local binding, but publish it only after the remote shortcut is confirmed.
+[[ ! -L loop.local && ( ! -e loop.local || ( -f loop.local && -O loop.local ) ) ]] || exit 3
+binding=$(mktemp .loop.XXXXXXXX.local)
+trap 'rm -f -- "$known" "$binding"' EXIT
+printf '%s\n' "$trt_pkg" >"$binding"
 shortcut_sha=$(flat_loop_script | sha256sum | cut -d' ' -f1)
 flat_loop_script | lio_ssh "
 set -euo pipefail
@@ -101,3 +106,4 @@ chmod 700 \"\$tmp\"
 mv -Tf -- \"\$tmp\" loop.sh
 echo 'Verified /home/unitree/Go2W-Parkour/loop.sh'
 "
+mv -Tf -- "$binding" loop.local

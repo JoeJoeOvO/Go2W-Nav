@@ -213,7 +213,9 @@ def load_native_sim_lib() -> ct.CDLL:
         ct.c_void_p, ct.POINTER(ct.c_int64),
     ]
     lib.sim_slot_poll.restype = ct.c_int
-    lib.sim_slot_reply.argtypes = [ct.c_void_p, ct.c_int64, ct.c_uint, ct.c_void_p, ct.c_int]
+    lib.sim_motion_detail.argtypes = [ct.c_void_p, ct.c_char_p, ct.c_int]
+    lib.sim_motion_detail.restype = ct.c_int
+    lib.sim_slot_reply.argtypes = [ct.c_void_p, ct.c_int64, ct.c_uint, ct.c_void_p, ct.c_int, ct.c_uint]
     lib.sim_slot_reply.restype = ct.c_int
     lib.sim_trip.argtypes = [ct.c_void_p, ct.c_int64, ct.c_char_p]
     lib.sim_trip.restype = None
@@ -315,13 +317,20 @@ class NativeSimSession:
         )
         return int(token), self._fb_buf[0].copy(), meta
 
-    def slot_reply(self, now_ns: int, token: int, phys_target: np.ndarray | None, parked: bool) -> bool:
+    def motion_detail(self) -> str | None:
+        buf = ct.create_string_buffer(4096)
+        size = self.lib.sim_motion_detail(self.handle, buf, len(buf))
+        if not 0 <= size < len(buf):
+            raise RuntimeError("invalid native motion detail length")
+        return buf.value.decode("ascii") if size else None
+
+    def slot_reply(self, now_ns: int, token: int, phys_target: np.ndarray | None, parked: bool, skill: int = 0) -> bool:
         if parked:
             ptr = None
         else:
             arr = np.ascontiguousarray(phys_target, dtype=np.float32)
             ptr = arr.ctypes.data
-        return self.lib.sim_slot_reply(self.handle, int(now_ns), int(token), ptr, 1 if parked else 0) == 0
+        return self.lib.sim_slot_reply(self.handle, int(now_ns), int(token), ptr, 1 if parked else 0, skill) == 0
 
     def trip(self, now_ns: int, reason: str) -> None:
         self.lib.sim_trip(self.handle, int(now_ns), reason.encode("ascii"))

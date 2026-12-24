@@ -6,6 +6,7 @@
 #include <limits>
 #include <vector>
 #include <cstdlib>
+#include <cstdio>
 #include <Eigen/Geometry>
 
 struct Recorder {
@@ -28,10 +29,14 @@ struct Recorder {
     std::deque<Key> keys;
     std::ofstream output;
     int link=-1;
+    bool linked=false;
+    std::string output_path;
+    static constexpr uint64_t segment_frames=3900;
     uint64_t packets=0, unchecked=0, imus=0;
     std::chrono::seconds duration{12};
     V acc=V::Zero();
-    int imu_n=0, frames=0, dropped=0;
+    int imu_n=0, dropped=0;
+    uint64_t frames=0;
     Pose prev;
     M level;
     const M mount=Eigen::AngleAxisd(pi/4,V::UnitY()).toRotationMatrix();
@@ -64,8 +69,14 @@ struct Recorder {
         if(!synthetic) {
             const char* seconds=std::getenv("OCC_SECONDS");
             std::string s=seconds?seconds:"";
-            check(s=="12" || s=="90" || s=="180" || s=="300" || s=="390","diagnostic duration");
-            duration=std::chrono::seconds(std::stoi(s));
+            linked=s=="linked";
+            if(linked){
+                check(link>=0,"live socket required for linked stream");
+                output_path=out;
+            }else{
+                check(s=="12" || s=="90" || s=="180" || s=="300" || s=="390","diagnostic duration");
+                duration=std::chrono::seconds(std::stoi(s));
+            }
         }
         output.open(out,std::ios::binary);
         output.write(synthetic?"G2WSIM01":"G2WOCC01",8);
@@ -204,6 +215,14 @@ struct Recorder {
             put(&count,sizeof count); put(grid.data(),grid.size());
             check(send(link,block.data(),cursor,MSG_DONTWAIT|MSG_NOSIGNAL)==ssize_t(cursor),
                   "OCC listener unavailable");
+        }
+        // Bound disk usage during attended waits. The live sequence never resets.
+        if(linked && frames && frames%segment_frames==0){
+            output.close();
+            check(bool(output) && std::rename(output_path.c_str(),(output_path+".previous").c_str())==0,
+                  "OCC rotation");
+            output.open(output_path,std::ios::binary);
+            output.write("G2WOCC01",8);
         }
         output.write(reinterpret_cast<const char*>(stamps),sizeof stamps);
         output.write(reinterpret_cast<const char*>(pose),sizeof pose);

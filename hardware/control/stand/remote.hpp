@@ -2,11 +2,6 @@
 #include "gate.hpp"
 
 namespace rig {
-// Starts after the motor writer closes. Sensor teardown consumes part of this window.
-constexpr int64_t handback_deadline(int64_t closed_at){
-    return closed_at+600000*ms;
-}
-
 // Outside motor control only. Both directions require separate tap/hold
 // sequences. Timing mistakes discard the gesture, safety faults latch.
 struct RemoteIssue {
@@ -25,8 +20,20 @@ inline RemoteIssue remote_health(const char* why){
     return {337,why};
 }
 
+// Used only after testing L2+B on the original sample. Axis 3 is the
+// analog L2 trigger, not a stick. Preserve invalid/out-of-range readings.
+inline void clear_buttons(Low& copy,unsigned key){
+    auto& pad=copy.wireless_remote();
+    pad[2]=pad[3]=0;
+    if(key&l2){
+        float value;
+        std::memcpy(&value,pad.data()+16,sizeof value);
+        if(std::abs(value)<=1.f)std::memset(pad.data()+16,0,sizeof value);
+    }
+}
+
 struct RemoteRequest {
-    static constexpr int64_t hold_ns=3000*ms;
+    static constexpr int64_t hold_ns=2000*ms;
     int64_t neutral=0,down=0,tapped=0,approved=0,last=0;
     int64_t tap_ms=0,gap_ms=0,hold_ms=0;
     unsigned tick=0,key=0,events=0,reported=0;
@@ -73,7 +80,9 @@ struct RemoteRequest {
             last=neutral=0;
         }
         Low copy=a;
-        if(k==f1)copy.wireless_remote()[2]=0;
+        // Stop was checked on the original bits. Ordinary buttons invalidate
+        // the gesture, never mask a simultaneous feedback or ownership fault.
+        clear_buttons(copy,k);
         Guard health;
         if(context || !health.sample(copy,t)){
             if(!context)context=remote_health(health.reason);
@@ -82,7 +91,14 @@ struct RemoteRequest {
             neutral=last=0;key=k;
             return true;
         }
+        if(k && k!=f1){
+            if(!approved && (down || tapped))reset({316,"other_key"});
+            neutral=0;key=k;
+            if(tick!=a.tick()){last=t;tick=a.tick();}
+            return true;
+        }
         if(last && tick==a.tick()){
+            if(key!=k && key && key!=f1)return true;
             if(key!=k)return cancel({324,"ambiguous_key"});
             return true;
         }
@@ -131,7 +147,6 @@ struct RemoteRequest {
 struct RiseKey {
     bool discarded=false;
     unsigned ignored=0;
-    unsigned late=0;
     int64_t approved_rise=0,neutral_since=0;
 
     bool begin_if_ready(Guard& g,int64_t t,bool sole){
@@ -150,27 +165,18 @@ struct RiseKey {
 
     bool sample(Guard& g,const Low& a,int64_t t){
         const bool pre=g.phase==Gate::prior || g.phase==Gate::vacant || g.phase==Gate::waiting;
-        const auto& p=g.planner;
-        const bool rising=approved_rise && g.phase==Gate::running &&
-                          (p.stage==Planner::rising || p.stage==Planner::ready);
-        const bool expired=approved_rise && g.phase==Gate::running && p.extended_ready &&
-            ((p.stage==Planner::ready && t-p.arm>=p.ready_limit()) ||
-             (p.stage==Planner::returning && p.ready_expired));
-        if(!pre && !rising && !expired)return g.sample(a,t);
+        if(!pre)return g.sample(a,t);
         const auto& pad=a.wireless_remote();
         const unsigned key=pad[2]+256*pad[3];
-        const bool early=pre ? (approved_rise || g.phase!=Gate::waiting || t-g.ready<500*ms)
-                             : (p.stage!=Planner::ready || t-p.arm<500*ms);
-        if(key==f1 && (discarded || early || expired)){
-            if(!discarded){
-                if(expired)++late;
-                else ++ignored;
-            }
+        if((key&stop)==stop)return g.sample(a,t);
+        const bool early=approved_rise || g.phase!=Gate::waiting || t-g.ready<500*ms;
+        if(key && (approved_rise || (key==f1 && (discarded || early)))){
+            if(!discarded)++ignored;
             discarded=true;
             neutral_since=0;
             Low copy=a;
-            copy.wireless_remote()[2]=0;
-            return g.sample(copy,t); // validate all other feedback as usual
+            clear_buttons(copy,key);
+            return g.sample(copy,t);
         }
         const auto previous=g.last;
         if(!g.sample(a,t))return false;

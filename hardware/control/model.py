@@ -16,7 +16,7 @@ def verified_models(
     root=None,
     *,
     backend='auto',
-    planner_name='mixed',
+    planner_name=None,
     require_orin_package=False,
 ):
     from inference import runtime as rt
@@ -49,16 +49,20 @@ def verified_models(
         backend == 'trt'
         or (backend == 'auto' and (root / 'engines.sha256').is_file())
     )
+    meta = rt.package(root) if use_trt else rt.verify_export_bundle(root)
+    layout, skills, _ = rt.layout_for_bundle(meta)
+    planner_name = rt.resolve_planner(meta, planner_name)
+    models = meta['models']
+    spec = models[planner_name]
+    binding = dict(__abi__=meta['abi'], __planner__=planner_name,
+                   __gait_vx_max__=spec.get('gait_vx_max', 2.0),
+                   __navigation_version__=spec.get('navigation_version', 2))
+    required = (*skills.keys(), planner_name)
     if use_trt:
-        meta = rt.package(root)
-        layout, skills, planners = rt.layout_for_abi(meta['abi'])
-        rt.check(planner_name in planners, f'unknown planner {planner_name}')
-        models = meta['models']
         trt = rt.import_trt()
         cuda = rt.Cuda()
         logger = trt.Logger(trt.Logger.WARNING)
         runtime = trt.Runtime(logger)
-        required = (*skills.keys(), planner_name)
         nets = {}
         try:
             for name in required:
@@ -68,20 +72,17 @@ def verified_models(
                 for x, y in vectors:
                     rt.compare(net.infer(x), y)
                 print('verified', name, models[name]['sha256'][:16])
-            nets['__abi__'] = meta['abi']
+            nets.update(binding)
             yield nets
         finally:
             for net in nets.values():
                 if hasattr(net, 'close'):
                     net.close()
     else:
-        meta = rt.verify_export_bundle(root)
-        _, skills, planners = rt.layout_for_abi(meta['abi'])
-        rt.check(planner_name in planners, f'unknown planner {planner_name}')
-        required = (*skills.keys(), planner_name)
-        nets, _ = rt.load_onnx_package(root, model_names=required, verify_fixtures=True)
+        nets, loaded = rt.load_onnx_package(root, model_names=required, verify_fixtures=True)
+        rt.check(loaded == meta, 'bundle changed during load')
         try:
-            nets['__abi__'] = meta['abi']
+            nets.update(binding)
             yield nets
         finally:
             for net in nets.values():

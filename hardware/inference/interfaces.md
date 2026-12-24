@@ -8,7 +8,7 @@
 
 ### V3 默认 ABI（`go2w-gait-climb-v3/10hz/67+3/12-3`）
 
-顺序为 `Gait`、`Climb`（完整部署包固定包含 `gait`, `climb`, `flat`, `mixed` 4 个模型）：
+技能顺序为 `Gait`、`Climb`。指定单个检查点时，包内固定为 `gait`、`climb`、`planner`，通过 `selection` 绑定所选 Planner 和配置摘要。未指定检查点的 V3 发布包仍含下表四个模型，默认选 `mixed`。
 
 | Skill / Planner | 固定 SHA-256 |
 |---|---|
@@ -18,7 +18,7 @@
 | `mixed` | `fcdfc4a783a9cdffe427ef2208063137fb6f7a6c68be4eb6c40125fa059b5e68` |
 
 - 模型交接保留代码提交、训练配置、训练轮次、任务或 Mixed16 全部地形配置、Planner 文件 SHA-256、两份冻结技能及来源、坐标/关节映射版本和独立标定记录。运行摘要返回文件哈希和按排序紧凑 JSON 编码的配置哈希，配置范围为 config、可选 terrain_configs 和 ppo。代码提交和设备标定由交接记录另行绑定。
-- 部署配置要求 scan_delta=true、categorical_gait=false、legacy_skill_commands=false、rolling_hold=0.4、climb_vx_max=1.5、pointcloud_dr=false、延迟上下限均为 −1（按默认关闭解析为零）、navigation_version=2，时间间隔 0.005/0.02/0.1 s。Mixed16 另核对 16 个 profile。缺失 climb_vx_max 的旧配置会被拒绝。
+- 部署配置要求 scan_delta=true、categorical_gait=false、legacy_skill_commands=false、rolling_hold=0.4、climb_vx_max=1.5、pointcloud_dr=false、延迟上下限均为 −1（按默认关闭解析为零）、navigation_version 为 2（依次观察导航点）或 3（只观察终点），时间间隔 0.005/0.02/0.1 s。Mixed16 另核对 16 个 profile。缺失 climb_vx_max 的旧配置会被拒绝。
 
 只从可信项目清单加载经过摘要校验的权重。换模步骤见 [模型部署](README.md)。
 
@@ -70,7 +70,7 @@
 
 两个技能 logits 经 allowed 掩码再取最大，选中分支均值经 tanh，传给执行器的命令宽度补齐到 12。平地程序对 Gait 的前后命令另限至 ±1.5 m/s。下列范围是仿真命令解码，不能推定硬件安全边界。
 
-- Gait 命令依次为 vx ±2 m/s、vy ±1 m/s、wz ±π rad/s、高度 0.22–0.46 m、频率 1.5–4 Hz、三相位、支撑比例、摆腿高度 0–0.10 m、Roll/Pitch 各 ±20°（输入 rad）。Rolling 频率置 2.5，支撑比 1，相位参数、摆高和时钟清零，保持 0.4 s。Trot/Bound 由最近相位模板及受限偏移确定，支撑比 0.5，保持一周期。保持时锁定 [4:10]，只允许 Gait，速度、高度和姿态可改。
+- Gait 命令依次为 vx ±1.5 m/s（历史配置为 ±2 m/s，缺失 gait_vx_max 时按旧值解析）、vy ±1 m/s、wz ±π rad/s、高度 0.22–0.46 m、频率 1.5–4 Hz、三相位、支撑比例、摆腿高度 0–0.10 m、Roll/Pitch 各 ±20°（输入 rad）。Rolling 频率置 2.5，支撑比 1，相位参数、摆高和时钟清零，保持 0.4 s。Trot/Bound 由最近相位模板及受限偏移确定，支撑比 0.5，保持一周期。保持时锁定 [4:10]，只允许 Gait，速度、高度和姿态可改。
 - Climb 目标命令为 vx 0.5–1.5 m/s、vy 恒零、wz ±π rad/s。切入时取上一拍下发的 Gait vx 命令（单位 m/s，未乘观测缩放系数），限幅至 [−1, 1.5] m/s 作为起点。重置后直接切入从 0 开始。自切入首步起，50 Hz 每步最多向目标变化 0.04 m/s，连续选中时沿用上一拍平滑值。双技能执行无需机身线速度估计。
 - [Skill 观测](../../src/go2w_nav/planner/skill_interface/observations.py)由角速度、重力、命令、腿角偏差、关节速度偏差、上次动作组成。公共原始分量先限至 ±100，角速度和关节速度再分别乘 0.2 与 0.05。Gait 命令前四项乘 [2,2,0.25,2]，末尾追加四个时钟，共 66 项。Climb 使用斜坡后的实际速度命令，共 53 项。
 

@@ -8,6 +8,14 @@ from control.parking import CAP, ENTRY, CappedHistory, CappedHistoryV4, Parking,
 from perception.frames import ROW, estimate, validate
 
 
+# Diagnostic tags in MotionRecord. The skill index itself differs between V3 and V4.
+_SKILL_TAGS = {"gait": 1, "climb": 2, "rolling": 3, "trot": 4, "bound": 5}
+
+
+def skill_tag(policy):
+    return _SKILL_TAGS.get(policy.h.skill_names[policy.h.skill], 255)
+
+
 class Inhibit(RuntimeError):
     pass
 
@@ -61,7 +69,7 @@ class Policy:
         nets,
         goal,
         *,
-        planner_name='mixed',
+        planner_name=None,
         cap=CAP,
         goal_radius=ENTRY,
         waypoint_radius=0.55,
@@ -71,7 +79,9 @@ class Policy:
         waypoint_gate_fn=None,
     ):
         self.nets = nets
-        self.planner_name = planner_name
+        self.planner_name = planner_name or nets.get('__planner__', 'mixed')
+        require(self.planner_name == nets.get('__planner__', self.planner_name), 'wrong planner binding')
+        self.final_goal_only = nets.get('__navigation_version__', 2) == 3
         self.abi = _infer_abi(nets)
         arr = np.asarray(goal, dtype=np.float32)
         if arr.ndim == 1:
@@ -91,7 +101,7 @@ class Policy:
         if self.abi == ABI_V4:
             self.h = CappedHistoryV4(cap=self.cap, climb_vx_max=min(1.5, self.cap))
         else:
-            self.h = CappedHistory()
+            self.h = CappedHistory(gait_vx_max=nets.get('__gait_vx_max__', 2.0))
             self.h.cap = self.cap
         self.park = Parking(radius=goal_radius, cap=self.cap, check_elevation=check_elevation)
         self.k = self.stamp = 0
@@ -130,7 +140,8 @@ class Policy:
                     self.waypoint_index += 1
                     self.goal = self.waypoints[self.waypoint_index]
                     self._last_waypoint_advance_stamp = self.stamp
-            rel, delta = geometry(self.goal, pose, b['pose'])
+            # Navigation v3 keeps physical passage checks but hides intermediate targets.
+            rel, delta = geometry(self.waypoints[-1] if self.final_goal_only else self.goal, pose, b['pose'])
             inp = b['data'], rel, delta
 
         is_final_goal = (self.waypoint_index + 1 == len(self.waypoints))

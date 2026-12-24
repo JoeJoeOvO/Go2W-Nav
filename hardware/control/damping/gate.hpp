@@ -39,7 +39,8 @@ struct Packet {
 struct Gate {
     enum Phase { prior, vacant, waiting, pressed, running, latched } phase=prior;
     int64_t last=0,ready=0,edge=0,started=0,sent=0,halt=0;
-    unsigned tick=0,keys=0,writes=0;
+    unsigned tick=0,keys=0;
+    uint64_t writes=0;
     const char* reason="none";
     bool trip(const char* why,int64_t t){
         if(phase!=latched){phase=latched;reason=why;halt=t;}

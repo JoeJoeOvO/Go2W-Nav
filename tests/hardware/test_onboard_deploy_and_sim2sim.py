@@ -452,6 +452,38 @@ int main(int argc, char** argv) {
         }
         assert(free_cells >= 25 && hit_cells == 0);
     }
+    // Linked OCC has no wall-clock cutoff. Require a socket and preserve
+    // sequence numbers when the previous 3900-frame segment rolls over.
+    {
+        const std::string path=occ_path+".linked";
+        setenv("OCC_SECONDS","linked",1);setenv("OCC_FILE",path.c_str(),1);
+        unsetenv("OCC_LINK_FD");
+        bool refused=false;
+        try {Recorder no_socket;no_socket.open(false);}catch(const std::runtime_error&){refused=true;}
+        assert(refused);
+        int pair[2];
+        assert(socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair)==0);
+        setenv("OCC_LINK_FD",std::to_string(pair[0]).c_str(),1);
+        Recorder rec;rec.open(false);
+        assert(rec.linked && rec.link==pair[0]);
+        for(int i=0;i<200;++i)rec.inertial(Imu{{-6.9367,0,6.9367}});
+        rec.scan(Cloud{1000000000ULL});
+        rec.pose(Odom{{{1100000000LL}}, {{{0,0,.35},{1,0,0,0}}}});
+        rec.frames=Recorder::segment_frames;
+        rec.point(CloudPoint{1.0,0,1.0,38000000U,0});
+        rec.scan(Cloud{1100000000ULL});
+        rec.pose(Odom{{{1200000000LL}}, {{{0,0,.35},{1,0,0,0}}}});
+        uint64_t header[5]{};
+        assert(recv(pair[1],header,sizeof header,MSG_DONTWAIT)==ssize_t(sizeof header));
+        assert(header[1]==Recorder::segment_frames+1);
+        rec.finish();
+        for(const auto& f:{path,path+".previous"}){
+            std::ifstream in(f,std::ios::binary);
+            char magic[8]{};in.read(magic,8);
+            assert(std::string(magic,8)=="G2WOCC01");
+        }
+        close(pair[0]);close(pair[1]);
+    }
     std::cout << "custom_cpp_checks=OK\n";
     return 0;
 }
@@ -687,8 +719,8 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
                 return 1
             return -1
 
-        def slot_reply(self, token, values, stopped):
-            assert token == 1 and stopped == 1
+        def slot_reply_tagged(self, token, values, stopped, skill):
+            assert token == 1 and stopped == 1 and skill == 0
             return 0
 
         def slot_veto(self):
@@ -702,6 +734,19 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
     assert shutdown_calls[-1] is True
 
     # Failure / timeout exit must ALSO succeed under Python 3.8 shutdown signature without masking the original Inhibit!
+    class MovingPolicy(FakePolicy):
+        def predict(self, fb, now, rows):
+            self.k += 1
+            self.h = SimpleNamespace(skill_names=("gait", "climb"), skill=1)
+            return np.zeros(16, dtype=np.float32)
+
+    class MovingLib(FakeLibSuccess):
+        def slot_reply_tagged(self, token, values, stopped, skill):
+            assert token == 1 and values and stopped == 0 and skill == 2
+            return 0
+
+    assert service(MovingLib(), MovingPolicy(), FakeSnapshotStream())["decisions"] == 1
+
     class FakeLibMissingConfigure:
         def slot_veto(self):
             pass
@@ -838,6 +883,31 @@ def _make_stand_feedback(now_ns: int, tick: int) -> np.ndarray:
     return fb
 
 
+def test_native_motion_detail_without_model():
+    from control.controller import skill_tag
+    from sim2sim.native_slot import NativeSimSession
+
+    for names, tags in [(("gait", "climb"), (1, 2)), (("rolling", "trot", "bound", "climb"), (3, 4, 5, 2))]:
+        for index, expected in enumerate(tags):
+            assert skill_tag(SimpleNamespace(h=SimpleNamespace(skill_names=names, skill=index))) == expected
+    t = 1000 * MS
+    fb = _make_stand_feedback(t, 1)
+    fb["q"][:12] = [-0.55, 1.3, -2.55, 0.55, 1.3, -2.55] * 2
+    with NativeSimSession() as native:
+        native.arm(t, fb)
+        assert native.motion_detail() is None
+        fb["tick"] = 2
+        fb["dq"][13] = -8.5
+        assert not native.sample(t + 2 * MS, fb)
+        assert native.state()["reason"] == "motion"
+        line = native.motion_detail()
+        assert line.startswith("MOTION_DETAIL code=wheel_speed motor=FL_wheel sdk=13 ")
+        fields = dict(item.split("=", 1) for item in line.split()[1:])
+        assert (fields["actual"], fields["op"], fields["limit"]) == ("8.5", "ge", "8")
+        assert fields["skill"] == "none" and fields["tick"] == "2"
+        assert fields["dq"].split(",")[13] == fields["signed_dq"] == "-8.5"
+
+
 def _make_rows(now_ns: int, x0: float, x1: float, z: float = 0.34) -> np.ndarray:
     rows = np.zeros(2, dtype=ROW)
     rows[0]["scan"] = now_ns - 200 * MS
@@ -856,6 +926,25 @@ def _make_rows(now_ns: int, x0: float, x1: float, z: float = 0.34) -> np.ndarray
     rows[1]["rays"] = 2400
     rows[1]["data"][4, :, :] = 3
     return rows
+
+
+def test_attended_occ_bound_to_consumer(monkeypatch):
+    import control.stream as stream
+
+    calls = []
+    def launch(cmd, **kwargs):
+        fd, = kwargs["pass_fds"]
+        assert kwargs["env"]["OCC_LINK_FD"] == str(fd)
+        assert kwargs["env"]["OCC_ZERO_ONCE"] == "0"
+        assert kwargs["start_new_session"]
+        calls.append(cmd[-1])
+        return SimpleNamespace(poll=lambda: 0, wait=lambda timeout: 0)
+
+    monkeypatch.setattr(stream.subprocess, "Popen", launch)
+    for diagnostic, remote_loop in [(True, True), (False, False), (False, True)]:
+        with stream.live("mock", "mock", diagnostic=diagnostic, remote_loop=remote_loop):
+            pass
+    assert calls == ["12", "180", "linked"]
 
 
 def test_stream_post_recv_clock_and_far_only_rejection():

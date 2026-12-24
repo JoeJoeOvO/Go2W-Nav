@@ -19,7 +19,7 @@ LOGS = ROOT / 'logs/flat'
 SELF = Path(__file__).resolve()
 PYTHON = ROOT / '.venv/bin/python'
 TMUX = ['/usr/bin/tmux', '-f', '/dev/null', '-S', str(BASE / '.flat-tmux')]
-SITE_RISE = 'WAIT_SITE_RISE_F1 factory=ai-w time_limit_s=600'
+SITE_RISE = 'WAIT_SITE_RISE_F1 factory=ai-w time_limit_s=none'
 LOOP = 'remote-rise-loop'
 LOOP_MODES = (LOOP, LOOP + '-zero-session')
 
@@ -175,12 +175,12 @@ def launch(mode):
     check(os.isatty(0) and os.isatty(1), 'operator terminal required')
     print('到场趴稳后按当时朝向设置正前方 3 米目标。确认全程平地，另留停车和偏转余量。')
     print('接管和正常完成后的交还都要先回中松键 1 秒，短按一次 F1 松开，间隔 0.1–3 秒再按住 F1。')
-    print('第二次按住满 3 秒即提交请求，随后松开。单独短按或单独长按不交接。')
-    print('循环待命，每轮确认原厂恢复后，重新等待新的交接手势，10 分钟未接管则退出。')
+    print('第二次按住满 2 秒即提交请求，随后松开。单独短按或单独长按不交接。')
+    print('循环待命，每轮确认原厂恢复后，重新等待新的交接手势。三个待命阶段均无倒计时。')
     print('每轮均须有人值守。离场前确认循环已经退出。')
-    print('接管后自动起立，可能延迟近 20 秒。站稳就绪后最多通电等待 5 分钟，全程保持防护。')
-    print('仅在就绪窗口内完成新的短按才出发。等待超时会收腿，不能补按。')
-    print('正常行走并收腿后，自控制结束起最多等 10 分钟申请交还，超时不自动恢复。')
+    print('接管后自动起立，可能延迟近 20 秒。站稳等待期间电机持续承重，全程保持防护。')
+    print('站稳就绪至少 0.5 秒后单独短按 F1 松开才出发。其他普通按键忽略，L2+B 和故障保护仍有效。')
+    print('正常行走、收腿并结束输出后，等待新的交还手势。请勿无人值守。')
     print('交还原厂可能自动起立。确认按键组合无冲突、现场全程防坠、独立急停有人值守。')
     phrase = 'REMOTE-RISE-3M-LOOP'
     if mode == LOOP + '-zero-session':

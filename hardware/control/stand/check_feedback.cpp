@@ -24,29 +24,29 @@ struct GestureRig {
         assert(!r.approved && r.tapped && r.tap_ms==100);
     }
     void confirm(){
-        tap();repeat(f1,1500);
+        tap();repeat(f1,1000); // 1998 ms elapsed since the first pressed sample
         assert(!r.approved && r.gap_ms==200);
-        assert(feed(f1) && r.confirmed(t) && r.key==f1 && r.hold_ms==3000);
+        assert(feed(f1) && r.confirmed(t) && r.key==f1 && r.hold_ms==2000);
     }
 };
 
 static void remote_checks(){
-    // The original two-minute mark must no longer end handback eligibility.
-    {
+    // Both gesture consumers accept fresh sequences after arbitrarily long idle.
+    for(int minutes:{11,90}){
         GestureRig x;
-        const auto closed=x.t;
-        const auto until=handback_deadline(closed);
-        assert(until-closed==600000*ms);
-        x.t=closed+595000*ms;
+        x.repeat(0,550);
+        x.t+=int64_t(minutes)*60000*ms;
+        assert(x.r.check_time(x.t));
+        x.tap();x.repeat(f1|1,100);x.repeat(f1,1100);
+        assert(!x.r.approved && !x.r.blocked && x.r.issue.code==316);
         x.confirm();
-        assert(x.t<until && x.r.confirmed(x.t));
     }
     for(int scenario=0;scenario<10;scenario++){
         GestureRig x;
         switch(scenario){
             case 0:x.repeat(0,510);x.repeat(f1,3000);assert(x.r.issue.code==311);break;
             case 1:x.tap();x.repeat(0,1501);assert(x.r.issue.code==313);break;
-            case 2:x.tap();x.repeat(f1,1499);x.repeat(0,1);assert(x.r.issue.code==315);break;
+            case 2:x.tap();x.repeat(f1,999);x.repeat(0,1);assert(x.r.issue.code==315);break;
             case 3:x.repeat(f1,2000);assert(x.r.issue.code==310);break;
             case 4:x.repeat(0,510);x.repeat(f1,10);x.repeat(0,1);assert(x.r.issue.code==314);break;
             case 5:x.repeat(0,510);x.repeat(f1,50);x.repeat(0,20);x.repeat(f1,50);
@@ -54,8 +54,8 @@ static void remote_checks(){
             case 6:x.tap();x.repeat(f1,50);x.repeat(0,1);assert(x.r.issue.code==315);break;
             case 7:x.repeat(0,510);x.repeat(f1,50);x.repeat(0,1501);x.repeat(f1,2000);break;
             case 8:assert(x.feed(f1,{342,"not_factory_folded"}));x.repeat(f1,2000);break;
-            case 9:x.repeat(0,510);x.repeat(f1,50);x.repeat(0,100);x.repeat(f1,1499);
-                assert(x.feed(0) && x.r.hold_ms==2998);break;
+            case 9:x.repeat(0,510);x.repeat(f1,50);x.repeat(0,100);x.repeat(f1,999);
+                assert(x.feed(0) && x.r.hold_ms==1998);break;
         }
         assert(!x.r.blocked && !x.r.approved);
         x.confirm(); // timing errors never authorize or terminate the session
@@ -82,10 +82,12 @@ static void remote_checks(){
                 float axis=.5f;std::memcpy(x.a.wireless_remote().data()+4,&axis,4);
                 assert(!x.feed(f1));expected=331;break;
             }
-            case 8:assert(!x.feed(f1|1));expected=332;break;
+            case 8:x.a.motor_state()[0].mode()=0;assert(!x.feed(f1|1));expected=335;break;
             case 9:x.a.bms_state().soc()=9;assert(!x.feed(f1));expected=334;break;
             case 10:x.a.tick()-=2;assert(!x.feed(f1));expected=322;break;
-            case 11:x.repeat(f1,1351);assert(!x.feed(f1));expected=325;break;
+            case 11:
+                x.repeat(f1,851); // 2000 ms to confirm, then 500 ms for the consumer
+                assert(x.r.confirmed(x.t) && !x.feed(f1));expected=325;break;
             case 12:x.a.motor_state()[0].mode()=0;assert(!x.feed(f1));expected=335;break;
             case 13:x.a.imu_state().quaternion()[0]=0;assert(!x.feed(f1));expected=336;break;
             case 14:assert(!x.r.check_time(x.t+20*ms));expected=323;break;
@@ -176,6 +178,7 @@ static void site_rise_checks(){
         };
         Guard g;
         RiseKey key;
+        g.planner.remote_loop=true;
         key.approved_rise=site.approved;
         key.discarded=site.key==f1;
         g.last=site.last;g.tick=site.tick;
@@ -204,7 +207,7 @@ static void site_rise_checks(){
             while(t-site.approved<19998*ms)assert(step(f1));
             assert(!step(0) && !g.writes);continue;
         }
-        for(int i=0;i<310;++i)assert(step(f1) && !g.started);
+        for(int i=0;i<310;++i)assert(step(i==100?1:f1) && !g.started);
         for(int i=0;i<250;++i)assert(step(0) && !g.writes);
         assert(step(0) && g.started==t && g.writes==1);
         if(scenario==6){assert(!step(f1|stop) && g.hard_fault);continue;}
@@ -212,10 +215,23 @@ static void site_rise_checks(){
         assert(g.planner.stage==Planner::ready && !g.planner.edge && !g.planner.steps);
         assert(step(0) && g.planner.stage==Planner::ready && !g.planner.edge);
         if(scenario==7){
-            while(g.planner.stage==Planner::ready)assert(step(0));
-            assert(g.planner.stage==Planner::returning && !g.planner.have);continue;
+            for(int i=0;i<8000;++i)assert(step(0));
+            assert(g.planner.stage==Planner::ready && !g.planner.have);
         }
-        if(scenario==8){assert(!step(f1|1) && !g.planner.have);continue;}
+        if(scenario==8){
+            for(int i=0;i<50;++i)assert(step(f1));
+            assert(step(f1|1) && !g.planner.edge);
+            for(int i=0;i<50;++i)assert(step(f1));
+            assert(step(0) && g.planner.stage==Planner::ready);
+            assert(step(f1) && step(0) && g.planner.stage==Planner::ready);
+            float trigger=.8f;
+            std::memcpy(a.wireless_remote().data()+16,&trigger,4);
+            assert(step(l2|f1));
+            std::memset(a.wireless_remote().data()+16,0,4);
+            assert(step(f1) && step(0) && g.planner.stage==Planner::ready);
+            for(int i=0;i<800;++i)assert(step(f1));
+            assert(step(0) && g.planner.stage==Planner::ready);
+        }
         for(int i=0;i<50;++i)assert(step(f1) && g.planner.stage==Planner::ready);
         assert(step(0) && g.planner.stage==Planner::moving && g.planner.go==t);
     }
@@ -260,6 +276,82 @@ struct Run {
     }
 };
 
+static void motion_checks(){
+    // The first rejected sample must survive fresh feedback during damping.
+    Run r;
+    auto& p=r.g.planner;
+    p.stage=Planner::moving;p.base=r.t;p.issued_arrival=r.t;
+    p.pending=true;p.token=1;p.deadline=r.t+20*ms;
+    Vec target{};
+    for(int i=0;i<12;++i)target[i]=stand[i%3];
+    assert(p.accept(r.t,p.token,target.data(),false,1));
+    assert(r.send(r.t+2*ms));
+    r.a.motor_state()[12].dq()=-30.f;
+    assert(r.sample(r.t+4*ms)); // flat walking admits equality
+    p.pending=true;p.token=2;
+    assert(p.accept(r.t+5*ms,p.token,target.data(),false,2)); // not written yet
+    r.a.motor_state()[12].dq()=-30.12f;
+    r.a.motor_state()[14].dq()=35.f;
+    assert(!r.sample(r.t+6*ms));
+    auto& detail=r.g.motion;
+    assert(std::string(r.g.reason)=="motion" && !r.g.hard_fault);
+    assert(detail.tick==r.a.tick() && detail.mono_ns==r.t+6*ms);
+    assert(detail.issue.motor==12 && detail.issue.value==30.12f && detail.issue.limit==30.f);
+    assert(detail.state.dq[12]==-30.12f && detail.state.dq[14]==35.f && r.g.measured.dq[12]==-30.f);
+    auto line=detail.describe();
+    assert(line.find("code=wheel_speed motor=FR_wheel sdk=12")!=std::string::npos);
+    assert(line.find("op=gt limit=30 unit=rad/s skill=Gait step=1 mode=flat_policy stage=moving")!=std::string::npos);
+    assert(line.find("previous_feedback_age_ms=2 latest_grid_age_ms=4 unmatched_echoes=0")!=std::string::npos);
+    assert(r.g.begin_settling(r.t+6*ms));
+    ++r.a.tick();r.a.motor_state()[12].dq()=r.a.motor_state()[14].dq()=0;
+    assert(r.g.sample_settling(r.a,r.t+8*ms));
+    assert(detail.describe()==line);
+
+    for(int i=0;i<7;++i){
+        Run u;
+        auto& im=u.a.imu_state();
+        switch(i){
+            case 0:im.gyroscope()[2]=-1.3f;break;
+            case 1:im.quaternion()[0]=std::sqrt(.96f);im.quaternion()[1]=.2f;break;
+            case 2:u.a.motor_state()[5].dq()=4.f;break;
+            case 3:u.a.motor_state()[15].dq()=-8.f;break;
+            case 4:u.a.motor_state()[8].q()=-2.73f;break;
+            case 5:u.a.motor_state()[9].q()=.95f;break;
+            case 6:u.a.motor_state()[0].dq()=9.f;u.a.wireless_remote()[2]=stop&255;
+                   u.a.wireless_remote()[3]=stop>>8;break;
+        }
+        assert(!u.sample(u.t+2*ms));
+        if(i==6){
+            assert(std::string(u.g.reason)=="L2+B" && u.g.motion.describe().empty());
+            continue;
+        }
+        constexpr const char* codes[]={"gyro","tilt","leg_speed","wheel_speed","joint_low","joint_high"};
+        constexpr int indices[]={-1,-1,5,15,8,9};
+        const auto& rec=u.g.motion;
+        assert(std::string(rec.issue.code)==codes[i] && rec.issue.motor==indices[i]);
+        assert(rec.mode==Motion::supported && !rec.skill);
+        if(i==1)assert(rec.describe().find("limit_deg=")!=std::string::npos);
+    }
+    State s{};
+    for(int i=0;i<12;++i)s.q[i]=stand[i%3];
+    for(Motion m:{Motion::flat_policy,Motion::policy}){
+        MotionIssue issue;
+        s.gyro=m==Motion::policy?14.f:4.f;
+        assert(!valid(s,m,&issue) && issue.limit==s.gyro);
+        s.gyro=0;s.tilt2=m==Motion::policy?.36f:.067f;
+        assert(!valid(s,m,&issue) && issue.limit==s.tilt2);
+        s.tilt2=0;
+        for(int j=0;j<16;++j){
+            const float limit=(j<12 && j%3==2?20.f:30.f)*(m==Motion::policy?(j<12?2.2f:4.f):1.f);
+            s.dq[j]=-limit;
+            assert(valid(s,m));
+            s.dq[j]-=.01f;
+            assert(!valid(s,m,&issue) && issue.motor==j && issue.limit==limit);
+            s.dq[j]=0;
+        }
+    }
+}
+
 static void battery_checks(){
     for(int soc:{0,9,10,19,20,100,101,255}){
         const bool ok=soc>=10 && soc<=100;
@@ -295,12 +387,12 @@ static void battery_checks(){
 }
 
 static void ready_window_checks(){
-    for(int scenario=0;scenario<6;++scenario){
+    for(int scenario=0;scenario<8;++scenario){
         Run r;
         auto& g=r.g;
         auto& p=g.planner;
-        assert(p.ready_limit()==15000*ms && g.max_session_ns()==60000*ms);
-        p.extended_ready=true;
+        assert(!p.remote_loop && g.max_session_ns()==60000*ms);
+        p.remote_loop=true;
         RiseKey remote;
         remote.approved_rise=g.started;
         auto tick=[&](unsigned key){
@@ -311,52 +403,73 @@ static void ready_window_checks(){
             r.a.wireless_remote()[3]=key>>8;
             return remote.sample(g,r.a,r.t) && r.send(r.t);
         };
-        const auto end=p.arm+300000*ms;
-        // Replay the observed late tap at +17.5 s, as well as the final valid tap.
-        const auto trigger=scenario==0?p.arm+17500*ms:end-2*ms;
+        // Cross the former 300 s ready, 345 s session, 390 s sensor and 600 s idle marks.
+        const auto trigger=p.arm+(scenario==0?610000:17500)*ms;
         while(r.t<trigger-100*ms)assert(tick(0) && p.stage==Planner::ready);
-        if(scenario==4){
-            assert(!tick(stop) && g.hard_fault);
+        assert(!p.steps && !p.parked && g.writes==g.matched);
+        if(scenario==1){
+            assert(!tick(stop|f1|1) && g.hard_fault);
             r.stopped("L2+B");continue;
         }
-        if(scenario==5){
+        if(scenario==2){
             assert(!remote.sample(g,r.a,r.t+20*ms));
             r.stopped("feedback_timeout");continue;
         }
-        while(r.t<trigger-2*ms)assert(tick(scenario==3?0:f1));
-        if(scenario<=1){
-            assert(tick(0) && p.stage==Planner::moving && p.go==trigger);
-            const auto budget=g.max_session_ns();
-            Vec target{};
-            for(int i=0;i<12;++i)target[i]=stand[i%3];
-            while(r.t<p.base+11998*ms){
-                assert(tick(0) && g.max_session_ns()==budget);
-                if(p.pending)assert(p.accept(r.t+ms,p.token,target.data(),false));
-            }
-            assert(!tick(0) && r.t-p.base==12000*ms);
-            r.stopped("walk_limit");continue;
-        }
-        assert(tick(scenario==2?f1:0) && p.stage==Planner::ready);
-        assert(tick(scenario==2?0:f1) && r.t==end && p.ready_expired);
-        assert(p.stage==Planner::returning && !p.have && !p.steps);
-        assert(g.max_session_ns()==345000*ms && g.max_session_writes()==172500);
-        assert(tick(0));
-        // The real failure occurred 2.5 s into descent. Never queue a late F1.
-        while(r.t<end+2500*ms)assert(tick(0));
         if(scenario==3){
-            assert(!tick(stop|f1) && g.hard_fault);
+            r.a.wireless_remote()[0]=0;
+            assert(!tick(1) && g.hard_fault);
+            r.stopped("pad_lost");continue;
+        }
+        if(scenario==4){
+            r.a.bms_state().soc()=9;
+            assert(!tick(1) && g.hard_fault);
+            r.stopped("battery");continue;
+        }
+        if(scenario==5){
+            // A changing button on a duplicate tick cannot release a valid tap.
+            for(int i=0;i<30;++i)assert(tick(f1));
+            r.a.wireless_remote()[2]=0;
+            assert(remote.sample(g,r.a,r.t+ms) && g.last==r.t);
+            assert(tick(0) && p.stage==Planner::ready && !p.edge);
+            float axis=.5f;
+            std::memcpy(r.a.wireless_remote().data()+4,&axis,4);
+            assert(!tick(1));r.stopped("axis");continue;
+        }
+        for(int i=0;i<49;++i)assert(tick(f1));
+        assert(tick(0) && p.stage==Planner::moving && p.go==trigger);
+        const auto budget=g.max_session_ns();
+        Vec target{};
+        for(int i=0;i<12;++i)target[i]=stand[i%3];
+        while(r.t<p.base+11998*ms){
+            const unsigned buttons[]={1,f1,0,f1|1,l2,0,0x8000};
+            assert(tick(buttons[g.writes%7]) && g.max_session_ns()==budget);
+            if(p.pending)assert(p.accept(r.t+ms,p.token,target.data(),false));
+            if(scenario==6 && p.steps>5)break;
+            if(scenario==7 && p.steps>5){
+                while(!p.pending)assert(tick(f1));
+                assert(p.accept(r.t+ms,p.token,nullptr,true));
+                break;
+            }
+        }
+        if(scenario==6){
+            assert(!tick(f1|stop) && g.hard_fault);
             r.stopped("L2+B");continue;
         }
-        for(int j=0;j<50;++j)assert(tick(f1));
-        assert(remote.late==1);
-        while(tick(0))assert(r.t<end+12500*ms);
-        r.stopped("cycle_complete");
-        assert(g.matched==g.writes && !p.steps && !normal_remote_finish(g,0));
+        if(scenario==7){
+            // Holding or combining F1 throughout descent must never queue a handback.
+            while(tick(g.writes%2?f1:(1|f1)))assert(r.t<p.base+12500*ms);
+            r.stopped("cycle_complete");
+            assert(normal_remote_finish(g,0) && !p.edge);
+            continue;
+        }
+        assert(!tick(0) && r.t-p.base==12000*ms);
+        r.stopped("walk_limit");
     }
-    std::cout<<"ready=300s late F1, deadline, 12s walk limit, stop, timeout OK\n";
+    std::cout<<"remote ready >600s, invalid presses, 12s walk limit, stop, timeout OK\n";
 }
 
 int main(){
+    motion_checks();
     battery_checks();
     ready_window_checks();
     remote_checks();

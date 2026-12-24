@@ -13,10 +13,11 @@ struct Feedback {
 static_assert(sizeof(Feedback)==200);
 
 struct Planner {
-    static constexpr int64_t normal_wait=15000*ms, site_wait=300000*ms;
-    bool extended_ready=false,ready_expired=false;
+    static constexpr int64_t normal_wait=15000*ms;
+    // Only enabled by the attended loop. The standalone simulation retains its deadline.
+    bool remote_loop=false,wait_release=false;
+    uint64_t ignored_presses=0;
     int64_t extra_ready_ns=0;
-    int64_t ready_limit()const{return extended_ready?site_wait:normal_wait;}
     int64_t session_limit()const{return 60000*ms+extra_ready_ns;}
     enum Stage { rising, ready, requested, moving, returning } stage=rising;
     Feedback sample{},issued_sample{};
@@ -28,6 +29,7 @@ struct Planner {
     int64_t peak_grid_delay=0,phase_delay=0,last_scan_age=0,peak_scan_age=0;
     int64_t source=0,deadline=0,previous_stamp=0,issued_grid=0,issued_arrival=0;
     unsigned steps=0,token=0;
+    unsigned accepted_skill=0; // Diagnostic only, paired with target.
     bool pending=false,have=false,parked=false,parkour_mode=false;
     const char* reason="planner";
     bool veto(const char* s){reason=s;return false;}
@@ -53,10 +55,23 @@ struct Planner {
         for(float v:sample.acc)if(!std::isfinite(v))return false;
         return true;
     }
+    void discard_press(){
+        if(!wait_release)++ignored_presses;
+        edge=0;wait_release=true;
+    }
     bool button(unsigned key,int64_t t){
-        // An incomplete tap at the deadline must never request a late departure.
-        if(extended_ready && stage==ready && t-arm>=ready_limit() && !key){
-            edge=0;
+        if(remote_loop){
+            // Never turn a chord, repeated tick or held/early key into a release
+            // event or a fresh F1. Re-arm only after a new all-up sample.
+            if(!key){
+                if(!wait_release && edge && stage==ready && t-edge>=40*ms && t-edge<=1500*ms){
+                    stage=requested;go=t;
+                }else if(edge)++ignored_presses;
+                edge=0;wait_release=false;
+            }else if(wait_release || key!=f1 || stage!=ready || t-arm<500*ms ||
+                     (edge && t-edge>1500*ms)){
+                discard_press();
+            }else if(!edge)edge=t;
             return true;
         }
         if(key==f1){
@@ -75,7 +90,7 @@ struct Planner {
         for(int i=0;i<12;++i)if(std::abs(s.q[i]-stand[i%3])>=.30f)return false;
         return true;
     }
-    bool accept(int64_t t,unsigned id,const float* values,bool stopped){
+    bool accept(int64_t t,unsigned id,const float* values,bool stopped,unsigned skill=0){
         if(!pending || stage!=moving || id!=token || t>=deadline || !fresh(t))return false;
         if((steps%5==0) && (issued_arrival<=0 || t-issued_arrival>=185*ms))return false;
         if(stopped){
@@ -92,6 +107,7 @@ struct Planner {
                 }
                 target[i]=x;
             }
+            accepted_skill=skill;
             have=true;
         }
         pending=false;++steps;
@@ -142,14 +158,10 @@ struct Planner {
         if(stage==ready || stage==requested){
             if(!at_stand(s))return veto("lost_stance");
             if(stage==ready){
-                // Only accrue the time actually spent in a verified ready stance.
-                // Freeze it on exit. Neither movement nor a fault can extend it.
-                if(extended_ready && t-arm>normal_wait)
-                    extra_ready_ns=std::min(t-arm,site_wait)-normal_wait;
-                if(t-arm>=ready_limit() && (extended_ready || !edge)){
-                    edge=0;
-                    ready_expired=parked=true;
-                }
+                // Exclude only verified ready time. Freeze the allowance on departure.
+                // Faults, handshakes, walking, braking and descent cannot extend it.
+                if(remote_loop)extra_ready_ns=t-arm;
+                else if(t-arm>=normal_wait && !edge)parked=true;
             }
             if(stage==requested && t-go>500*ms)return veto("no_start_scan");
             if(stage==requested && t-grid<12*ms && t-arrival<95*ms){

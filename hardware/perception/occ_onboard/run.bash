@@ -3,6 +3,8 @@ set -eo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 if [[ ${1:-} == static_diagnostic && $# == 5 && $4 == once && $5 =~ ^(12|90|180|300|390)$ ]]; then
     export OCC_SECONDS=$5
+elif [[ $# == 5 && $1 == static_diagnostic && $4 == once && $5 == linked && ${OCC_LINK_FD:-} =~ ^[0-9]+$ ]]; then
+    export OCC_SECONDS=linked
 else
     echo "缺少本次授权或参数错误" >&2
     exit 2
@@ -14,7 +16,10 @@ exec 9>"$W/run/check.lock"
 flock -n 9 || exit 3
 [[ $(df -Pk "$W"|awk 'END {print $4}') -gt 1048576 ]] || exit 3
 args=("$2" "$3")
-limit=$((OCC_SECONDS+18))
+runner=()
+if [[ $OCC_SECONDS != linked ]]; then
+    runner=(timeout --foreground -k 2 "$((OCC_SECONDS+18))")
+fi
 ns="/go2w_probe_$$"
 out=$(mktemp -d "$W/logs/occ-$1.XXXXXXXX")
 echo "诊断记录 $out"
@@ -41,7 +46,7 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 130' INT TERM HUP
-if ! timeout --foreground -k 2 "$limit" "$here/build/occ_record" "$1" "$ns" "${args[@]}" >"$out/poses.log" 2>&1; then
+if ! "${runner[@]}" "$here/build/occ_record" "$1" "$ns" "${args[@]}" >"$out/poses.log" 2>&1; then
     tail -6 "$out/mapping.log"
     tail -4 "$out/poses.log"
     exit 6

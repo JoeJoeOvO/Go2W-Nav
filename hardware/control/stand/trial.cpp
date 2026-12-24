@@ -31,14 +31,15 @@ struct Monitor {
     std::recursive_mutex mutex;
     Guard g;
     int64_t last_cmd=0,last_status=0;
-    int mode=-1,errs=0,ncmd=0,nsport=0,ack=0;
+    int mode=-1,errs=0;
+    uint64_t ncmd=0,nsport=0,ack=0;
     bool tracking=false;
 #ifdef GO2W_INSERT
     enum RemotePhase { off, transit, onsite, returning_control, verifying_factory, closed } remote=off;
     RemoteRequest take,handback;
     RiseKey rise_key;
     int gait=-1;
-    int64_t site_until=0,restore_until=0;
+    int64_t site_until=0;
     RemoteIssue context_error(int64_t t,bool factory)const{
         if(abort_request)return {340,"host_stop"};
         if(errs)return {341,"sport_error"};
@@ -209,7 +210,7 @@ int main(){
     std::lock_guard<std::recursive_mutex> lock(mon.mutex);
     std::cout<<"loopback domain=67 private_topic reason="<<g.reason<<" writes="<<mon.ack
              <<" echo="<<g.matched<<" max_gap_ms="<<g.gap/1e6<<" writers_after="<<writers(rd)<<"\n";
-    return g.cycle.phase==Cycle::done && mon.ack>6000 && int(g.matched)==mon.ack && writers(rd)==0?0:4;
+    return g.cycle.phase==Cycle::done && mon.ack>6000 && g.matched==mon.ack && writers(rd)==0?0:4;
 }
 #else
 struct System {
@@ -293,7 +294,7 @@ struct System {
         auto& g=mon.g;
         const int64_t end_ns=g.final_stop>g.halt?g.final_stop:g.halt;
         std::cout<<"stop="<<g.reason<<" settle="<<g.settle_reason<<" settle_writes="<<g.settle_writes
-                 <<" written="<<mon.ack<<" matching_echo="<<int(g.matched)
+                 <<" written="<<mon.ack<<" matching_echo="<<g.matched
                  <<" first_veto_ms="<<(g.started?(g.halt-g.started)/1e6:0)
                  <<" last_write_ms="<<(g.started && g.sent?(g.sent-g.started)/1e6:-1)
                  <<" last_write_to_stop_ms="<<(g.sent?(end_ns-g.sent)/1e6:-1)
@@ -313,7 +314,7 @@ struct System {
                  <<" leg_dq="<<g.leg_peak<<" wheel_dq="<<g.wheel_peak<<" gyro="<<g.gyro_peak
                  <<" err="<<g.cycle.peak_error<<" pd="<<g.cycle.peak_pd
                  <<" writers_after="<<writers(rd)<<"\n";
-        return g.cycle.phase==Cycle::done && mon.ack>6000 && int(g.matched)==mon.ack && writers(rd)==0?0:16;
+        return g.cycle.phase==Cycle::done && mon.ack>6000 && g.matched==mon.ack && writers(rd)==0?0:16;
     }
 };
 #ifdef GO2W_INSERT
@@ -345,6 +346,7 @@ int main(int argc,char** argv)try {
     int rc=mon.stopped()?10:sys.run();
     sys.output.reset();
     std::lock_guard<std::recursive_mutex> lock(mon.mutex);
+    if(mon.g.motion.issue.code)std::cout<<mon.g.motion.describe()<<"\n";
     std::cout<<"exit="<<rc<<" gate="<<mon.g.reason<<"\n";
     return rc;
 }catch(...){std::cerr<<"exception: session terminated\n";return 40;}

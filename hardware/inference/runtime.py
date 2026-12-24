@@ -3,6 +3,7 @@ import ctypes as ct
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -66,7 +67,29 @@ def layout_for_abi(abi):
     raise ValueError(f'ABI mismatch: {abi}')
 
 
+def layout_for_bundle(meta):
+    # Custom exports have a distinct, complete three-network layout. Never
+    # relax the pinned planner hashes of either published catalog.
+    if 'selection' not in meta:
+        return layout_for_abi(meta.get('abi'))
+    check(meta.get('abi') == ABI, 'custom Planner ABI')
+    pin = meta['selection']
+    check(isinstance(pin, dict) and set(pin) == {'checkpoint_sha256', 'config_sha256'}
+          and all(isinstance(d, str) and re.fullmatch('[0-9a-f]{64}', d) for d in pin.values()),
+          'custom Planner identity')
+    return dict(gait=LAYOUT['gait'], climb=LAYOUT['climb'], planner=PLAN), SKILLS, {'planner': pin['checkpoint_sha256']}
+
+
+def resolve_planner(meta, name=None):
+    _, _, planners = layout_for_bundle(meta)
+    if name is None:
+        name = 'planner' if 'selection' in meta else 'mixed'
+    check(name in planners, f'unknown planner {name}')
+    return name
+
+
 def verify(path, index, files):
+    check((path / index).is_file() and not (path / index).is_symlink(), index)
     lines = (path / index).read_text().splitlines()
     check(len(lines) == len(files), index)
     for name in files:
@@ -82,7 +105,7 @@ def verify_export_bundle(path):
     manifest_file = path / 'manifest.json'
     check(manifest_file.is_file() and not manifest_file.is_symlink(), 'manifest.json')
     meta = json.loads(manifest_file.read_text())
-    layout, skills, planners = layout_for_abi(meta.get('abi'))
+    layout, skills, planners = layout_for_bundle(meta)
     check(meta['batch'] == 1 and meta['dtype'] == 'float32' and
           meta['transport'] == 'none' and meta['input_source'] == 'synthetic', 'manifest header')
     present = set(meta['models'])
@@ -99,8 +122,19 @@ def verify_export_bundle(path):
             check(spec['sha256'] == skills[name], 'Skill digest ' + name)
         else:
             check(spec['sha256'] == planners[name], 'Planner digest ' + name)
-            check(spec['terrain'] in ('mixed16', 'flat') and
-                  spec['iteration'] > 0 and len(spec['config_sha256']) == 64, 'Planner origin')
+            check(type(spec['iteration']) is int and spec['iteration'] > 0 and
+                  re.fullmatch('[0-9a-f]{64}', spec['config_sha256']), 'Planner origin')
+            if name == 'planner':
+                check(spec['config_sha256'] == meta['selection']['config_sha256'] and
+                      re.fullmatch('[a-z][a-z0-9_]*', spec['terrain']), 'custom Planner config')
+                check(spec.get('gait_vx_max') in (1.5, 2.0) and
+                      type(spec.get('navigation_version')) is int and spec['navigation_version'] in (2, 3),
+                      'unsupported command or navigation contract')
+            else:
+                check(spec['terrain'] in ('mixed16', 'flat'), 'Planner terrain')
+                if meta['abi'] == ABI:
+                    check(spec.get('gait_vx_max', 2.0) == 2.0 and spec.get('navigation_version', 2) == 2,
+                          'published V3 command or navigation contract')
             if meta['abi'] == ABI_V4:
                 expected_pcdr = (name == 'pcdr_mixed')
                 check(spec.get('pointcloud_dr') is expected_pcdr, 'Planner PCDR identity ' + name)
@@ -285,7 +319,7 @@ def load_onnx_package(path, *, model_names=None, verify_fixtures=True):
     """Load and verify an exported ONNX bundle for Sim2Sim or workstation verification."""
     path = Path(path)
     meta = verify_export_bundle(path)
-    layout, _, _ = layout_for_abi(meta['abi'])
+    layout, _, _ = layout_for_bundle(meta)
     selected = list(model_names) if model_names is not None else sorted(meta['models'])
     nets = {}
     try:
@@ -304,7 +338,7 @@ def load_onnx_package(path, *, model_names=None, verify_fixtures=True):
 
 def verify_engines(path):
     meta = package(path)
-    layout, _, _ = layout_for_abi(meta['abi'])
+    layout, _, _ = layout_for_bundle(meta)
     trt = import_trt()
     cuda = Cuda()
     logger = trt.Logger(trt.Logger.WARNING)

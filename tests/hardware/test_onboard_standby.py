@@ -40,10 +40,10 @@ def fake_run(*args, **kw):
         os._exit(0)
     if scenario == 'stop':
         raise RuntimeError('L2+B')
-    if scenario == 'timeout':
-        raise RuntimeError('return_timeout')
+    if scenario == 'ownership':
+        raise RuntimeError('unexpected_writer')
     if i == 3:
-        raise End('site_timeout')
+        raise End('finish_requested')
     return dict(decisions=0 if scenario == 'no_walk' else 170,
                 parking='timeout' if scenario == 'failed_park' else 'observed_quiet',
                 factory_restored=scenario != 'unverified')
@@ -60,7 +60,7 @@ ns['worker'](folder)
 @pytest.mark.parametrize('scenario,count,success', [
     ('loop',3,True), ('zero',3,True), ('finish',1,True), ('single',0,False),
     ('no_walk',1,False), ('failed_park',1,False), ('unverified',1,False),
-    ('stop',1,False), ('timeout',1,False), ('crash',1,False), ('invalid',0,False),
+    ('stop',1,False), ('ownership',1,False), ('crash',1,False), ('invalid',0,False),
 ])
 def test_loop_supervisor(tmp_path, scenario, count, success):
     folder = tmp_path / '1234567890abcdef'
@@ -74,7 +74,7 @@ def test_loop_supervisor(tmp_path, scenario, count, success):
     pids = trace.read_text().splitlines() if trace.exists() else []
     assert len(pids) == len(set(pids)) == count, log
     if count == 3:
-        assert log.count('ROUND_OK') == 2 and 'LOOP_END site_timeout' in log
+        assert log.count('ROUND_OK') == 2 and 'LOOP_END finish_requested' in log
     if scenario == 'finish':
         assert 'LOOP_END finish_requested' in log
     if scenario in ('single', 'invalid'):

@@ -15,7 +15,7 @@ import os
 import time
 import numpy as np
 
-from control.controller import Policy,require
+from control.controller import Policy,require,skill_tag
 from control.model import verified_models
 from control.stream import live,HERE,MS
 from perception.frames import DTYPE, floor_offset, goal_at
@@ -34,8 +34,8 @@ HANDOFF_ERRORS={
     333:'未趴稳',334:'电量异常',335:'电机状态异常',336:'惯导异常',337:'运动状态异常',
     340:'主机停止',341:'原厂状态报错',342:'原厂模式不符',343:'步态未停止',
     344:'原厂状态缺失或过期',345:'原厂指令过期',346:'检测到其他指令',347:'原厂状态重新出现',
-    350:'原厂模式查询未通过',351:'原厂写入端数量异常',352:'接管等待超时',
-    360:'未满足正常交还条件',361:'交还等待超时',362:'未确认控制权空闲',
+    350:'原厂模式查询未通过',351:'原厂写入端数量异常',
+    360:'未满足正常交还条件',362:'未确认控制权空闲',
     363:'仍有指令写入端',364:'交还前反馈过期',365:'恢复原厂请求未确认',
     366:'恢复后原厂模式未确认',367:'恢复后写入端数量异常',
 }
@@ -61,7 +61,9 @@ def checked_slot(folder):
     lib.slot_configure.argtypes=[ct.c_int]
     lib.slot_configure.restype=ct.c_int
     lib.slot_poll.argtypes=[ct.c_int64,ct.c_int64,ct.c_void_p,ct.POINTER(ct.c_int64)]
-    lib.slot_reply.argtypes=[ct.c_uint,ct.c_void_p,ct.c_int]
+    require(hasattr(lib,'slot_reply_tagged'),'missing slot_reply_tagged ABI, rebuild slot.so')
+    lib.slot_reply_tagged.argtypes=[ct.c_uint,ct.c_void_p,ct.c_int,ct.c_uint]
+    lib.slot_reply_tagged.restype=ct.c_int
     lib.slot_veto.restype=None
     return lib
 
@@ -139,7 +141,7 @@ def service(lib,policy,stream,*,parkour_mode=False):
                 require(target.shape==(16,) and np.isfinite(target).all(),'bad policy output')
                 values=target.ctypes.data
             require(time.monotonic_ns()<end and
-                    lib.slot_reply(token,values,int(stopped))==0,'target refused')
+                    lib.slot_reply_tagged(token,values,int(stopped),0 if stopped else skill_tag(policy))==0,'target refused')
         require(worker is not None and worker.result(timeout=5)==0,'supported trial stopped')
         return {'decisions':last,'parking':policy.park.status if last else 'not_started',
                 'zero_crc_packets':stream.zeros}
@@ -177,8 +179,8 @@ def remote_session(lib):
     lib.slot_remote_close.restype=None
     try:
         rc=lib.slot_wait_site_rise()
-        if rc in (352,353):
-            raise StandbyEnded('site_timeout' if rc==352 else 'finish_requested')
+        if rc==353:
+            raise StandbyEnded('finish_requested')
         require(rc==0,'site request refused (%d) %s'%(rc,HANDOFF_ERRORS.get(rc,'未知原因')))
         yield
     finally:
@@ -193,11 +195,11 @@ def run_round(folder,host,lidar,*,trt_package,site_confirmed=False,allow_zero_on
     with _resolve_shadow_lock().open('rb') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         lib=checked_slot(folder)
-        with verified_models(bound_trt,backend='trt',planner_name='mixed',require_orin_package=True) as nets:
+        with verified_models(bound_trt,backend='trt',require_orin_package=True) as nets:
             with remote_session(lib):
                 # No map or target follows the operator from the computer to the site.
                 with live(host,lidar,allow_zero_once=allow_zero_once,diagnostic=False,
-                          extended_ready=True) as stream:
+                          remote_loop=True) as stream:
                     stream.wait()
                     target=goal_at(stream.rows[-1]['pose'],floor_offset(stream.rows),distance=REMOTE_GOAL_M)
                     print('FLAT_GOAL forward_m=',REMOTE_GOAL_M,'local_xyz_m=',target.tolist(),flush=True)

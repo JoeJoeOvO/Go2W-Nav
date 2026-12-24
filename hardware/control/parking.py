@@ -44,7 +44,7 @@ def enter_gait(h):
             return False
         cur_vx = float(h.slew)
         u = np.zeros(12, dtype='f')
-        u[0] = np.clip(cur_vx / 2.0, -1.0, 1.0)
+        u[0] = np.clip(cur_vx / h.gait_vx_max, -1.0, 1.0)
         u[2] = np.clip(h.cmd[2] / np.pi, -1.0, 1.0)
         u[8] = 1.
         h.select(0, u)
@@ -57,7 +57,7 @@ def enter_gait(h):
         cur_vx = float(h.cmd[0])
         cur_vy = float(h.cmd[1])
         u = np.zeros(12, dtype='f')
-        u[0] = np.clip(cur_vx / 2.0, -1.0, 1.0)
+        u[0] = np.clip(cur_vx / h.gait_vx_max, -1.0, 1.0)
         u[1] = np.clip(cur_vy / 1.0, -1.0, 1.0)
         u[2] = np.clip(float(h.cmd[2]) / np.pi, -1.0, 1.0)
         u[8] = 1.

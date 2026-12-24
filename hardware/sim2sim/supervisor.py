@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import numpy as np
 
-from control.controller import Policy
+from control.controller import Policy, skill_tag
 from control.model import verified_models
 from inference.observations import geometry
 from perception.frames import MS, estimate, floor_offset, goal_at
@@ -49,6 +49,7 @@ class Sim2SimResult:
     damping_max_tilt_deg: float
     skill_counts: dict[str, int]
     video_path: str | None = None
+    motion_detail: str | None = None
 
 
 def _pose_tilt_deg(pose_w: np.ndarray) -> float:
@@ -84,7 +85,7 @@ def run_onboard_sim2sim(
     *,
     terrain: str = "flat",
     level: int = 3,
-    planner_name: str = "mixed",
+    planner_name: str | None = None,
     lifecycle: str = "walk",
     envelope: str = "strict_flat",
     cap: float = 1.5,
@@ -198,6 +199,7 @@ def run_onboard_sim2sim(
 
         with verified_models(package_dir, backend="onnx", planner_name=planner_name) as nets:
             abi = nets["__abi__"]
+            planner_name = nets["__planner__"]
             support_specs = _waypoint_support_specs(terrain, len(waypoints))
             wp_contact_ok = [False] * len(waypoints)
             policy: Policy | None = None
@@ -246,6 +248,7 @@ def run_onboard_sim2sim(
                 ),
             )
             record_waypoint_contacts()
+            motion_detail = None
             skill_counts = {name: 0 for name in policy.h.skill_names}
             min_walk_h = float("inf")
             max_tilt_deg = 0.0
@@ -277,7 +280,7 @@ def run_onboard_sim2sim(
 
                     for ms_i in range(1, max_total_ms + 1):
                         now_ns = t_sim_start_ns + ms_i * MS
-                        plant.set_goal_marker(policy.goal)
+                        plant.set_goal_marker(waypoints[-1] if policy.final_goal_only else policy.goal)
 
                         if ms_i % 5 == 0:
                             plant.step_physics_5ms(*active_cmd)
@@ -400,7 +403,7 @@ def run_onboard_sim2sim(
                                             if not stopped:
                                                 sk_name = policy.h.skill_names[policy.h.skill]
                                                 skill_counts[sk_name] = skill_counts.get(sk_name, 0) + 1
-                                            native.slot_reply(now_ns, token, proposal, stopped)
+                                            native.slot_reply(now_ns, token, proposal, stopped, 0 if stopped else skill_tag(policy))
 
                             alive, wrote, cmd_out = native.write_step(
                                 now_ns, sole_ok=sole_ok, deliver_echo=deliver_echo
@@ -420,6 +423,7 @@ def run_onboard_sim2sim(
                                 break
 
                     st_final = native.state()
+                    motion_detail = native.motion_detail()
                     native_cpp_reason = st_final["reason"]
                     native_settle_reason = st_final["settle_reason"]
                     native_writes = st_final["writes"]
@@ -439,7 +443,7 @@ def run_onboard_sim2sim(
                 kp_p = np.array([40.0] * 12 + [0.0] * 4, dtype=np.float64)
                 kd_p = np.array([1.0] * 12 + [0.5] * 4, dtype=np.float64)
                 for step_k in range(max_steps):
-                    plant.set_goal_marker(policy.goal)
+                    plant.set_goal_marker(waypoints[-1] if policy.final_goal_only else policy.goal)
                     try:
                         lidar.poll()
                     except Exception as exc:
@@ -551,6 +555,7 @@ def run_onboard_sim2sim(
                 success=bool(succeeded),
                 park_status=policy.park.status,
                 stop_reason=stop_reason,
+                motion_detail=motion_detail,
                 native_cpp_reason=native_cpp_reason,
                 native_settle_reason=native_settle_reason,
                 native_writes=int(native_writes),

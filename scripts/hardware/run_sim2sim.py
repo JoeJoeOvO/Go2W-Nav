@@ -72,7 +72,7 @@ def main() -> int:
     p.add_argument("--package", type=Path, required=True, help="Exported ONNX package dir (auto-exported if absent)")
     p.add_argument("--abi", choices=("v3", "v4"),
                    help="New packages default to V3 Gait/Climb. Existing packages keep their ABI unless a matching version is requested.")
-    p.add_argument("--planner", default="mixed", help="Planner engine name ('mixed', 'pcdr_mixed', or V3 'flat')")
+    p.add_argument("--planner", help="Planner engine (default: selected checkpoint or published mixed)")
     p.add_argument("--terrain", choices=SUPPORTED_SIM2SIM_TERRAINS, default="flat")
     p.add_argument("--level", type=int, choices=range(6), default=3)
     p.add_argument("--lifecycle", choices=("walk", "full"), default=None)

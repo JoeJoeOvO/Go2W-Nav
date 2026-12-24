@@ -1,4 +1,4 @@
-// Bounded, private-domain FAST-LIO diagnostics only. No command topics.
+// Private-domain FAST-LIO. Timed diagnostics or controller-linked OCC, no command topics.
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -205,7 +205,8 @@ void receive(Feed& f,const char* host,const char* lidar) {
     addr.sin_family=AF_INET;
     in_addr source{};
     check(inet_pton(AF_INET,host,&addr.sin_addr)==1 && inet_pton(AF_INET,lidar,&source)==1,"IP");
-    pollfd streams[2]{};
+    pollfd streams[3]{};
+    int nstreams=2;
     for(int k=0;k<2;++k) {
         int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
         streams[k]={fd,POLLIN,0};
@@ -213,12 +214,15 @@ void receive(Feed& f,const char* host,const char* lidar) {
         check(fd>=0 && bind(fd,reinterpret_cast<sockaddr*>(&addr),sizeof addr)==0,"UDP port busy");
     }
 #ifdef GO2W_OCC
-    auto end=Clock::now()+f.recorder.duration;
+    auto end=f.recorder.linked?Clock::time_point::max():Clock::now()+f.recorder.duration;
+    // A closed consumer must end a linked capture even if both UDP streams stall.
+    if(f.recorder.linked)streams[nstreams++]={f.recorder.link,0,0};
 #else
     auto end=Clock::now()+12s;
 #endif
     while(rclcpp::ok() && Clock::now()<end) {
-        int n=poll(streams,2,5);
+        int n=poll(streams,nstreams,5);
+        if(n>0 && nstreams==3 && streams[2].revents)throw std::runtime_error("OCC listener closed");
         if(n<0) break;
         for(int k=0;k<2;++k) if(streams[k].revents&POLLIN) {
             Bytes buf;
@@ -234,7 +238,7 @@ void receive(Feed& f,const char* host,const char* lidar) {
         }
         f.spin();
     }
-    for(auto &s:streams) close(s.fd);
+    for(int k=0;k<2;++k)close(streams[k].fd);
 }
 int main(int argc,char** argv) {
     try {

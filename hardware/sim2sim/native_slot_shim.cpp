@@ -4,6 +4,7 @@
 #define GO2W_INSERT
 #include "../control/stand/gate.hpp"
 #include <string>
+#include <cstdio>
 
 namespace {
 struct SimSession {
@@ -137,11 +138,17 @@ int sim_slot_poll(
     return static_cast<int>(s->delivered);
 }
 
-int sim_slot_reply(void* handle, int64_t now_ns, unsigned token, const float* values, int parked) {
+int sim_motion_detail(void* handle, char* buffer, int size) {
+    if (!handle || !buffer || size <= 0) return -1;
+    const auto& record = static_cast<SimSession*>(handle)->g.motion;
+    return std::snprintf(buffer, size, "%s", record.describe().c_str());
+}
+
+int sim_slot_reply(void* handle, int64_t now_ns, unsigned token, const float* values, int parked, unsigned skill) {
     auto* s = static_cast<SimSession*>(handle);
     auto& g = s->g;
     if (g.phase != rig::Guard::running || !token || token != s->delivered || (parked != 0 && parked != 1) ||
-        !g.planner.accept(now_ns, token, values, parked == 1)) {
+        !g.planner.accept(now_ns, token, values, parked == 1, skill)) {
         g.trip("bad_or_late_reply", now_ns);
         return -1;
     }

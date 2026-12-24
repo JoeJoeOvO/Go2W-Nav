@@ -49,11 +49,11 @@ extern "C" int slot_poll(int64_t arrival,int64_t grid,Feedback* out,int64_t* met
     delivered=p.token;
     return int(delivered);
 }
-extern "C" int slot_reply(unsigned token,const float* values,int parked){
+extern "C" int slot_reply_tagged(unsigned token,const float* values,int parked,unsigned skill){
     std::lock_guard<std::recursive_mutex> lock(mon.mutex);
     auto& g=mon.g;
     if(g.phase!=Guard::running || !token || token!=delivered || (parked!=0 && parked!=1) ||
-        !g.planner.accept(now(),token,values,parked==1)){
+        !g.planner.accept(now(),token,values,parked==1,skill)){
         g.trip("bad_or_late_reply",now());return -1;
     }
     return 0;
@@ -105,9 +105,8 @@ extern "C" int slot_wait_site_rise()try {
         if(t-mon.last_cmd>=20*ms)return 345;
         mon.remote=Monitor::transit;
     }
-    const auto until=now()+600000*ms;
-    std::cout<<"WAIT_SITE_RISE_F1 factory=ai-w time_limit_s=600\n";
-    while(now()<until && !abort_request){
+    std::cout<<"WAIT_SITE_RISE_F1 factory=ai-w time_limit_s=none\n";
+    while(!abort_request){
         std::this_thread::sleep_for(10ms);
         // This flag is only consumed in factory standby, never during control.
         bool end_loop=::access(finish,F_OK)==0 || errno!=ENOENT;
@@ -117,7 +116,6 @@ extern "C" int slot_wait_site_rise()try {
         if(int rc=gesture_log(mon.take))return rc;
         if(mon.errs)return gesture_log(mon.take,{341,"sport_error"});
         if(end_loop)return gesture_log(mon.take,{353,"finish_requested"});
-        if(t>=until)return gesture_log(mon.take,{352,"site_timeout"});
         if(abort_request)return gesture_log(mon.take,{340,"host_stop"});
         if(!mon.take.confirmed(t))continue;
         if(auto error=mon.context_error(t,true))return gesture_log(mon.take,error);
@@ -128,17 +126,16 @@ extern "C" int slot_wait_site_rise()try {
         mon.g.last=mon.take.last;
         mon.g.tick=mon.take.tick;
         mon.rise_key.discarded=mon.take.key==f1;
-        mon.g.planner.extended_ready=true;
+        mon.g.planner.remote_loop=true;
         mon.rise_key.approved_rise=mon.take.approved;
         mon.site_until=mon.take.approved+16000*ms;
         mon.tracking=true;
         std::cout<<"SITE_REQUESTED initializing_local_map=1 rise=1"
-                 <<" ready_limit_ms="<<mon.g.planner.ready_limit()/ms<<"\n";
+                 <<" ready_limit_ms=none\n";
         return 0;
     }
     std::lock_guard<std::recursive_mutex> lock(mon.mutex);
-    if(abort_request)return gesture_log(mon.take,{340,"host_stop"});
-    return gesture_log(mon.take,{352,"site_timeout"});
+    return gesture_log(mon.take,{340,"host_stop"});
 }catch(...){return 40;}
 
 extern "C" int slot_run()try {
@@ -166,15 +163,14 @@ extern "C" int slot_run()try {
     sys.output.reset();
     std::lock_guard<std::recursive_mutex> lock(mon.mutex);
     mon.tracking=false;
+    if(mon.g.motion.issue.code)std::cout<<mon.g.motion.describe()<<"\n"<<std::flush;
     if(mon.remote==Monitor::onsite && normal_remote_finish(mon.g,rc) &&
        !abort_request && !mon.errs && writers(sys.rd)==0){
         mon.remote=Monitor::returning_control;
-        mon.restore_until=handback_deadline(now());
     }
     std::cout<<"exit="<<rc<<" gate="<<mon.g.reason<<" skill_steps="<<mon.g.planner.steps
              <<" ignored_early_f1="<<mon.rise_key.ignored
-             <<" ready_expired="<<mon.g.planner.ready_expired
-             <<" ignored_late_f1="<<mon.rise_key.late<<"\n";
+             <<" ignored_presses="<<mon.g.planner.ignored_presses<<"\n";
     return rc;
 }catch(...){mon.trip("sdk_exception");return 40;}
 
@@ -190,7 +186,6 @@ extern "C" int slot_wait_handback()try {
         if(int rc=gesture_log(r))return rc;
         if(mon.remote!=Monitor::returning_control || !normal_remote_finish(mon.g,0) || sys->output)
             return gesture_log(r,{360,"return_not_eligible"});
-        if(t>=mon.restore_until)return gesture_log(r,{361,"return_timeout"});
         if(auto error=mon.context_error(t,false))return gesture_log(r,error);
         return 0;
     };
@@ -206,7 +201,7 @@ extern "C" int slot_wait_handback()try {
         if(int rc=check_return(t))return rc;
         // A gesture during sensor teardown never carries into this window.
         r=RemoteRequest{};
-        std::cout<<"WAIT_RETURN_F1 vacant=1 remaining_ms="<<(mon.restore_until-t)/ms<<"\n";
+        std::cout<<"WAIT_RETURN_F1 vacant=1 remaining_ms=none\n";
     }
     while(!abort_request){
         std::this_thread::sleep_for(10ms);

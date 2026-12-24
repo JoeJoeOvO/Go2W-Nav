@@ -8,7 +8,8 @@ mkdir -p "$HOME" "$TMPDIR" "$CUDA_CACHE_PATH"
 sha256sum --quiet -c package.sha256
 tool=/usr/src/tensorrt/bin/trtexec
 mapfile -t nets < <(awk '$2 ~ /\.onnx$/ { sub(/\.onnx$/, "", $2); print $2 }' package.sha256 | LC_ALL=C sort)
-(( ${#nets[@]} >= 4 )) || exit 3
+[[ "${nets[*]}" == "climb gait planner" || "${nets[*]}" == "climb flat gait mixed" ||
+   "${nets[*]}" == "bound climb mixed pcdr_mixed rolling trot" ]] || exit 3
 engines=()
 for net in "${nets[@]}"; do
     [[ $net =~ ^[a-z][a-z0-9_]*$ && -f "$net.onnx" && ! -e "$net.engine" ]] || exit 4

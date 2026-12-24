@@ -1,5 +1,7 @@
 #pragma once
 #include "cycle.hpp"
+#include <iomanip>
+#include <sstream>
 #include "../damping/gate.hpp"
 #ifdef GO2W_INSERT
 #include "planner.hpp"
@@ -7,6 +9,50 @@
 
 namespace rig {
 using namespace passive;
+// Frozen from the rejected feedback, never from measured (the last good sample).
+struct MotionRecord {
+    MotionIssue issue;
+    State state;
+    std::array<float,4> quat{};
+    std::array<float,3> gyro{};
+    Motion mode=Motion::supported;
+    int64_t mono_ns=0,previous_feedback_ns=0,grid_ns=0;
+    uint64_t unacknowledged=0;
+    uint32_t tick=0;
+    unsigned skill=0,step=0;
+    const char* stage="cycle";
+    Cycle::Phase phase=Cycle::settle;
+
+    // Only called after output has stopped. SDK order, SI units.
+    std::string describe()const{
+        if(!issue.code)return {};
+        constexpr const char* motors[]={"FR_hip","FR_thigh","FR_calf","FL_hip","FL_thigh","FL_calf",
+            "RR_hip","RR_thigh","RR_calf","RL_hip","RL_thigh","RL_calf","FR_wheel","FL_wheel","RR_wheel","RL_wheel"};
+        constexpr const char* skills[]={"none","Gait","Climb","Rolling","Trot","Bound"};
+        constexpr const char* phases[]={"settle","align","rise","hold","lower","rest","unload","passive","done","fault"};
+        std::ostringstream out;
+        out<<std::setprecision(9)<<"MOTION_DETAIL code="<<issue.code
+           <<" motor="<<(issue.motor<0?"IMU":motors[issue.motor])<<" sdk="<<issue.motor
+           <<" actual="<<issue.value<<" op="<<issue.op<<" limit="<<issue.limit<<" unit="<<issue.unit
+           <<" skill="<<(skill<6?skills[skill]:"unknown")<<" step="<<step
+           <<" mode="<<(mode==Motion::supported?"supported":mode==Motion::flat_policy?"flat_policy":"policy")
+           <<" stage="<<stage<<" cycle_phase="<<phases[phase]<<" tick="<<tick<<" mono_ns="<<mono_ns;
+        out<<" previous_feedback_age_ms="<<(previous_feedback_ns?(mono_ns-previous_feedback_ns)/1e6:-1)
+           <<" latest_grid_age_ms="<<(grid_ns?(mono_ns-grid_ns)/1e6:-1)
+           <<" unmatched_echoes="<<unacknowledged;
+        if(issue.motor>=0)out<<" signed_dq="<<state.dq[issue.motor];
+        auto degrees=[](float v){return 2*std::asin(std::sqrt(std::clamp(double(v),0.,1.)))*180/3.141592653589793;};
+        if(std::string(issue.unit)=="tilt2")out<<" limit_deg="<<degrees(issue.limit);
+        out<<" tilt_deg="<<degrees(state.tilt2)<<" tilt2="<<state.tilt2<<" gyro_norm="<<state.gyro;
+        auto series=[&](const char* key,const auto& values){
+            out<<" "<<key<<"="<<values[0];
+            for(unsigned i=1;i<values.size();++i)out<<","<<values[i];
+        };
+        series("quat_wxyz",quat);series("gyro_xyz",gyro);series("q",state.q);series("dq",state.dq);
+        return out.str();
+    }
+};
+
 // Reuse only the passive *pre-start* handshake. The passive writer is never run.
 struct Guard : passive::Gate {
     Cycle cycle;
@@ -17,10 +63,11 @@ struct Guard : passive::Gate {
     int64_t walk_previous=0,walk_max_gap=0,walk_peak_at=0;
     unsigned walk_samples=0;
 #endif
+    MotionRecord motion;
     State measured;
     Packet packet;
     std::array<Cmd,12> expected{};
-    unsigned matched=0;
+    uint64_t matched=0;
     int64_t gap=0,peak_feedback_age=0;
     float leg_peak=0,wheel_peak=0,gyro_peak=0;
     bool hard_fault=false,settling=false,settle_draining=false,settle_done=false,settle_attempted=false,settle_fresh_tick=false,settle_cap_hit=false;
@@ -35,9 +82,9 @@ struct Guard : passive::Gate {
         return 16000*ms;
 #endif
     }
-    unsigned max_session_writes()const{
+    uint64_t max_session_writes()const{
 #ifdef GO2W_INSERT
-        return static_cast<unsigned>(max_session_ns()/(2*ms));
+        return static_cast<uint64_t>(max_session_ns()/(2*ms));
 #else
         return 8000;
 #endif
@@ -124,26 +171,48 @@ struct Guard : passive::Gate {
 #ifdef GO2W_INSERT
         const bool driving=planner.stage==Planner::moving && planner.have && !planner.parked;
         const Motion m_mode=!driving?Motion::supported:(planner.parkour_mode?Motion::policy:Motion::flat_policy);
-        if(!valid(v,m_mode))return trip("motion",t);
 #else
-        if(!valid(v))return trip("motion",t);
+        const Motion m_mode=Motion::supported;
 #endif
+        if(!valid(v,m_mode,&motion.issue)){
+            motion.state=v;motion.mode=m_mode;motion.tick=a.tick();motion.mono_ns=t;
+            motion.phase=cycle.phase;
+            motion.previous_feedback_ns=last;motion.unacknowledged=writes-matched;
+            std::copy_n(q.begin(),4,motion.quat.begin());
+            std::copy_n(imu.gyroscope().begin(),3,motion.gyro.begin());
+#ifdef GO2W_INSERT
+            constexpr const char* stages[]={"rising","ready","requested","moving","returning"};
+            motion.stage=stages[planner.stage];motion.grid_ns=planner.grid;
+            if(planner.stage==Planner::returning)motion.phase=planner.descent.phase;
+#endif
+            return trip("motion",t);
+        }
         if(phase!=running){
             if(!folded(v)||!quiet(v))return trip("folded_start_required",t);
             if(!Gate::sample(a,t))return false;
         }else{
             if(pad[0]!=0x55||pad[1]!=0x51)return mark_hard_fault("pad_lost",t);
 #ifdef GO2W_INSERT
-            if(key && key!=l2 && key!=f1)return trip("key_override",t);
+            if(!planner.remote_loop && key && key!=l2 && key!=f1)return trip("key_override",t);
+            const bool trigger=planner.remote_loop?(key&l2)!=0:key==l2;
 #else
             if(key && key!=l2)return trip("key_override",t);
+            const bool trigger=key==l2;
 #endif
             float axes[5];std::memcpy(axes,pad.data()+4,sizeof axes);
             for(int i=0;i<5;++i)
-                if(!(std::abs(axes[i])<=((key==l2 && i==3)?1.f:.08f)))return trip("axis",t);
+                if(!(std::abs(axes[i])<=((trigger && i==3)?1.f:.08f)))return trip("axis",t);
             if(!battery_ok(a))return mark_hard_fault("battery",t);
             if(a.tick()<tick)return mark_hard_fault("tick_reversal",t);
-            if(a.tick()==tick)return keys==key || trip("ambiguous_key",t);
+            if(a.tick()==tick){
+#ifdef GO2W_INSERT
+                if(planner.remote_loop){
+                    if(keys!=key)planner.discard_press();
+                    return true; // duplicate ticks never refresh last or authorize walking
+                }
+#endif
+                return keys==key || trip("ambiguous_key",t);
+            }
 #ifdef GO2W_INSERT
             if(!planner.button(key,t))return trip("unexpected_f1",t);
 #endif
@@ -193,6 +262,12 @@ struct Guard : passive::Gate {
             if(i>=12){j.q()=0;j.dq()=r.q[i];}
 #endif
         }
+#ifdef GO2W_INSERT
+        // Keep the tag of the last output, not a newly accepted, unwritten reply.
+        const bool driving=planner.stage==Planner::moving && planner.have && !planner.parked;
+        motion.skill=driving?planner.accepted_skill:0;
+        motion.step=driving?planner.steps:0;
+#endif
         gyro_peak=std::max(gyro_peak,measured.gyro);
         packet.value.crc()=go2w::checksum(packet.bytes);
         expected[writes%expected.size()]=packet.value;

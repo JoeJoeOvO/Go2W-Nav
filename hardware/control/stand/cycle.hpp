@@ -36,37 +36,44 @@ enum class Motion { supported, flat_policy, policy };
 constexpr float policy_speed_limit(int i){
     return i<12 && i%3==2 ? 20.f : 30.f;
 }
-inline bool valid(const State& s,Motion motion=Motion::supported){
-    if(motion==Motion::policy || motion==Motion::flat_policy){
-        const bool parkour=(motion==Motion::policy);
-        const float max_gyro=parkour?14.f:4.f;
-        const float max_tilt2=parkour?.36f:.067f;
-        const float margin=parkour?.18f:0.f;
-        if(!(s.gyro>=0 && s.gyro<max_gyro && s.tilt2>=0 && s.tilt2<max_tilt2))return false;
-        constexpr float rad=3.14159265358979323846f/180.f;
-        for(int i=0;i<16;++i){
-            float a=s.q[i];
-            const float speed=std::abs(s.dq[i]);
-            if(!std::isfinite(a) || !std::isfinite(speed))return false;
-            const float mult=!parkour?1.f:(i>=12?4.f:2.2f);
-            if(speed>mult*policy_speed_limit(i))return false;
-            if(i<12){
-                bool hip=i%3==0, calf=i%3==2;
-                float lo=rad*(hip?-60.0001335f:calf?-155.9992218f:i<6?-90.f:-30.0000668f)-margin;
-                float hi=rad*(hip?60.0001335f:calf?-48.0001068f:i<6?200.0023651f:260.0025024f)+margin;
-                if(a<lo || a>hi)return false;
-            }
-        }
-        return true;
-    }
-    if(!(s.gyro>=0 && s.gyro<1.3f && s.tilt2>=0 && s.tilt2<.030f))return false;
+// First failing predicate, in the same order as the feedback gate. No formatting here.
+struct MotionIssue {
+    const char* code=nullptr;
+    int motor=-1;
+    float value=0,limit=0;
+    const char* op=nullptr;
+    const char* unit=nullptr;
+};
+inline bool valid(const State& s,Motion motion=Motion::supported,MotionIssue* issue=nullptr){
+    auto reject=[&](const char* code,int i,float value,float limit,const char* op,const char* unit){
+        if(issue)*issue={code,i,value,limit,op,unit};
+        return false;
+    };
+    const bool parkour=motion==Motion::policy;
+    const bool supported=!parkour && motion!=Motion::flat_policy;
+    const float max_gyro=supported?1.3f:parkour?14.f:4.f;
+    const float max_tilt2=supported?.030f:parkour?.36f:.067f;
+    if(!(s.gyro>=0 && s.gyro<max_gyro))return reject("gyro",-1,s.gyro,max_gyro,"ge","rad/s");
+    if(!(s.tilt2>=0 && s.tilt2<max_tilt2))return reject("tilt",-1,s.tilt2,max_tilt2,"ge","tilt2");
+    constexpr float rad=3.14159265358979323846f/180.f;
+    const float margin=parkour?.18f:0.f;
     for(int i=0;i<16;++i){
-        float a=s.q[i];
-        const float speed=std::abs(s.dq[i]);
+        const float a=s.q[i], speed=std::abs(s.dq[i]);
+        // The LowState gate rejects non-finite motor fields as hard faults first.
         if(!std::isfinite(a) || !std::isfinite(speed))return false;
-        if(speed>=(i<12?4.f:8.f))return false;
-        if(i<12 && (i%3==0?std::abs(a)>.94f:i%3==1?(a<.35f||a>1.8f):(a< -2.7226f||a> -1.1f)))
-            return false;
+        const float mult=!parkour?1.f:(i>=12?4.f:2.2f);
+        const float max_speed=supported?(i<12?4.f:8.f):mult*policy_speed_limit(i);
+        if(supported?speed>=max_speed:speed>max_speed)
+            return reject(i<12?"leg_speed":"wheel_speed",i,speed,max_speed,supported?"ge":"gt","rad/s");
+        if(i<12){
+            const bool hip=i%3==0, calf=i%3==2;
+            const float lo=supported?(hip?-.94f:calf?-2.7226f:.35f):
+                rad*(hip?-60.0001335f:calf?-155.9992218f:i<6?-90.f:-30.0000668f)-margin;
+            const float hi=supported?(hip?.94f:calf?-1.1f:1.8f):
+                rad*(hip?60.0001335f:calf?-48.0001068f:i<6?200.0023651f:260.0025024f)+margin;
+            if(a<lo)return reject("joint_low",i,a,lo,"lt","rad");
+            if(a>hi)return reject("joint_high",i,a,hi,"gt","rad");
+        }
     }
     return true;
 }

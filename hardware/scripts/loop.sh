@@ -17,6 +17,11 @@ else
     source ./scripts/connection.bash
 fi
 trt_pkg=${loop_package:-trt-c9820579c0360052}
+if [[ -e loop.local || -L loop.local ]]; then
+    [[ -f loop.local && -O loop.local && ! -L loop.local ]] || exit 3
+    trt_pkg=$(cat loop.local)
+    [[ $trt_pkg =~ ^trt-[0-9a-f]{16}$ ]] || { echo '本机模型绑定损坏，已停止。' >&2; exit 3; }
+fi
 source ./scripts/flat_release.bash
 echo "3 米循环待命  ${entry##*/}  $trt_pkg"
 if [[ ${args[0]-} == --version ]]; then
