@@ -14,7 +14,7 @@
 
 ## 配置与复现
 
-从仓库根目录使用 `python scripts/planner/train_planner.py --headless --config configs/planner/terrains/high_platform.yaml --output outputs/planner/gait_climb/platform_01`。同一配置也可以用 `--terrain high_platform` 自动选取。
+从仓库根目录使用 `python scripts/planner/train_planner.py --headless --config configs/planner/terrains/high_platform.yaml --output outputs/planner/PPO/gait_climb/platform_01`。同一配置也可以用 `--terrain high_platform` 自动选取。
 
 - 单地形和 Mixed16 仅训练 V3 双技能 Gait、Climb。V4 四技能保留评估、回放、Sim2Sim 和部署兼容性，不开放新训和续训。
 - 新训练依次合并 [公共参数](../configs/planner/base.yaml)、[技能开关](../configs/planner/skills.yaml)、[感知](../configs/planner/perception.yaml)、[地形](../configs/planner/terrains/) 和用户提供的 YAML 或 JSON。`ppo` 从 [ppo.yaml](../configs/planner/ppo.yaml) 读取。显式命令行参数优先。`geometry`、`course`、`reward`、`ppo` 各自按字段覆盖，数组整体替换。
@@ -112,9 +112,17 @@ Climb 5000 对应 `climb/provenance.json`。4500 和对应来源记录见 [Climb
 
 单地形和 Mixed 新训练默认关闭 Base 碰撞惩罚（`base_collision: 0.0`），不影响机身承重终止判定。每个 20 ms 控制步检查 4 次物理采样，任一次机身净接触力超过 1 N 即视为接触。若检查点启用了惩罚，首次接触按保存的系数扣分，连续接触不重复扣分。至少一个完整控制步无接触后再次碰撞才重新扣分。通过中间区域不清除接触状态。日志分项为 `reward_base_collision`。旧检查点缺少此项时沿用原计分。
 
-单地形和 Mixed 新训练默认允许轮子下探后恢复（`course.terminate_pit_contacts=false`）。仅在沟槽空隙及沟沿外扩 3 cm 的范围检查蹬壁，排除桩顶和桥面。每个 20 ms 控制步，以轮心相对局部沟沿正常滚动高度（沟沿高度加 8.6 cm）的下探深度 d 计分。同一轮必须在该步至少一个 5 ms 物理帧同时满足水平净接触力大于 0.30 倍机重和大于正向竖直力的 1.5 倍。满足条件的轮子取最大下探深度，扣分为 `0.02 × reward.pit_wall × clamp((d - 0.03) / 0.05, 0, 1)`，d 以米计。默认每秒系数 2.5，单步最多扣 0.05，连续满足时逐步累计，脱离即停。日志分项为 `reward_pit_wall`。仅轮子下探或仅腿部接触不触发此项，也不单独终止。
+单地形和 Mixed 新训练默认允许轮子下探后恢复（`course.terminate_pit_contacts=false`）。每个 20 ms 控制步检查以下三个原始失败判据。任意一项命中，整台机器人该步固定扣 0.05（`reward.pit_contact`），不按深度缩放，也不按命中项数或轮数叠加。连续命中逐步扣分，连续 1 秒共扣 2.5 分。三项本身不触发终止。
 
-机身掉沟或跌至最低高度阈值以下仍按 `pit` 终止。旧检查点缺少这组设置时，续训与回放保留原有轮子掉沟、蹬壁和腿部挂壁终止，不追加逐步扣分。具体判据见 [terminations.py](../src/go2w_nav/tasks/terminations.py)。越界、持续倒置、未恢复的大倾角或长期机身承重均可终止。终止判据独立于技能。奖励函数只接收物理量和任务事件。无固定速度跟踪惩罚，也无指定技能、步态、切换、起跳或占比奖励。
+| 判据 | 触发条件 |
+| --- | --- |
+| 轮子下陷 | 轮心在沟槽空隙内，低于局部沟沿超过 1 cm |
+| 轮子蹬壁 | 轮心在沟槽或沟沿外扩 3 cm 范围内，低于局部沟沿上方 4.5 cm。同一轮在本步至少一个 5 ms 帧的水平净接触力同时大于 0.30 倍机重和正向竖直力的 1.5 倍 |
+| 腿部挂壁 | 至少一个轮心满足蹬壁的范围和高度条件，且本步任一腿部连杆净接触力超过 0.25 倍机重 |
+
+三个判据都排除桩顶和桥面，每步在前后轮心位置之间按 5 ms 间隔线性插值。挂壁判据不要求接触连杆与下探的轮子同侧。日志 `reward_pit_contact` 记录合并后的实际扣分，`pit_contacts_1_ticks`、`pit_contacts_2_ticks`、`pit_contacts_3_ticks` 分别统计恰好触发一、二、三项的有效控制步数。
+
+机身掉沟或跌至最低高度阈值以下仍按 `pit` 终止。旧检查点续训和回放沿用保存的终止规则。原先只扣蹬壁的检查点保留按深度计分的 `reward.pit_wall`，不追加新惩罚。具体判据见 [terminations.py](../src/go2w_nav/tasks/terminations.py)。越界、持续倒置、未恢复的大倾角或长期机身承重均可终止。终止判据独立于技能。奖励函数只接收物理量和任务事件。无固定速度跟踪惩罚，也无指定技能、步态、切换、起跳或占比奖励。
 
 Rough 速度对照组使用 `--config configs/planner/rough_legacy_speed.yaml`。仅此配置开启 `reward.legacy_speed_terms`，每个 20 ms 控制步的正向进展最多计 0.02 m，并按水平速率相对 1 m/s 的误差平方扣分，系数为 2，按时间积分。该开关随检查点保留。
 
@@ -146,7 +154,7 @@ Rough 速度对照组使用 `--config configs/planner/rough_legacy_speed.yaml`�
 
 ## Planner 交互回放
 
-在仓库根目录的 Isaac Lab 环境下运行 `python scripts/planner/play_planner.py`。默认读取 `outputs/planner/` 中按名称排序最新、同时含有 `single/` 和可用 Mixed 权重的归档。未指定 Mixed 组时，若没有匹配的归档，尝试最近的 `*_single16_*` 训练批次。最后回退到 [V3 发布目录](../models/planner/v3/README.md)。默认以 Flat、验证集、L5/N5 和均值动作启动。
+在仓库根目录的 Isaac Lab 环境下运行 `python scripts/planner/play_planner.py`。默认先查找 `outputs/planner/PPO/`，再兼容旧目录 `outputs/planner/`，在每个目录中按名称从新到旧选择同时含有 `single/` 和可用 Mixed 权重的归档。未指定 Mixed 组时，若没有匹配的归档，尝试最近的 `*_single16_*` 训练批次。最后回退到 [V3 发布目录](../models/planner/v3/README.md)。默认以 Flat、验证集、L5/N5 和均值动作启动。
 
 ```bash
 python scripts/planner/play_planner.py --root models/planner/v3 --mixed 16384 --terrain gap --iteration 2000

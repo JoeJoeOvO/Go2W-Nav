@@ -60,38 +60,26 @@ def _wall_push(foot_forces_hist):
     return ((f_xy > 1.5 * f_z) & (f_xy > 0.30)).any(dim=1)
 
 
-def _legacy_wheel_failure(
-    feet, prev_feet, foot_forces_hist, leg_forces_hist, a, b, exit_near, exit_far, decks, grade
-):
-    # Check 5 ms sub-tick swept wheel cylinder trajectory across [prev_feet, feet] to prevent 20 ms aliasing.
-    samples = (
-        [prev_feet + s * (feet - prev_feet) for s in (0.25, 0.50, 0.75, 1.0)]
-        if prev_feet is not None
-        else [feet]
+def _pit_contacts(feet, prev_feet, leg_forces_hist, a, b, exit_near, exit_far, decks, grade):
+    # Sweep four 5 ms samples in a single batch. The last slice is the current 20 ms wheel position.
+    if prev_feet is None:
+        points = feet
+    else:
+        delta = feet - prev_feet
+        points = torch.cat([prev_feet + s * delta for s in (0.25, 0.50, 0.75)] + [feet], dim=1)
+    sx, sy, sz = points.unbind(-1)
+    lip_z = 0.0 if grade is None else (grade * sy).clamp_max(0.0)
+    void = _in_true_void(sx, sy, a, b, exit_near, exit_far, decks)
+    drop = (void & (sz < lip_z - 0.01)).any(dim=-1)
+    near_wall = _in_true_void(sx, sy, a, b, exit_near, exit_far, decks, deck_margin=0.005, wall_expand=0.03)
+    wheels = feet.shape[1]
+    sub_lip = (near_wall & (sz < lip_z + 0.045)).unflatten(1, (-1, wheels)).any(dim=1)
+    # Historical hook detector combines a low wheel with contact on any leg in this control step.
+    hook = torch.zeros_like(drop) if leg_forces_hist is None else (
+        sub_lip.any(dim=-1) & (leg_forces_hist > 0.25).any(dim=(1, 2))
     )
-    wheel_in_pit = torch.zeros_like(a, dtype=torch.bool)
-    sub_lip_void = torch.zeros_like(feet[:, :, 0], dtype=torch.bool)
-    for sample_pts in samples:
-        sx, sy, sz = sample_pts.unbind(-1)
-        lip_z = torch.zeros_like(sy) if grade is None else torch.minimum(torch.zeros_like(sy), grade * sy)
-        void_mask = _in_true_void(
-            sx, sy, a, b, exit_near, exit_far, decks, deck_margin=WHEEL_HALF_WIDTH, wall_expand=0.0
-        )
-        # True-void wheel drop: axle below local_lip - 0.01 m (>9.6 cm below normal +0.086 m rolling center).
-        wheel_in_pit |= (void_mask & (sz < lip_z - 0.01)).any(dim=-1)
-        near_wall_void = _in_true_void(
-            sx, sy, a, b, exit_near, exit_far, decks, deck_margin=0.005, wall_expand=0.03
-        )
-        sub_lip_void |= near_wall_void & (sz < lip_z + 0.045)
-
-    # Inner pit-wall climbing: wheel dropped >4.1 cm into pit void and pushes/hooks inner vertical trench wall.
-    pit_wall_climb = torch.zeros_like(a, dtype=torch.bool)
-    if foot_forces_hist is not None:
-        pit_wall_climb |= (sub_lip_void & _wall_push(foot_forces_hist)).any(dim=-1)
-    if leg_forces_hist is not None:
-        leg_hook = (leg_forces_hist > 0.25).any(dim=1).any(dim=-1)
-        pit_wall_climb |= sub_lip_void.any(dim=-1) & leg_hook
-    return wheel_in_pit | pit_wall_climb
+    depth = (lip_z + 0.086 - sz)[:, -wheels:]
+    return drop, hook, sub_lip, near_wall[:, -wheels:], depth
 
 
 def physical_failures(
@@ -123,21 +111,21 @@ def physical_failures(
     )
 
     pit = (over_pit & (z < 0.05)) | (z < torch.minimum(course.gate[:, 1], torch.zeros_like(z)) - 0.35)
-    course.pit_wall_severity = None
+    drop, hook, sub_lip, near_wall, depth = _pit_contacts(
+        feet, prev_feet, leg_forces_hist, a, b, exit_near, exit_far, decks, grade
+    )
+    push = _wall_push(foot_forces_hist) if foot_forces_hist is not None else None
+    wall = (sub_lip & push).any(dim=-1) if push is not None else torch.zeros_like(drop)
+    course.pit_contact_count = course.pit_wall_severity = None
     if course.c.course.terminate_pit_contacts:
-        pit |= _legacy_wheel_failure(
-            feet, prev_feet, foot_forces_hist, leg_forces_hist, a, b, exit_near, exit_far, decks, grade
-        )
-    elif foot_forces_hist is not None:
-        # One 20 ms measurement per wheel, matched to that wheel's force history.
-        sx, sy, sz = feet.unbind(-1)
-        near_wall = _in_true_void(
-            sx, sy, a, b, exit_near, exit_far, decks, deck_margin=0.005, wall_expand=0.03
-        )
-        lip_z = 0.0 if grade is None else (grade * sy).clamp_max(0.0)
-        depth = lip_z + 0.086 - sz
-        severity = ((depth - 0.03) / 0.05).clamp(0.0, 1.0)
-        course.pit_wall_severity = (severity * (near_wall & _wall_push(foot_forces_hist))).amax(dim=-1)
+        pit |= drop | wall | hook
+    else:
+        # Count categories for diagnostics only. The reward uses a single boolean per robot.
+        course.pit_contact_count = drop.int() + wall + hook
+        if push is not None:
+            # Only older wall-only checkpoints consume the depth-weighted measurement.
+            severity = ((depth - 0.03) / 0.05).clamp(0.0, 1.0)
+            course.pit_wall_severity = (severity * (near_wall & push)).amax(dim=-1)
 
     course.inverted = (course.inverted + 1) * (gz > 0)
     course.body_load = (course.body_load + 1) * (base_load > 0.35)

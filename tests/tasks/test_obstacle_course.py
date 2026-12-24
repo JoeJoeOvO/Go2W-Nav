@@ -195,10 +195,12 @@ def test_rear_wheel_drop_only_terminates_legacy_runs(legacy):
 
 
 @pytest.mark.parametrize("terrain", ["gap", "high_platform", "pyramid_stairs_inv", "pyramid_stairs"])
-def test_pit_wall_per_tick_cost_and_recovery(terrain):
+def test_legacy_pit_wall_per_tick_cost_and_recovery(terrain):
     from go2w_nav.tasks.rewards.contact import contact_terms
 
     c = episode(terrain)
+    c.c.reward.pit_contact = 0.0
+    c.c.reward.pit_wall = 2.5
     x = c.pits[c.tile[0]].mean().item() if terrain == "gap" else 5.0
     root = torch.tensor([[x, 0., 0.32]])
     feet = torch.tensor([[[x, 0., 0.086]] * 4])
@@ -230,6 +232,79 @@ def test_pit_wall_per_tick_cost_and_recovery(terrain):
     assert tick() == 0
     feet[..., 2] = 0.086
     assert tick() == 0
+
+
+@pytest.mark.parametrize("terrain", ["gap", "slanted_landing", "high_platform", "pyramid_stairs_inv", "pyramid_stairs"])
+def test_any_pit_contact_costs_once_per_tick_and_clears(terrain):
+    from go2w_nav.tasks.rewards.contact import contact_terms
+
+    c = episode(terrain)
+    has_void = terrain in ("gap", "slanted_landing")
+    span = c.exit_pits if terrain == "slanted_landing" else c.pits
+    x = span[c.tile[0]].mean().item() if has_void else 5.0
+    root = torch.tensor([[x, 0., 0.32]])
+    z = torch.zeros(1)
+    active = torch.ones(1, dtype=torch.bool)
+
+    def tick(height, push, hook, expected):
+        feet = torch.tensor([[[x, 0., height]] * 4])
+        force = torch.zeros(1, 4, 4, 3)
+        force[:, 0, :, 0] = 0.31 if push else 0.30
+        leg = torch.full((1, 4, 12), 0.26 if hook else 0.25)
+        _, _, failed, flags = c.advance(
+            root, feet, active[:, None].expand(-1, 4), z - 1, z, z, active.long(), active, speed_xy=z,
+            prev_feet=feet, foot_forces_hist=force, leg_forces_hist=leg,
+        )
+        assert not failed.item() and not flags["pit"].item()
+        assert c.pit_contact_count.item() == (expected if has_void else 0)
+        terms = contact_terms(
+            c.c.reward, force[..., 2], z, pit_contact_count=c.pit_contact_count,
+            pit_wall_severity=c.pit_wall_severity,
+        )
+        assert "pit_wall" not in terms
+        assert terms["pit_contact"].item() == pytest.approx(-0.05 if has_void and expected else 0.)
+
+    tick(-0.011, False, False, 1)  # Drop only.
+    tick(0.044, True, False, 1)  # The original wall condition pays the full fixed cost.
+    tick(0.045, True, True, 0)  # Exactly at the lip threshold.
+    tick(0.036, False, True, 1)
+    tick(-0.011, True, False, 2)
+    tick(-0.011, False, True, 2)
+    tick(0.036, True, True, 2)
+    tick(-0.011, True, True, 3)
+    tick(-0.011, True, True, 3)
+    tick(0.086, True, True, 0)
+    if has_void:
+        root[:, 2] = 0.03
+        flags = c.advance(root, torch.zeros(1, 4, 3), active[:, None].expand(-1, 4),
+                          z - 1, z, z, active.long(), active, speed_xy=z)[-1]
+        assert flags["pit"].item()
+
+
+def test_pit_sweep_preserves_recovery_and_excludes_stone_tops():
+    from go2w_nav.tasks.terminations import physical_failures
+
+    z = torch.zeros(1)
+    root = torch.tensor([[4., 0., 0.32]])
+    forces = torch.zeros(1, 4, 4, 3)
+    forces[..., 0] = 0.4
+    for name in ("gap", "stepping_stones"):
+        c = episode(name)
+        if name == "gap":
+            x, y = c.pits[c.tile[0]].mean().item(), 0.
+        else:
+            deck = c.decks[c.tile[0], 0]
+            x, y = deck[:2].mean().item(), deck[2:4].mean().item()
+        prev = torch.tensor([[[x, y, -0.06]] * 4])
+        feet = prev.clone()
+        feet[..., 2] = 0.086
+        flags = physical_failures(
+            c, root, feet, torch.ones(1, 4, dtype=torch.bool), z - 1, z, z, prev_feet=prev,
+            foot_forces_hist=forces, leg_forces_hist=torch.ones(1, 4, 12),
+        )
+        assert not flags["pit"].item()
+        assert c.pit_contact_count.item() == (3 if name == "gap" else 0)
+        assert c.pit_wall_severity.item() == 0.0
 
 
 def test_gap_requires_all_wheels_and_contact_but_no_airborne_event():

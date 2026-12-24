@@ -196,6 +196,7 @@ def policy(path, name, iteration, args, mixed=None):
         course.pop("explore_fraction", None)
         reward = settings.setdefault("reward", {})
         reward.pop("skill_switch", None)
+        reward.setdefault("pit_contact", 0.0)
         reward.setdefault("pit_wall", 0.0)
         if "power" not in reward:
             reward.setdefault("power", 0.0)

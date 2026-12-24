@@ -9,7 +9,9 @@ def base_collision_onset(base_history, was_touching, *, threshold: float = 1.0):
     return touching & ~was_touching, touching
 
 
-def contact_terms(r, forces, base_collision, *, leg_collision=None, pit_wall_severity=None):
+def contact_terms(
+    r, forces, base_collision, *, leg_collision=None, pit_contact_count=None, pit_wall_severity=None
+):
     thresh = getattr(r, "impact_threshold", 1.0)
     if torch.is_tensor(thresh) and forces.ndim == 3:
         excess = (forces - thresh[:, None, None]).relu().square()
@@ -24,6 +26,8 @@ def contact_terms(r, forces, base_collision, *, leg_collision=None, pit_wall_sev
     }
     if leg_collision is not None and (torch.is_tensor(r.leg_collision) or r.leg_collision):
         out["leg_collision"] = -r.leg_collision * leg_collision
-    if pit_wall_severity is not None:
+    if pit_contact_count is not None and (torch.is_tensor(r.pit_contact) or r.pit_contact):
+        out["pit_contact"] = -r.pit_contact * (pit_contact_count > 0)
+    if pit_wall_severity is not None and (torch.is_tensor(r.pit_wall) or r.pit_wall):
         out["pit_wall"] = -DT * r.pit_wall * pit_wall_severity
     return out

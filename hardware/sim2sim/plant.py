@@ -97,6 +97,7 @@ class MuJoCoGo2WPlant:
                 raise ValueError(f"Missing wheel collision geom {gname} in MuJoCo model")
             self._wheel_geom_to_idx[int(w_gid)] = idx
 
+        self.wheel_geoms = np.array(list(self._wheel_geom_to_idx), dtype=int)
         self.mono_ns = int(1000 * MS)
         self.tick = 1
         self._prev_lin_vel_w = np.zeros(3, dtype=np.float64)

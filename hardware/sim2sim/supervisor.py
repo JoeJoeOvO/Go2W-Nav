@@ -14,7 +14,8 @@ from perception.frames import MS, estimate, floor_offset, goal_at
 from .lidar_occ import OnboardMid360Emulator
 from .native_slot import NativeSimSession
 from .plant import MuJoCoGo2WPlant, STAND_Q_SDK
-from .robot_xml import build_sim2sim_scene
+from .robot_xml import scene_xml_for_route
+from .terrain import TERRAIN_FRICTION, make_route
 
 
 @dataclass
@@ -48,6 +49,8 @@ class Sim2SimResult:
     damping_duration_ms: float
     damping_max_tilt_deg: float
     skill_counts: dict[str, int]
+    route: dict
+    training_outcome: str | None
     video_path: str | None = None
     motion_detail: str | None = None
 
@@ -56,28 +59,6 @@ def _pose_tilt_deg(pose_w: np.ndarray) -> float:
     w, x, y, z = pose_w[3:]
     gz = -(w * w - x * x - y * y + z * z)
     return math.degrees(math.acos(max(-1.0, min(1.0, -gz))))
-
-
-def _waypoint_support_specs(terrain: str, n_waypoints: int) -> list[tuple[tuple[str, ...], int, bool]]:
-    """Map each terrain waypoint to `(support_geom_names, min_simultaneous_wheels, require_upright)` matching `support.py`."""
-    if terrain == "stepping_stones":
-        return [
-            *(((f"stone_{i}",), 1, False) for i in range(max(0, n_waypoints - 1))),
-            (("bank_far",), 2, False),
-        ]
-    if terrain == "high_platform":
-        return [(("platform",), 4, True), (("ground_far",), 2, False)]
-    if terrain == "slanted_landing":
-        return [(("slanted_pad",), 1, False), (("bank_far",), 2, False)]
-    if terrain == "low_pass":
-        return [(("floor",), 1, False), (("floor",), 2, False)]
-    if terrain in ("gap", "double_bridge"):
-        return [(("bank_far",), 2, False)]
-    if terrain in ("stairs_up", "slope_up"):
-        return [(("top_deck",), 2, False)]
-    if terrain in ("stairs_down", "slope_down"):
-        return [(("ground_far",), 2, False)]
-    return [(("floor",), 2, False) for _ in range(n_waypoints)]
 
 
 def run_onboard_sim2sim(
@@ -94,7 +75,7 @@ def run_onboard_sim2sim(
     goal_y: float = 0.0,
     spawn_yaw: float = 0.0,
     goal_radius: float = 0.50,
-    friction: float = 0.80,
+    friction: float = TERRAIN_FRICTION,
     max_walk_seconds: float = 22.0,
     pointcloud_dr: bool = False,
     scan_delay_ms: tuple[int, int] = (0, 0),
@@ -104,6 +85,10 @@ def run_onboard_sim2sim(
     inject_second_estop_during_damping_ms: int | None = None,
     video_path: Path | str | None = None,
     seed: int = 42,
+    map_seed: int | None = None,
+    variant: int = 0,
+    split: str = "train",
+    navigation_seed: int | None = None,
 ) -> Sim2SimResult:
     """Run closed-loop MuJoCo Sim2Sim using exported ONNX models, `hardware/control/`, and compiled C++ `Guard`."""
     if lifecycle not in ("full", "walk"):
@@ -119,15 +104,14 @@ def run_onboard_sim2sim(
     envelope_mode = "strict_flat" if use_strict else "parkour"
     startup_ramp = 50 if use_strict else 0
 
-    scene_xml, waypoints, _ = build_sim2sim_scene(
-        terrain=terrain,
-        level=level,
-        flat_distance=flat_distance,
-        goal_y=goal_y,
-        spawn_yaw=spawn_yaw,
-        friction=friction,
-        seed=seed,
-    )
+    if use_flat_precheck_goal and (terrain != "flat" or lifecycle != "full" or navigation_seed is not None or goal_y):
+        raise ValueError("Flat precheck requires full, flat, straight, non-sampled navigation")
+    route = make_route(terrain, level, flat_distance=flat_distance, goal_y=goal_y, spawn_yaw=spawn_yaw,
+                       map_seed=map_seed, split=split, variant=variant, navigation_seed=navigation_seed)
+    terrain = route.config.terrain
+    waypoints = route.waypoints
+    lab = terrain == "flat" and (use_flat_precheck_goal or flat_distance is not None)
+    scene_xml = scene_xml_for_route(route, friction, indoor_enclosure=lab)
     plant = MuJoCoGo2WPlant(
         scene_xml,
         init_pose=("folded" if lifecycle == "full" else "standing"),
@@ -157,7 +141,7 @@ def run_onboard_sim2sim(
         cam = plant._mj.MjvCamera()
         plant._mj.mjv_defaultFreeCamera(plant.model, cam)
         pose = plant.root_pose_w()
-        cam.lookat[:] = [pose[0] + 0.6, pose[1], max(0.35, pose[2])]
+        cam.lookat[:] = [pose[0] + 0.6, pose[1], pose[2]]
         cam.distance = 3.4
         cam.elevation = -20.0
         cam.azimuth = 135.0
@@ -200,39 +184,20 @@ def run_onboard_sim2sim(
         with verified_models(package_dir, backend="onnx", planner_name=planner_name) as nets:
             abi = nets["__abi__"]
             planner_name = nets["__planner__"]
-            support_specs = _waypoint_support_specs(terrain, len(waypoints))
-            wp_contact_ok = [False] * len(waypoints)
-            policy: Policy | None = None
+            # Manual flat trials have a different target and no training-course score.
+            monitor = None
+            if not lab:
+                from .course import CourseMonitor
 
-            def record_waypoint_contacts() -> None:
-                if policy is None:
-                    return
-                idx = int(policy.waypoint_index)
-                if 0 <= idx < len(support_specs):
-                    geoms, min_wheels, req_upright = support_specs[idx]
-                    z_tol = 0.22 if terrain == "slanted_landing" else 0.08
-                    touched = plant.wheels_touching_geoms(
-                        geoms,
-                        surface_z=float(waypoints[idx][2]),
-                        z_tol=z_tol,
-                    )
-                    pose_now = plant.root_pose_w()
-                    w, x, y, z = pose_now[3:]
-                    neg_gz = w * w - x * x - y * y + z * z
-                    upright_ok = (not req_upright) or (neg_gz > 0.87758256)
-                    zone_ok = True
-                    if terrain == "low_pass" and idx == 0:
-                        zone_ok = 4.0 <= float(pose_now[0]) <= 6.4
-                    elif terrain == "low_pass" and idx == 1:
-                        zone_ok = float(pose_now[0]) > 6.4
-                    elif terrain == "bar":
-                        zone_ok = float(pose_now[0]) > 4.02
-                    elif terrain == "boxes":
-                        zone_ok = float(pose_now[0]) > 6.80
-                    if len(touched) >= min_wheels and upright_ok and zone_ok:
-                        wp_contact_ok[idx] = True
+                monitor = CourseMonitor(route, plant)
 
-            touch_intermediates = terrain in ("stepping_stones", "slanted_landing")
+            def region_passed(idx, xy_ok):
+                # V3 hidden gates are physical regions. Historical policies still
+                # see explicit intermediate goals and must approach them.
+                return monitor is not None and monitor.passed > idx and (
+                    policy.final_goal_only or xy_ok or terrain in ("stepping_stones", "slanted_landing")
+                )
+
             policy = Policy(
                 nets,
                 waypoints,
@@ -243,11 +208,8 @@ def run_onboard_sim2sim(
                 startup_ramp_steps=startup_ramp,
                 check_elevation=True,
                 strict_envelope=use_strict,
-                waypoint_gate_fn=lambda idx, xy_ok: (
-                    wp_contact_ok[idx] if touch_intermediates else (xy_ok and wp_contact_ok[idx])
-                ),
+                waypoint_gate_fn=region_passed,
             )
-            record_waypoint_contacts()
             motion_detail = None
             skill_counts = {name: 0 for name in policy.h.skill_names}
             min_walk_h = float("inf")
@@ -285,7 +247,6 @@ def run_onboard_sim2sim(
                         if ms_i % 5 == 0:
                             plant.step_physics_5ms(*active_cmd)
                             plant.mono_ns = now_ns
-                            record_waypoint_contacts()
                             try:
                                 lidar.poll()
                             except Exception as exc:
@@ -296,6 +257,8 @@ def run_onboard_sim2sim(
                             if st_cur["stage"] == 3 or st_cur["settling"]:
                                 max_tilt_deg = max(max_tilt_deg, tilt)
                             if st_cur["stage"] == 3 and not st_cur["settling"]:
+                                if monitor is not None:
+                                    monitor.sample()
                                 min_walk_h = min(min_walk_h, float(pose[2]))
                             if st_cur["settling"]:
                                 damping_max_tilt_deg = max(damping_max_tilt_deg, tilt)
@@ -477,7 +440,8 @@ def run_onboard_sim2sim(
                     lidar_err = None
                     for _ in range(4):
                         plant.step_physics_5ms(q_cmd, dq_cmd, kp_p, kd_p)
-                        record_waypoint_contacts()
+                        if monitor is not None:
+                            monitor.sample()
                         try:
                             lidar.poll()
                         except Exception as exc:
@@ -494,41 +458,38 @@ def run_onboard_sim2sim(
                     if step_k % 2 == 0:
                         maybe_record_frame(render_tick)
                         render_tick += 1
-                    if tilt > (30.0 if use_strict else 72.0) or pose[2] < -0.35:
+                    if tilt > (30.0 if use_strict else 72.0) or pose[2] < route.fall_height:
                         stop_reason = "fall_or_pit"
                         break
 
                 native_cpp_reason = stop_reason
                 sim_elapsed_s = round((int(plant.mono_ns) - t_sim_start_ns) * 1e-9, 2)
 
-            record_waypoint_contacts()
             final_pose = plant.root_pose_w()
             final_dist = float(np.linalg.norm(waypoints[-1][:2] - final_pose[:2]))
             final_z_rel = float(final_pose[2] - waypoints[-1][2])
             max_stop_dist = max(0.75, goal_radius + 0.55 * (policy.park.ticks / 50.0) * max(1.0, cap))
-            final_geoms, final_min_wheels, _ = support_specs[-1]
-            final_wheels_grounded = (
-                len(
-                    plant.wheels_touching_geoms(
-                        final_geoms,
-                        surface_z=float(waypoints[-1][2]),
-                        z_tol=0.08,
-                    )
-                )
-                >= final_min_wheels
-            )
+            # Keep the deployment check after braking/folding separate from
+            # the training support window measured while the robot was upright.
+            terrain_ids = np.flatnonzero((plant.model.geom_contype != 0) & (plant.model.geom_group == 0))
+            names = tuple(plant.model.geom(i).name for i in terrain_ids)
+            supporting = plant.wheels_touching_geoms(names, surface_z=float(waypoints[-1, 2]))
+            if monitor is not None:
+                gate = monitor.course.route_gates if monitor.course.randomized else monitor.course.table[monitor.course.tile]
+                _, _, left, right, _, _ = gate[0, len(waypoints)-1].tolist()
+                centres = plant.data.geom_xpos[plant.wheel_geoms]
+                supporting = {i for i in supporting if left <= centres[i, 0] <= right
+                              and abs(centres[i, 1]) < monitor.course.half_width}
+            final_wheels_grounded = len(supporting) >= 2
             final_wp_completed = (
                 policy.waypoint_index + 1 == len(waypoints)
-                and all(wp_contact_ok)
                 and final_wheels_grounded
                 and policy.park.entered_goal
                 and policy.park.status == "observed_quiet"
                 and final_dist <= max_stop_dist
                 and (0.04 < final_z_rel < 0.85)
             )
-            wp_reached = sum(1 for i in range(int(policy.waypoint_index)) if wp_contact_ok[i]) + (
-                1 if final_wp_completed else 0
-            )
+            wp_reached = int(policy.waypoint_index) + int(final_wp_completed)
             expected_terminal = "cycle_complete" if lifecycle == "full" else "parked_quiet"
             native_ok = (
                 True
@@ -547,6 +508,10 @@ def run_onboard_sim2sim(
             return Sim2SimResult(
                 terrain=terrain,
                 level=int(level),
+                route=dict(split=split, variant=variant, map_seed=route.config.map_seed,
+                           navigation_seed=navigation_seed, spawn=route.spawn, waypoints=waypoints.tolist(),
+                           indoor_enclosure=lab),
+                training_outcome=None if monitor is None or goal_y or spawn_yaw else (monitor.outcome or "incomplete"),
                 abi=abi,
                 planner_name=planner_name,
                 lifecycle=lifecycle,

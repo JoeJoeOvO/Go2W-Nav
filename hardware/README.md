@@ -49,7 +49,50 @@ bash hardware/deploy.sh update_model
 
 **默认使用 V3 双技能（Gait、Climb）和 Mixed Planner。** Sim2Sim 在指定目录不存在时自动导出 V3。要新建 V4 四技能包，请指定 `--abi v4` 并使用独立目录。若已指定现有包，仿真沿用该包的版本。显式传入的 `--abi` 与包内版本不一致时会报错。V4 专用的 `pcdr_mixed` 示例见下文。
 
-离线验证需要主仓 Python 环境、ONNX、ONNX Runtime、MuJoCo（已验证 3.3.7）、支持 C++17 的 g++ 和 Eigen3 头文件。若 Eigen3 未安装在 `/usr/include/eigen3`，将包含 `Eigen/Geometry` 的头文件根目录加入 `CPLUS_INCLUDE_PATH`。在仓库根目录用 `python -B -m pytest -q tests/hardware` 验证双版本导出和闭环仿真。若未安装 MuJoCo，闭环测试会跳过。
+离线验证需要主仓 Python 环境（包括 PyTorch、PyYAML、trimesh，另装 SciPy）、ONNX、ONNX Runtime、MuJoCo（已验证 3.3.7）、支持 C++17 的 g++ 和 Eigen3 头文件。若 Eigen3 未安装在 `/usr/include/eigen3`，将包含 `Eigen/Geometry` 的头文件根目录加入 `CPLUS_INCLUDE_PATH`。在仓库根目录用 `python -B -m pytest -q tests/hardware` 验证双版本导出和闭环仿真。若未安装 MuJoCo，闭环测试会跳过。
+
+### 复现训练地形
+
+MuJoCo 直接使用 [训练地形生成器](../src/go2w_nav/tasks/terrains/) 和 [当前地形配置](../configs/planner/terrains/)，覆盖 16 类、L0–L5、每级 4 种布局。阶梯和斜坡可用训练名称，也保留 `stairs_up/down` 和 `slope_up/down` 四个简写。横杆、巨石、斜台及立柱使用原始凸网格，粗糙地面与坡面按原网格的对角线生成高度场。坐标原点位于单条赛道起始边的中心，X 向前、Y 向左。MuJoCo 只加载这一条赛道，不复制 Isaac Lab 的相邻环境、物理求解器或材质随机化。旧权重若保存了不同的历史地形参数，需要另行比对。
+
+选定模型后，可在工作站运行以下命令。仅检查几何和判定逻辑时，使用最后一条，无需加载权重。
+
+```bash
+bash hardware/deploy.sh simulate --terrain boulder --level 4 --split validation --variant 2 --map-seed 123 --navigation-seed 42
+bash hardware/deploy.sh simulate --terrain flat --training-lane --level 3
+python -B -m pytest -q tests/hardware/test_sim2sim_terrain.py
+```
+
+- 两个仿真入口共用 `--split train|validation|test`、`--variant 0..3` 和 `--map-seed`。默认训练组、布局 0、地图种子取自训练配置（当前 123）。`--navigation-seed` 让训练采样器在 CPU 上独立生成起点、朝向和目标，省略时使用标准路线。相同种子无法保证复现 GPU 批量训练中的某个回合。独立脚本的 `--seed` 控制传感器扰动。
+- `deploy.sh simulate` 无参数固定运行 3 米平地部署检查，保留室内远处回波。平地加 `--training-lane` 后才按训练难度取距离，标准 L3 为 7.5 米。训练地形仿真写入 `terrain.json`，不会替代 `simulation.json`。独立脚本直接按训练地图运行，`--flat-distance` 用于手动指定平地距离。
+- `route` 记录布局、种子和实际起终点。训练地形每 20 ms 用 MuJoCo 的轮心和接触力调用 [训练判定](../src/go2w_nav/tasks/navigation/gates.py)。`training_outcome` 为 `success` 才代表满足当前训练的通关与停车规则。当前要求在终点半径内水平速度连续 15 步低于 0.2 m/s，并满足支撑条件。`incomplete` 表示仿真结束时仍未达到要求，手动覆盖路线时不计分。顶层 `success` 单独表示部署流程及停车检查结果。
+
+**V4 高台回归**　MuJoCo 直接采用训练地形的 6 米宽跑道。在训练集布局 0、标准路线、`walk`、`parkour`、`--cap 2.4` 下，本次复测的 V4 `mixed` 在 L1（15 cm）通关并停车，在 L4（60 cm）摔倒，随后因当前扫描回波不足停止。L4 仍按失败记录，命令返回 1。回归测试检查场景、通关和失败报告是否一致。单次结果不能代表其他布局或 V3 的通过率。
+
+### 批量验收当前选定的 V3 Planner
+
+在工作站仓库根目录运行。先用 `export` 选定一个 V3 检查点，整个批次使用同一个 Planner。仅预览计划无需模型。批量验收只用本地 MuJoCo，不连接机器人，不更新机载模型，也不产生严格平地上机凭证。
+
+```bash
+# 仅预览，不创建输出
+bash hardware/deploy.sh batch --dry-run
+
+# 先跑指定的四类地形，每类两个难度，一种布局
+bash hardware/deploy.sh batch --terrains flat bar high_platform stairs_up --levels 0 3 --variants 0
+
+# 全量验证，原命令可续跑
+bash hardware/deploy.sh batch
+```
+
+默认在 `validation` 上按 16 类 × 6 级 × 4 种布局运行 384 场，包含训练平地。每场从趴姿运行完整流程，使用 `parkour` 仿真保护、1.5 m/s 前向命令上限和当前训练配置中的时限。默认地图种子来自配置，导航种子固定为 42，方便不同模型复现同一批路线。可用 `--navigation-seeds 42 43 44` 为每个布局采三条路线，用 `--split test` 选择测试集。只想从站姿看行走时可指定 `--lifecycle walk`，此时不含完整起卧与原生控制周期。
+
+输出位于 `outputs/hardware/planner/batch/<批次编号>/`，设置 `GO2W_SWAP_DIR` 时在该目录下的 `batch/`。先打开 `report.md` 查看各地形、各难度的通过率，再查 `summary.csv` 的分组统计和 `trials.csv` 的逐场记录。编号 JSON 保存完整单场结果，`manifest.json` 保存模型与代码摘要、依赖版本和场景配置。
+
+- 训练通关、所选部署流程通过、停车达到 `observed_quiet`、训练与流程同时通过分列统计。难度表显示同时通过的比例。流程失败时可查看 `stop_reason` 和 `motion_detail`。未完成训练判定的有效回合计为未通过。
+- 每场结束后写一次记录，每 16 场及正常结束或按 Ctrl+C 时更新汇总。再执行相同命令会保留已测的成功与失败，补跑待测和报错场次。报错和待测场次单列，不进入百分比分母。模型、代码、依赖版本或计划变更会另建批次。
+- 正常完成后，全通过的退出码为 0，存在未通过场次为 1，存在单场运行错误为 2。遇到文件损坏、依赖缺失或模型和代码中途变更时会停止并提示原因。
+
+### 部署流程回归
 
 任何权重或控制代码变更后，上机前先在工作站跑通原生 500 Hz C++ 状态机闭环验收（`full` 模式直接用 `g++` 编译真机 `gate.hpp / planner.hpp / cycle.hpp`）：
 

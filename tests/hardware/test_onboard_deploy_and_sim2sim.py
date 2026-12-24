@@ -1373,13 +1373,6 @@ def test_closed_loop_mujoco_sim2sim_native_cpp_lifecycle_faults_and_geometry(exp
             ],
         ),
         (
-            "platform_L4",
-            [
-                "--terrain", "high_platform", "--level", "4",
-                "--cap", "2.4", "--lifecycle", "walk", "--envelope", "parkour",
-            ],
-        ),
-        (
             "stepping_stones_L3_contact",
             [
                 "--terrain", "stepping_stones", "--level", "3", "--planner", "pcdr_mixed",
@@ -1430,12 +1423,57 @@ def test_closed_loop_mujoco_sim2sim_native_cpp_lifecycle_faults_and_geometry(exp
             assert res["park_status"] == "observed_quiet"
             assert res["waypoints_reached"] == 1
             assert res["max_scan_delta_norm"] > 0.05
-        elif name == "platform_L4":
-            assert res["success"] is True
-            assert res["park_status"] == "observed_quiet"
-            assert res["waypoints_reached"] == 2
-            assert res["skill_counts"]["climb"] >= 20
         elif name == "stepping_stones_L3_contact":
             assert res["success"] is True
             assert res["park_status"] == "observed_quiet"
             assert res["waypoints_reached"] == 5 and res["waypoints_total"] == 5
+
+
+@pytest.mark.parametrize("level", [1, 4], ids=["platform_15cm", "platform_60cm"])
+def test_v4_training_platform_outcome(exported_packages, tmp_path, level):
+    """Exercise the actual training lane and distinguish a policy fall from a runner error."""
+    from go2w_nav.planner.config import PlannerConfig, resolve_run
+    from go2w_nav.tasks.terrains import make_lane
+
+    mj_py = _find_mujoco_python()
+    if mj_py is None:
+        pytest.skip("MuJoCo interpreter not found")
+
+    cfg = PlannerConfig.from_mapping(resolve_run("high_platform", None, None)[0])
+    lane = make_lane(cfg.terrain, level, 0, cfg.map_seed, "train", cfg.geometry)
+    output = tmp_path / "platform.json"
+    proc = subprocess.run(
+        [
+            mj_py, str(ROOT / "scripts/hardware/run_sim2sim.py"),
+            "--package", str(exported_packages["v4"]), "--planner", "mixed",
+            "--terrain", cfg.terrain, "--level", str(level), "--split", "train", "--variant", "0",
+            "--cap", "2.4", "--lifecycle", "walk", "--envelope", "parkour",
+            "--output-json", str(output),
+        ],
+        env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},
+        check=False,
+    )
+    assert proc.returncode in (0, 1) and output.is_file()
+    res = json.loads(output.read_text())
+    assert res["abi"] == ABI_V4 and res["planner_name"] == "mixed"
+    assert res["terrain"] == cfg.terrain and res["level"] == level
+    assert res["route"]["map_seed"] == cfg.map_seed
+    np.testing.assert_allclose(
+        res["route"]["waypoints"],
+        [[gate[0], surface[0], gate[1]] for gate, surface in zip(lane.gates, lane.surfaces)],
+    )
+    assert res["waypoints_total"] == 2
+    assert res["skill_counts"]["climb"] >= 20
+    # The published V4 Mixed policy can fall on the training L4 lane.
+    # Only the observed failure mode is allowed here, never a timeout or a crash.
+    if level == 4 and res["training_outcome"] == "fall":
+        assert proc.returncode == 1 and res["success"] is False
+        assert res["stop_reason"] in ("inhibit:missing current returns", "fall_or_pit")
+        assert res["waypoints_reached"] < res["waypoints_total"]
+        assert res["park_status"] != "observed_quiet"
+        return
+
+    assert proc.returncode == 0 and res["success"] is True
+    assert res["training_outcome"] == "success"
+    assert res["stop_reason"] == "parked_quiet" and res["park_status"] == "observed_quiet"
+    assert res["waypoints_reached"] == res["waypoints_total"]

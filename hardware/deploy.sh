@@ -3,7 +3,7 @@
 set -euo pipefail
 root=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 case "${1-}" in
-    export|simulate|update_model)
+    export|simulate|batch|update_model)
         python_bin=${GO2W_PYTHON:-"$HOME/.local/share/Go2W-Parkour/sim-py310/bin/python"}
         if [[ -z ${GO2W_PYTHON:-} && ! -x $python_bin ]]; then python_bin=python3; fi
         exec "$python_bin" -B "$root/inference/swap.py" "$@" ;;
@@ -12,6 +12,7 @@ case "${1-}" in
         echo '无参数时首次安装定位和 DDS。--check 只检查本地配置与源码。'
         echo 'loop 在交互终端申请 3 米循环待命，含本次会话零 CRC 授权提示。loop --version 仅查看本地版本。'
         echo '换 V3 Planner 依次用 export 权重.pt、simulate、update_model [--dry-run]。换包不会启动机器人。'
+        echo 'batch 批量验证当前选定的模型，batch --dry-run 仅查看本地计划。'
         echo '可用脚本（省略 .sh）'
         for script in "$root"/scripts/*.sh; do basename "$script" .sh; done
         exit 0 ;;

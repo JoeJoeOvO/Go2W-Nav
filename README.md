@@ -112,11 +112,11 @@ python scripts/skill/train_skill.py \
 ```bash
 python scripts/planner/train_planner.py --headless --device cuda:0 \
   --terrain high_platform --num-envs 16 --iterations 1 --epochs 1 \
-  --batch-size 128 --output outputs/planner/gait_climb/platform_check
+  --batch-size 128 --output outputs/planner/PPO/gait_climb/platform_check
 
 python scripts/planner/train_planner.py --headless --device cuda:0 \
   --terrain gap --num-envs 160 --iterations 1000 --seed 42 \
-  --output outputs/planner/gait_climb/single/gap
+  --output outputs/planner/PPO/gait_climb/single/gap
 ```
 
 从下表选择一个 `--terrain`。`--config` 支持 [YAML 地形配置](configs/planner/terrains/) 和 JSON 覆盖参数，例如 `{"terrain":"high_platform","reward":{"progress":0.8}}`，每次运行的实际参数写入 `config.json`。正式对照需固定奖励与任务预算。
@@ -140,12 +140,12 @@ python scripts/planner/train_planner.py --headless --device cuda:0 \
 `--mixed16` 在每张卡上等分环境，每卡 8192 个环境对应每类 512 个。16 类使用各自的地形配置和独立课程，所有样本共同更新一个双技能策略。环境数需为 16 的倍数。分地形指标写入 `terrains/<地形 ID>/metrics.jsonl`。多卡运行时由 `rank0/` 写入汇总结果，`--num-envs` 和 `--batch-size` 按每卡指定。
 
 ```bash
-RUN=outputs/planner/gait_climb/mixed1024
+RUN=outputs/planner/PPO/gait_climb/mixed1024
 python scripts/planner/train_planner.py --headless --device cuda:0 --mixed16 \
   --num-envs 8192 --iterations 1000 --seed 42 --output "$RUN"
 python scripts/planner/evaluate_planner.py --headless --resume "$RUN/last.pt" \
   --eval-family gap --level 5 --nav-level 5 --num-envs 32 --output "$RUN-gap-val"
-python scripts/planner/play_planner.py --root outputs/planner/gait_climb --mixed 1024 --terrain gap
+python scripts/planner/play_planner.py --root outputs/planner/PPO/gait_climb --mixed 1024 --terrain gap
 ```
 
 四卡训练时，下例每次更新使用全局 16,384 个样本。每卡以 1,024 个样本为一块累积梯度。每个地形在四卡合计 2,048 个环境。
@@ -153,7 +153,7 @@ python scripts/planner/play_planner.py --root outputs/planner/gait_climb --mixed
 ```bash
 torchrun --standalone --nproc-per-node=4 scripts/planner/train_planner.py \
   --headless --distributed --mixed16 --num-envs 8192 --iterations 2000 --seed 42 \
-  --batch-size 4096 --microbatch-size 1024 --output outputs/planner/mixed16384
+  --batch-size 4096 --microbatch-size 1024 --output outputs/planner/PPO/mixed16384
 ```
 
 多卡续训保留卡数，使用 `--distributed --mixed16 --resume <包含各 rank 目录的批次路径>`。单卡 Mixed 续训加 `--mixed16 --resume "$RUN/last.pt"`，使用单独的输出目录。旧三技能权重可用于评估和回放。新双技能训练请从头启动或使用匹配的双技能权重续训。
@@ -163,13 +163,13 @@ torchrun --standalone --nproc-per-node=4 scripts/planner/train_planner.py \
 在 Isaac Lab 环境下运行 `python scripts/planner/play_planner.py` 打开[交互回放面板](docs/planner.md#planner-交互回放)。优先读取本地训练归档，找不到可用批次时读取 `models/planner/v3/`。右侧可切换地形、模型、轮次、地形等级和导航等级。也可以直接打开单地形权重。
 
 ```bash
-python scripts/planner/play_planner.py --checkpoint outputs/planner/gait_climb/single/gap/last.pt
+python scripts/planner/play_planner.py --checkpoint outputs/planner/PPO/gait_climb/single/gap/last.pt
 ```
 
 续训继承原地形、模型结构和课程状态，`--iterations` 为新增轮数。评估固定等级，默认使用验证集和确定性动作。每个环境分别完成 `--eval-attempts` 次，达到步数上限后剩余尝试记作未完成。
 
 ```bash
-RUN=outputs/planner/gait_climb/single/gap
+RUN=outputs/planner/PPO/gait_climb/single/gap
 python scripts/planner/train_planner.py --headless --resume "$RUN/last.pt" \
   --iterations 100 --output "$RUN-continue"
 python scripts/planner/evaluate_planner.py --headless --resume "$RUN/last.pt" \
@@ -183,7 +183,7 @@ python scripts/planner/play_planner.py --headless --resume "$RUN/last.pt" \
 
 ```bash
 python scripts/planner/play_planner.py --headless --terrain flat --calibrate bound \
-  --steps 60 --video --output outputs/planner/gait_climb/bound_probe
+  --steps 60 --video --output outputs/planner/PPO/gait_climb/bound_probe
 ```
 
 ### 单服务器多卡
@@ -191,7 +191,7 @@ python scripts/planner/play_planner.py --headless --terrain flat --calibrate bou
 ```bash
 torchrun --standalone --nproc-per-node=4 scripts/planner/train_planner.py \
   --headless --distributed --terrain gap --num-envs 160 \
-  --iterations 1000 --output outputs/planner/gait_climb/gap_ddp
+  --iterations 1000 --output outputs/planner/PPO/gait_climb/gap_ddp
 ```
 
 `--num-envs` 为每卡数量。各进程写入 `rankN/`，总指标在 `rank0/`。多卡续训指定整个运行目录，单卡评估指定 `rank0/last.pt`。多卡示例需要在目标服务器另行验证。

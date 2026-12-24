@@ -19,7 +19,7 @@ from go2w_nav.tasks.terrains import generate
 def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     cfg = asdict(PlannerConfig(terrain=terrain))
     del cfg["geometry"], cfg["course"], cfg["randomize_navigation"], cfg["legacy_skill_commands"]
-    del cfg["reward"]["pit_wall"]
+    del cfg["reward"]["pit_contact"], cfg["reward"]["pit_wall"]
     original = {"config": cfg, "ppo": DEFAULTS}
     settings, ppo = resolve_run(terrain, None, None)
     frozen, old_ppo = resolve_run(None, None, original)
@@ -46,8 +46,9 @@ def test_original_checkpoint_preserves_geometry_and_other_defaults(terrain):
     assert current.course.final_stop_speed == 0.2 and legacy.course.final_stop_speed is None
     assert current.course.strict_finish and not legacy.course.strict_finish
     assert not current.course.terminate_pit_contacts and legacy.course.terminate_pit_contacts
-    assert current.reward.pit_wall == 2.5 and legacy.reward.pit_wall == 0
-    current.reward.pit_wall = 0.0
+    assert current.reward.pit_contact == 0.05 and legacy.reward.pit_contact == 0.0
+    assert current.reward.pit_wall == legacy.reward.pit_wall == 0.0
+    current.reward.pit_contact = 0.0
     current.course.terminate_pit_contacts = True
     current.course.strict_finish = False
     current.course.final_stop_speed = None

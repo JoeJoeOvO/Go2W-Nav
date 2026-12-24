@@ -70,7 +70,8 @@ def test_mixed_reward_terms_match_single_after_partial_reset():
             time=0.2 + i / 100, load=0.1 + i / 10, power=0.02 * i, leg_vel=0.05 * i,
             angular=0.02 + i / 100, angular_pitch=0.005 + i / 200,
             impact=0.1 + i, impact_threshold=1.2 + 0.05 * i,
-            base_collision=float(i), leg_collision=0.5 * i, pit_wall=0.2 * i, legacy_speed_terms=bool(i % 2),
+            base_collision=float(i), leg_collision=0.5 * i, legacy_speed_terms=bool(i % 2),
+            pit_contact=0.05 if i % 2 else 0., pit_wall=0. if i % 2 else 0.2 * i,
         )
     families = profiles(cfg, saved)
     mixed = MixedCourse(families, ids)
@@ -88,7 +89,7 @@ def test_mixed_reward_terms_match_single_after_partial_reset():
     wall = torch.linspace(0, 1, len(ids))
     actual = reward_terms(
         weights, *args, base_collision=collision, joint_power=j_pow, leg_vel=leg_v, leg_collision=leg_col,
-        pit_wall_severity=wall,
+        pit_contact_count=ids % 4, pit_wall_severity=wall,
     )
     for i, name in enumerate(TERRAINS):
         group = slice(i * 6, (i + 1) * 6)
@@ -99,7 +100,7 @@ def test_mixed_reward_terms_match_single_after_partial_reset():
             joint_power=j_pow[group],
             leg_vel=leg_v[group],
             leg_collision=leg_col[group],
-            pit_wall_severity=wall[group],
+            pit_contact_count=ids[group] % 4, pit_wall_severity=wall[group],
         )
         assert single.keys() <= actual.keys()
         for key, term in actual.items():

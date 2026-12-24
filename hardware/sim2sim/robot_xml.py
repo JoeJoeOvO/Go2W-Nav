@@ -1,8 +1,11 @@
-"""Self-contained training-URDF Go2W MuJoCo XML and procedural multi-terrain builders for Sim2Sim."""
+"""Go2W MuJoCo XML with shared training-lane geometry."""
 from __future__ import annotations
 
 import math
 import numpy as np
+
+from .terrain import SUPPORTED_SIM2SIM_TERRAINS as SUPPORTED_SIM2SIM_TERRAINS
+from .terrain import TERRAIN_FRICTION, collision_xml, make_route
 
 # Exact training-USD physics model (total mass 19.5230 kg, torso collision half-extents 0.1881 x 0.04675 x 0.057 m)
 # with robot collision geoms in group=1 (visible in Renderer, excluded from group=0 terrain lidar raycasts),
@@ -149,246 +152,24 @@ _ACTUATOR_XML = """
   </actuator>
 """
 
-SUPPORTED_SIM2SIM_TERRAINS = (
-    "flat",
-    "gap",
-    "high_platform",
-    "low_pass",
-    "double_bridge",
-    "bar",
-    "boxes",
-    "stairs_up",
-    "stairs_down",
-    "slope_up",
-    "slope_down",
-    "obstacle_field",
-    "slanted_landing",
-    "stepping_stones",
-)
-
-
-def _slab(name: str, a: float, b: float, z_top: float, z_base: float = -1.3, y: float = 0.0, width: float = 12.0,
-          rgba: str = "0.26 0.36 0.46 1") -> str:
-    hx = 0.5 * (b - a)
-    hy = 0.5 * width
-    hz = 0.5 * (z_top - z_base)
-    cx = 0.5 * (a + b)
-    cy = y
-    cz = 0.5 * (z_top + z_base)
-    return (
-        f'    <geom name="{name}" type="box" pos="{cx:.4f} {cy:.4f} {cz:.4f}" '
-        f'size="{hx:.4f} {hy:.4f} {hz:.4f}" material="mat_grid" group="0" rgba="{rgba}" />'
-    )
-
-
 def build_sim2sim_scene(
-    terrain: str = "flat",
-    level: int = 3,
-    *,
-    flat_distance: float | None = None,
-    goal_y: float = 0.0,
-    spawn_yaw: float = 0.0,
-    friction: float = 0.80,
-    indoor_enclosure: bool = True,
-    seed: int = 42,
+    terrain: str = "flat", level: int = 3, *, flat_distance: float | None = None,
+    goal_y: float = 0., spawn_yaw: float = 0., friction: float = TERRAIN_FRICTION,
+    indoor_enclosure: bool = False, seed: int | None = None, variant: int = 0,
+    split: str = "train", navigation_seed: int | None = None,
 ) -> tuple[str, np.ndarray, tuple[float, float, float]]:
-    """Build a self-contained MuJoCo XML scene + ordered 3D waypoints + (spawn_x, spawn_y, spawn_yaw).
+    """Return MJCF, ordered physical regions and spawn. seed is the layout seed."""
+    route = make_route(terrain, level, flat_distance=flat_distance, goal_y=goal_y, spawn_yaw=spawn_yaw,
+                       variant=variant, split=split, map_seed=seed, navigation_seed=navigation_seed)
+    return scene_xml_for_route(route, friction, indoor_enclosure), route.waypoints, route.spawn
 
-    All terrain geoms belong to group 0 so `mj_multiRay` with `geomgroup=[1,0,0,0,0,0]`
-    hits strictly the environment geometry and never the robot's group-3 body geoms.
-    """
-    if terrain not in SUPPORTED_SIM2SIM_TERRAINS:
-        raise ValueError(f"Unsupported Sim2Sim terrain {terrain!r}; valid: {SUPPORTED_SIM2SIM_TERRAINS}")
-    lv = max(0, min(5, int(level)))
-    rng = np.random.default_rng([seed, lv])
 
-    spawn_x, spawn_y, spawn_z_ground = 1.5, 0.0, 0.0
-    geoms: list[str] = []
-    waypoints: list[list[float]] = []
-
-    if terrain == "flat":
-        dist = float(flat_distance) if flat_distance is not None else [1.5, 3.0, 4.5, 6.0, 8.0, 10.0][lv]
-        geoms.append(_slab("floor", -8.0, 26.0, 0.0))
-        waypoints.append([spawn_x + dist, float(goal_y), 0.0])
-
-    elif terrain == "gap":
-        w = [0.05, 0.10, 0.15, 0.25, 0.35, 0.50][lv]
-        a = 5.0
-        b = a + w
-        geoms.append(_slab("bank_near", -8.0, a, 0.0))
-        geoms.append(_slab("pit_floor", a, b, -1.0, -1.4, rgba="0.14 0.18 0.24 1"))
-        geoms.append(_slab("bank_far", b, 26.0, 0.0))
-        waypoints.append([b + 1.8, float(goal_y), 0.0])
-
-    elif terrain == "high_platform":
-        h = [0.05, 0.15, 0.25, 0.40, 0.60, 0.80][lv]
-        a, b = 4.0, 6.0
-        geoms.append(_slab("ground_near", -8.0, a, 0.0))
-        geoms.append(_slab("platform", a, b, h, rgba="0.30 0.42 0.54 1"))
-        geoms.append(_slab("ground_far", b, 26.0, 0.0))
-        waypoints.append([a + 1.0, 0.0, h])
-        waypoints.append([a + 4.0, float(goal_y), 0.0])
-
-    elif terrain == "low_pass":
-        clr = [0.60, 0.55, 0.50, 0.45, 0.40, 0.35][lv]
-        a, b = 4.0, 6.4
-        geoms.append(_slab("floor", -2.0, 16.0, 0.0))
-        geoms.append(_slab("ceiling_bar", a, b, clr + 0.18, clr, width=3.2, rgba="0.34 0.45 0.56 1"))
-        geoms.append(_slab("wall_L", a, b, clr + 0.18, 0.0, y=1.5, width=0.2))
-        geoms.append(_slab("wall_R", a, b, clr + 0.18, 0.0, y=-1.5, width=0.2))
-        waypoints.append([0.5 * (a + b), 0.0, 0.0])
-        waypoints.append([b + 1.8, float(goal_y), 0.0])
-
-    elif terrain == "double_bridge":
-        bw = [0.30, 0.26, 0.22, 0.19, 0.16, 0.14][lv]
-        span = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0][lv]
-        spacing = 0.387
-        a = 2.6
-        b = a + span
-        geoms.append(_slab("bank_near", -2.0, a, 0.0))
-        geoms.append(_slab("pit_floor", a, b, -0.8, -1.3, rgba="0.14 0.18 0.24 1"))
-        geoms.append(_slab("bank_far", b, 16.0, 0.0))
-        for idx, sign in enumerate((-1.0, 1.0)):
-            geoms.append(_slab(f"beam_{idx}", a, b, 0.0, -0.18, y=sign * spacing * 0.5, width=bw, rgba="0.32 0.44 0.56 1"))
-        waypoints.append([b + 1.0, 0.0, 0.0])
-
-    elif terrain == "bar":
-        bh = [0.04, 0.08, 0.12, 0.16, 0.20, 0.24][lv]
-        geoms.append(_slab("floor", -2.0, 16.0, 0.0))
-        geoms.append(_slab("hurdle", 4.0, 4.02, bh, 0.0, rgba="0.35 0.47 0.58 1"))
-        waypoints.append([5.5, float(goal_y), 0.0])
-
-    elif terrain == "boxes":
-        hmax = [0.05, 0.08, 0.11, 0.14, 0.17, 0.20][lv]
-        geoms.append(_slab("floor", -2.0, 16.0, 0.0))
-        idx = 0
-        for ix in range(6):
-            for iy in range(-3, 3):
-                bh = float(rng.uniform(0.02, hmax))
-                x0 = 3.8 + ix * 0.5
-                y0 = iy * 0.5 + 0.25
-                geoms.append(_slab(f"box_{idx}", x0, x0 + 0.5, bh, 0.0, y=y0, width=0.5, rgba="0.30 0.41 0.52 1"))
-                idx += 1
-        waypoints.append([8.2, float(goal_y), 0.0])
-
-    elif terrain in ("stairs_up", "stairs_down"):
-        sh = [0.05, 0.08, 0.11, 0.14, 0.17, 0.20][lv]
-        tread = 0.30
-        a = 4.0
-        if terrain == "stairs_up":
-            geoms.append(_slab("ground_near", -2.0, a, 0.0))
-            for s in range(5):
-                geoms.append(_slab(f"step_{s}", a + s * tread, a + (s + 1) * tread, (s + 1) * sh, rgba="0.31 0.43 0.54 1"))
-            top_z = 5 * sh
-            geoms.append(_slab("top_deck", a + 5 * tread, 14.0, top_z))
-            waypoints.append([a + 5 * tread + 1.8, float(goal_y), top_z])
-        else:
-            top_z = 5 * sh
-            spawn_z_ground = top_z
-            geoms.append(_slab("top_deck", -2.0, a, top_z))
-            for s in range(5):
-                geoms.append(_slab(f"step_{s}", a + s * tread, a + (s + 1) * tread, (4 - s) * sh, rgba="0.31 0.43 0.54 1"))
-            geoms.append(_slab("ground_far", a + 5 * tread, 14.0, 0.0))
-            waypoints.append([a + 5 * tread + 1.8, float(goal_y), 0.0])
-
-    elif terrain in ("slope_up", "slope_down"):
-        deg = [5.0, 10.0, 15.0, 20.0, 25.0, 30.0][lv]
-        rad = math.radians(deg)
-        run_len = 2.0
-        rise = run_len * math.tan(rad)
-        slab_len = run_len / math.cos(rad)
-        thick = 0.30
-        a = 4.0
-        cx = a + 0.5 * run_len
-        if terrain == "slope_up":
-            geoms.append(_slab("ground_near", -2.0, a + 0.08, 0.0))
-            cz = 0.5 * rise - 0.5 * thick * math.cos(rad)
-            geoms.append(
-                f'    <geom name="ramp" type="box" pos="{cx:.4f} 0 {cz:.4f}" euler="0 {-rad:.5f} 0" '
-                f'size="{0.5*slab_len:.4f} 3.0 {0.5*thick:.4f}" group="0" rgba="0.31 0.43 0.54 1" />'
-            )
-            geoms.append(_slab("top_deck", a + run_len - 0.05, 14.0, rise))
-            waypoints.append([a + run_len + 1.8, float(goal_y), rise])
-        else:
-            spawn_z_ground = rise
-            geoms.append(_slab("top_deck", -2.0, a + 0.05, rise))
-            cz = 0.5 * rise - 0.5 * thick * math.cos(rad)
-            geoms.append(
-                f'    <geom name="ramp" type="box" pos="{cx:.4f} 0 {cz:.4f}" euler="0 {rad:.5f} 0" '
-                f'size="{0.5*slab_len:.4f} 3.0 {0.5*thick:.4f}" group="0" rgba="0.31 0.43 0.54 1" />'
-            )
-            geoms.append(_slab("ground_far", a + run_len - 0.08, 16.0, 0.0))
-            waypoints.append([a + run_len + 2.6, float(goal_y), 0.0])
-
-    elif terrain == "obstacle_field":
-        n_pillars = [12, 18, 24, 30, 36, 44][lv]
-        corr_w = [1.45, 1.35, 1.25, 1.16, 1.08, 1.02][lv]
-        geoms.append(_slab("floor", -2.0, 16.0, 0.0))
-        placed = []
-        p_idx = 0
-        attempts = 0
-        while p_idx < n_pillars and attempts < 800:
-            attempts += 1
-            px = float(rng.uniform(3.4, 8.6))
-            py = float(rng.uniform(-1.6, 1.6))
-            # Leave a winding feasible corridor around y = 0.35 * sin(px)
-            center_y = 0.35 * math.sin(0.9 * px)
-            if abs(py - center_y) < 0.5 * corr_w:
-                continue
-            if any(math.hypot(px - ox, py - oy) < 0.42 for ox, oy in placed):
-                continue
-            placed.append((px, py))
-            r = float(rng.uniform(0.08, 0.14))
-            geoms.append(
-                f'    <geom name="pillar_{p_idx}" type="cylinder" pos="{px:.4f} {py:.4f} 0.9" '
-                f'size="{r:.4f} 0.9" group="0" rgba="0.24 0.34 0.44 1" />'
-            )
-            p_idx += 1
-        waypoints.append([9.8, float(goal_y), 0.0])
-
-    elif terrain == "slanted_landing":
-        gw = [0.08, 0.12, 0.18, 0.24, 0.30, 0.36][lv]
-        tilt = math.radians([2.0, 4.0, 6.0, 8.0, 10.0, 12.0][lv])
-        a = 4.6
-        b = a + gw
-        c = b + 1.6
-        d = c + gw
-        geoms.append(_slab("bank_near", -2.0, a, 0.0))
-        geoms.append(_slab("pit_all", a, d, -0.9, -1.3, rgba="0.14 0.18 0.24 1"))
-        geoms.append(
-            f'    <geom name="slanted_pad" type="box" pos="{0.5*(b+c):.4f} 0 -0.15" euler="{tilt:.5f} 0 0" '
-            f'size="0.80 1.40 0.15" group="0" rgba="0.32 0.44 0.56 1" />'
-        )
-        geoms.append(_slab("bank_far", d, 16.0, 0.0))
-        waypoints.append([0.5 * (b + c), 0.0, 0.0])
-        waypoints.append([d + 1.6, float(goal_y), 0.0])
-
-    elif terrain == "stepping_stones":
-        n_stones = [3, 3, 3, 4, 4, 4][lv]
-        gap_w = [0.14, 0.20, 0.26, 0.32, 0.38, 0.44][lv]
-        side = [1.12, 1.04, 0.98, 0.92, 0.86, 0.80][lv]
-        # Match configs/planner/terrains/stepping_stones.yaml offsets: [0.18, 0.24, 0.29, 0.34, 0.39, 0.44]
-        stagger = [0.18, 0.24, 0.29, 0.34, 0.39, 0.44][lv]
-        a = 4.0
-        cur_x = a + gap_w
-        stones = []
-        for i in range(n_stones):
-            sy = (1 if i % 2 == 0 else -1) * stagger
-            stones.append((cur_x, cur_x + side, sy))
-            cur_x += side + gap_w
-        b = cur_x
-        geoms.append(_slab("bank_near", -8.0, a, 0.0))
-        geoms.append(_slab("pit_all", a, b, -1.0, -1.4, rgba="0.14 0.18 0.24 1"))
-        for i, (x0, x1, sy) in enumerate(stones):
-            geoms.append(_slab(f"stone_{i}", x0, x1, 0.0, -1.0, y=sy, width=side, rgba="0.32 0.44 0.56 1"))
-            waypoints.append([0.5 * (x0 + x1), sy, 0.0])
-        geoms.append(_slab("bank_far", b, 26.0, 0.0))
-        waypoints.append([b + 1.0, float(goal_y), 0.0])
-
+def scene_xml_for_route(route, friction, indoor_enclosure):
+    terrain, lv = route.config.terrain, route.level
+    spawn_x, spawn_y, spawn_yaw = route.spawn
+    assets, geoms = collision_xml(route.lane)
     if indoor_enclosure:
-        # Physical 4.5 m indoor lab ceiling & 26 m distant perimeter walls:
-        # contype=2/conaffinity=2 never collides with robot/terrain (contype=1/conaffinity=1),
-        # while remaining raycastable by mj_multiRay (group=0) for genuine 4..26 m indoor Mid-360 returns.
+        # Optional lab returns for the deployment precheck only. No contact.
         geoms.extend([
             '    <geom name="lab_ceiling" type="box" pos="7.0 0.0 3.9" size="12.5 7.5 0.1" contype="0" conaffinity="0" group="0" rgba="0.14 0.17 0.22 1.0" />',
             '    <geom name="lab_wall_front" type="box" pos="19.4 0.0 1.9" size="0.1 7.5 2.5" contype="0" conaffinity="0" group="0" rgba="0.14 0.17 0.22 1.0" />',
@@ -400,14 +181,13 @@ def build_sim2sim_scene(
     qw = math.cos(0.5 * spawn_yaw)
     qz = math.sin(0.5 * spawn_yaw)
     robot_xml = _ROBOT_BODY_XML.format(
-        spawn_x=f"{spawn_x:.4f}",
-        spawn_y=f"{spawn_y:.4f}",
-        spawn_z=f"{spawn_z_ground + 0.44:.4f}",
-        spawn_qw=f"{qw:.6f}",
-        spawn_qz=f"{qz:.6f}",
+        spawn_x=f"{spawn_x:.12g}",
+        spawn_y=f"{spawn_y:.12g}",
+        spawn_z="0.44",
+        spawn_qw=f"{qw:.12g}",
+        spawn_qz=f"{qz:.12g}",
     )
-    wp_arr = np.asarray(waypoints, dtype=np.float32)
-    g0 = wp_arr[0]
+    g0 = route.waypoints[-1]
     scene_xml = f"""<mujoco model="Go2W Onboard Deployment Sim2Sim ({terrain} L{lv})">
   <compiler angle="radian" autolimits="true" />
   <visual>
@@ -415,6 +195,7 @@ def build_sim2sim_scene(
     <headlight ambient="0.46 0.49 0.54" diffuse="0.72 0.74 0.78" specular="0.18 0.18 0.18" />
   </visual>
   <asset>
+    {assets}
     <texture name="sky" type="skybox" builtin="gradient" rgb1="0.14 0.18 0.25" rgb2="0.06 0.08 0.12" width="256" height="256" />
     <texture name="tex_grid" type="2d" builtin="checker" rgb1="0.88 0.90 0.94" rgb2="0.72 0.76 0.82" width="256" height="256" />
     <material name="mat_grid" texture="tex_grid" texrepeat="2 2" texuniform="true" reflectance="0.04" />
@@ -437,4 +218,4 @@ def build_sim2sim_scene(
 {_ACTUATOR_XML}
 </mujoco>
 """
-    return scene_xml, wp_arr, (spawn_x, spawn_y, spawn_yaw)
+    return scene_xml

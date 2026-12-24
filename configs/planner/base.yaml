@@ -26,4 +26,4 @@ reward:
   impact_threshold: 1.5
   base_collision: 0.0
   leg_collision: 0.0
-  pit_wall: 2.5  # Per second, at most 0.05 per 20 ms control step.
+  pit_contact: 0.05  # Fixed cost once per 20 ms tick if any wheel drop, wall push or leg hook occurs.

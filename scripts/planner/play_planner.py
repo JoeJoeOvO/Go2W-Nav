@@ -24,16 +24,19 @@ SHORT_LABELS = {
 
 
 def default_root(root, mixed=None):
-    parent = root / "outputs/planner"
-    for run in sorted(parent.glob("*_v*"), reverse=True):
-        if (run / "single").is_dir():
-            batches = mixed_batches(run)
-            if (mixed is None and batches) or mixed in batches:
-                return run
+    outputs = root / "outputs/planner"
+    parents = (outputs / "PPO", outputs)
+    for parent in parents:
+        for run in sorted(parent.glob("*_v*"), reverse=True):
+            if (run / "single").is_dir():
+                batches = mixed_batches(run)
+                if (mixed is None and batches) or mixed in batches:
+                    return run
     if mixed is None:
-        single = sorted(p for p in parent.glob("*_single16_*") if p.is_dir())
-        if single:
-            return single[-1]
+        for parent in parents:
+            single = sorted(p for p in parent.glob("*_single16_*") if p.is_dir())
+            if single:
+                return single[-1]
     if mixed == 4096 and (root / "models/planner/v4").is_dir():
         return root / "models/planner/v4"
     return root / "models/planner/v3"
@@ -79,6 +82,11 @@ def arguments():
     if args.root is None:
         args.root = default_root(ROOT, args.mixed)
     args.root = args.root.resolve()
+    # Archived instructions may still name a batch before the PPO directory move.
+    if not args.root.exists() and args.root.parent == (ROOT / "outputs/planner").resolve():
+        moved = args.root.parent / "PPO" / args.root.name
+        if moved.is_dir():
+            args.root = moved
     if not args.root.is_dir():
         parser.error(f"Missing directory {args.root}")
     if args.mixed is not None and not catalog(args.root, args.mixed)[args.terrain]:

@@ -72,9 +72,17 @@ def test_stop_checkpoint_replay_preserves_final_condition(tmp_path):
     new = policy(file, "bar", 100, args)
     assert new.replay_course.final_stop_speed == 0.2 and new.replay_course.strict_finish
     assert new.replay_course.navigation_version == 3
-    assert not new.replay_course.terminate_pit_contacts and new.replay_rewards["bar"].pit_wall == 2.5
+    assert not new.replay_course.terminate_pit_contacts and new.replay_rewards["bar"].pit_contact == 0.05
     assert new.gait_vx_max == 1.5 and new.replay_course.goal_radii[-1] == 0.2
     saved = torch.load(file, map_location="cpu", weights_only=False)
+    assert new.replay_rewards["bar"].pit_wall == 0
+    del saved["config"]["reward"]["pit_contact"]
+    saved["config"]["reward"]["pit_wall"] = 2.5
+    torch.save(saved, file)
+    wall_only = policy(file, "bar", 100, args)
+    assert not wall_only.replay_course.terminate_pit_contacts
+    rewards = wall_only.replay_rewards["bar"]
+    assert rewards.pit_wall == 2.5 and rewards.pit_contact == 0
     saved["config"]["course"]["navigation_version"] = 2
     del saved["config"]["gait_vx_max"]
     saved["config"]["course"]["goal_radii"] = [0.8, 0.7, 0.6, 0.5, 0.4, 0.3]

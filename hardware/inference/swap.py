@@ -31,6 +31,14 @@ def code_digest():
             if path.suffix in ('.py', '.cpp', '.hpp', '.bash', '.sh') or path.name == 'CMakeLists.txt':
                 sha.update(path.relative_to(HW).as_posix().encode() + b'\0')
                 sha.update(hashlib.sha256(path.read_bytes()).digest())
+    # A changed training layout, sampler or scoring rule invalidates a prior simulation.
+    for pattern in ("configs/planner/*.yaml", "configs/planner/terrains/*.yaml",
+                    "src/go2w_nav/common/skill_components/envs/__init__.py",
+                    "src/go2w_nav/planner/config.py", "src/go2w_nav/tasks/terrains/*.py",
+                    "src/go2w_nav/tasks/navigation/*.py", "src/go2w_nav/tasks/terminations.py"):
+        for path in sorted(HW.parent.glob(pattern)):
+            sha.update(path.relative_to(HW.parent).as_posix().encode() + b'\0')
+            sha.update(hashlib.sha256(path.read_bytes()).digest())
     return sha.hexdigest()
 
 
@@ -72,15 +80,19 @@ def selected(work):
     return folder, pin, meta['models']['planner']
 
 
-def simulate(work, folder, pin, terrain, level):
+def simulate(work, folder, pin, terrain, level, *, training_lane=False, split='train',
+             variant=0, map_seed=None, navigation_seed=None):
     report = work / 'simulation.json'
-    flat = terrain == 'flat'
+    flat = terrain == 'flat' and not training_lane
     if flat:
+        rt.check((split, variant, map_seed, navigation_seed) == ('train', 0, None, None),
+                 '平地布局参数需要同时指定 --training-lane')
         report.unlink(missing_ok=True)
         rt.check(level == FLAT['level'], '平地回归使用固定等级 3')
     from sim2sim.supervisor import run_onboard_sim2sim
     settings = FLAT if flat else dict(terrain=terrain, level=level, lifecycle='full',
-                                      envelope='parkour', cap=1.5)
+                                      envelope='parkour', cap=1.5, split=split, variant=variant,
+                                      map_seed=map_seed, navigation_seed=navigation_seed)
     code = code_digest()
     result = asdict(run_onboard_sim2sim(folder, **settings))
     rt.check(code == code_digest() and pin == selected(work)[1], '仿真期间代码或模型发生变化')
@@ -89,10 +101,12 @@ def simulate(work, folder, pin, terrain, level):
     print(f"{terrain}  结束原因 {result['stop_reason']}  停车 {result['park_status']}  "
           f"终点误差 {result['final_goal_dist_m']} m  模拟回读 "
           f"{result['native_matched_echoes']}/{result['native_writes']}")
+    if result.get('training_outcome') is not None:
+        print('训练规则判定', result['training_outcome'])
     if result.get('motion_detail'):
         print(result['motion_detail'])
     rt.check(result['success'], '本次仿真未通过，请查看仿真记录')
-    print('3 米平地部署回归通过。' if flat else '地形仿真通过，不能替代平地部署回归。')
+    print('3 米平地部署回归通过。' if flat else '部署流程仿真通过。地形通关请看训练规则判定，不能替代平地部署回归。')
 
 
 def install(work, folder, pin, dry_run):
@@ -130,12 +144,18 @@ def main():
     exp.add_argument('checkpoint', type=Path)
     exp.add_argument('--sha256', help='可选，核对权重来源给出的 SHA-256')
     sim = commands.add_parser('simulate', help='本地 MuJoCo 闭环验证')
-    from sim2sim.robot_xml import SUPPORTED_SIM2SIM_TERRAINS
-    sim.add_argument('--terrain', choices=SUPPORTED_SIM2SIM_TERRAINS, default='flat', help='默认平地，其他地形仅用于仿真')
-    sim.add_argument('--level', type=int, choices=range(6), default=3)
+    from sim2sim.terrain import add_terrain_args
+    add_terrain_args(sim)
+    sim.add_argument('--training-lane', action='store_true', help='平地按训练等级生成，结果不作为部署凭证')
+    from sim2sim import batch
+    batch.add_args(commands.add_parser('batch', help='本地批量地形验收，不生成上机凭证'))
     up = commands.add_parser('update_model', help='更新机载模型及配套程序，不启动控制')
     up.add_argument('--dry-run', action='store_true', help='仅本地核对并预览，不连接 Orin')
     args = parser.parse_args()
+    if args.command == 'batch':
+        jobs = batch.plan(args)
+        if args.dry_run:
+            return
     work = Path(os.environ.get('GO2W_SWAP_DIR', HW.parent / 'outputs/hardware/planner')).resolve()
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (work / '.lock').open('a') as lock:
@@ -146,7 +166,15 @@ def main():
         print(f"V3 {model['terrain']}  第 {model['iteration']} 轮  Gait ±{model['gait_vx_max']} m/s  "
               f"导航 v{model['navigation_version']}  SHA-256 {model['sha256']}", flush=True)
         if args.command == 'simulate':
-            simulate(work, folder, pin, args.terrain, args.level)
+            simulate(work, folder, pin, args.terrain, args.level, training_lane=args.training_lane,
+                     split=args.split, variant=args.variant, map_seed=args.map_seed, navigation_seed=args.navigation_seed)
+        elif args.command == 'batch':
+            code = code_digest()
+
+            def check_current():
+                rt.check(code == code_digest() and pin == selected(work)[1], '批次期间代码或模型发生变化')
+
+            raise SystemExit(batch.run(work, folder, pin, jobs, code, check_current, write_json))
         elif args.command == 'update_model':
             install(work, folder, pin, args.dry_run)
         else:

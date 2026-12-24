@@ -67,7 +67,8 @@ class Rewards:
     impact_threshold: float = 1.5
     base_collision: float = 0.0
     leg_collision: float = 0.0
-    pit_wall: float = 2.5  # Maximum cost per second across all four wheels.
+    pit_contact: float = 0.05  # Fixed cost per control tick for any of the three pit contacts.
+    pit_wall: float = 0.0  # Legacy depth-weighted wall-only rate per second.
 
 
 @dataclass
@@ -166,6 +167,7 @@ def resolve_run(terrain, path, saved):
         reward.pop("skill_switch", None)
         reward.setdefault("base_collision", 0.0)
         reward.setdefault("leg_collision", 0.0)
+        reward.setdefault("pit_contact", 0.0)
         reward.setdefault("pit_wall", 0.0)
         reward.setdefault("leg_vel", 0.0)
         reward.setdefault("power", 0.0)
@@ -323,8 +325,10 @@ class PlannerConfig:
                 continue
             if type(val) not in (int, float) or not math.isfinite(val):
                 raise ValueError(f"Invalid reward {key}")
-        if self.reward.pit_wall < 0:
-            raise ValueError("pit_wall must be non-negative")
+            if key in ("pit_contact", "pit_wall") and val < 0:
+                raise ValueError(f"{key} must be non-negative")
+        if self.reward.pit_contact and self.reward.pit_wall:
+            raise ValueError("pit_contact and legacy pit_wall cannot be combined")
         shapes = {
             "gap": {"widths", "depth"},
             "high_platform": {"heights"},

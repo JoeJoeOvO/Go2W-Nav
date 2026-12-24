@@ -333,10 +333,15 @@ class NavigationEnv:
                 joint_power=leg_power,
                 leg_vel=leg_vel_rel,
                 leg_collision=leg_collision,
+                pit_contact_count=self.course.pit_contact_count,
                 pit_wall_severity=self.course.pit_wall_severity,
             )
             for key, value in terms.items():
                 add("reward_" + key, value * alive)
+            hits = self.course.pit_contact_count
+            if hits is not None:
+                for count in (1, 2, 3):
+                    add(f"pit_contacts_{count}_ticks", alive & (hits == count))
             reward += sum(terms.values()) * alive
             add("ticks", alive)
             add("gates", gate)

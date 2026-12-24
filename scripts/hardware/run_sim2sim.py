@@ -13,7 +13,7 @@ for p in (str(HARDWARE), str(HARDWARE / "inference"), str(ROOT / "src")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from sim2sim.robot_xml import SUPPORTED_SIM2SIM_TERRAINS
+from sim2sim.terrain import TERRAIN_FRICTION, add_terrain_args
 from sim2sim.supervisor import run_onboard_sim2sim
 
 
@@ -73,8 +73,7 @@ def main() -> int:
     p.add_argument("--abi", choices=("v3", "v4"),
                    help="New packages default to V3 Gait/Climb. Existing packages keep their ABI unless a matching version is requested.")
     p.add_argument("--planner", help="Planner engine (default: selected checkpoint or published mixed)")
-    p.add_argument("--terrain", choices=SUPPORTED_SIM2SIM_TERRAINS, default="flat")
-    p.add_argument("--level", type=int, choices=range(6), default=3)
+    add_terrain_args(p)
     p.add_argument("--lifecycle", choices=("walk", "full"), default=None)
     p.add_argument("--envelope", choices=("strict_flat", "parkour"), default="strict_flat")
     p.add_argument("--cap", type=float, default=1.5, help="Forward command cap m/s (1.5 default strict trial, 2.4 parkour)")
@@ -83,7 +82,7 @@ def main() -> int:
     p.add_argument("--goal-y", type=float, default=0.0)
     p.add_argument("--spawn-yaw", type=float, default=0.0)
     p.add_argument("--goal-radius", type=float, default=0.50)
-    p.add_argument("--friction", type=float, default=0.80)
+    p.add_argument("--friction", type=float, default=TERRAIN_FRICTION)
     p.add_argument("--max-seconds", type=float, default=22.0)
     p.add_argument("--pointcloud-dr", action="store_true")
     p.add_argument("--scan-delay-ms", nargs=2, type=int, default=[0, 0], metavar=("MIN_MS", "MAX_MS"))
@@ -140,6 +139,10 @@ def main() -> int:
         inject_fault_type=args.inject_fault_type,
         video_path=args.video,
         seed=args.seed,
+        variant=args.variant,
+        split=args.split,
+        map_seed=args.map_seed,
+        navigation_seed=args.navigation_seed,
     )
     payload = asdict(result)
     print(json.dumps(payload, indent=2), flush=True)
