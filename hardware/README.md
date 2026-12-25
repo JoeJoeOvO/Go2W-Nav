@@ -84,7 +84,7 @@ bash hardware/deploy.sh batch --terrains flat bar high_platform stairs_up --leve
 bash hardware/deploy.sh batch
 ```
 
-默认在 `validation` 上按 16 类 × 6 级 × 4 种布局运行 384 场，包含训练平地。每场从趴姿运行完整流程，使用 `parkour` 仿真保护、1.5 m/s 前向命令上限和当前训练配置中的时限。默认地图种子来自配置，导航种子固定为 42，方便不同模型复现同一批路线。可用 `--navigation-seeds 42 43 44` 为每个布局采三条路线，用 `--split test` 选择测试集。只想从站姿看行走时可指定 `--lifecycle walk`，此时不含完整起卧与原生控制周期。
+默认在 `validation` 上按 16 类 × 6 级 × 4 种布局运行 384 场，包含训练平地。每场从趴姿运行完整流程，使用统一策略运行保护、1.5 m/s 前向命令上限和当前训练配置中的时限。默认地图种子来自配置，导航种子固定为 42，方便不同模型复现同一批路线。可用 `--navigation-seeds 42 43 44` 为每个布局采三条路线，用 `--split test` 选择测试集。只想从站姿看行走时可指定 `--lifecycle walk`，此时不含完整起卧与原生控制周期。
 
 输出位于 `outputs/hardware/planner/batch/<批次编号>/`，设置 `GO2W_SWAP_DIR` 时在该目录下的 `batch/`。先打开 `report.md` 查看各地形、各难度的通过率，再查 `summary.csv` 的分组统计和 `trials.csv` 的逐场记录。编号 JSON 保存完整单场结果，`manifest.json` 保存模型与代码摘要、依赖版本和场景配置。
 
@@ -97,10 +97,10 @@ bash hardware/deploy.sh batch
 任何权重或控制代码变更后，上机前先在工作站跑通原生 500 Hz C++ 状态机闭环验收（`full` 模式直接用 `g++` 编译真机 `gate.hpp / planner.hpp / cycle.hpp`）：
 
 ```bash
-# 1. 严格平地包络完整实机周期（折叠趴姿双帧测高 -> F1 起立 -> F1 行走 3.0 m -> 相位过零驻车 -> C++ 收腿卸力）
+# 1. 完整实机周期回归（折叠趴姿双帧测高 -> F1 起立 -> F1 行走 3.0 m -> 相位过零驻车 -> C++ 收腿卸力）
 python scripts/hardware/run_sim2sim.py \
   --package outputs/orin-export-v3 --terrain flat --flat-distance 3.0 \
-  --use-flat-precheck-goal --lifecycle full --envelope strict_flat --cap 1.5
+  --use-flat-precheck-goal --lifecycle full --cap 1.5
 
 # 2. 原生 C++ 故障分级验收（运行态 veto 完整 749–750 包阻尼 vs L2+B / 断 echo 0 包瞬停）
 python scripts/hardware/run_sim2sim.py \
@@ -113,10 +113,10 @@ python scripts/hardware/run_sim2sim.py \
   --package outputs/orin-export-v3 --terrain flat --flat-distance 2.5 \
   --inject-fault-at-step 0 --inject-fault-type no_echo
 
-# 3. 可选 V4 四技能包的复杂地形与异步扫描延迟校验（显式开启 parkour 宽包络 + PCDR 15–65 ms 扫描延迟）
+# 3. 可选 V4 四技能包的复杂地形与异步扫描延迟校验（PCDR 15–65 ms 扫描延迟）
 python scripts/hardware/run_sim2sim.py \
   --package outputs/orin-export-v4 --abi v4 --planner pcdr_mixed \
-  --terrain gap --level 5 --lifecycle walk --envelope parkour --cap 2.4 \
+  --terrain gap --level 5 --lifecycle walk --cap 2.4 \
   --pointcloud-dr --scan-delay-ms 15 65
 ```
 

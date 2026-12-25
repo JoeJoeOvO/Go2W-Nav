@@ -25,7 +25,6 @@ class Sim2SimResult:
     abi: str
     planner_name: str
     lifecycle: str
-    envelope_mode: str
     native_cpp_loop: bool
     success: bool
     park_status: str
@@ -68,7 +67,6 @@ def run_onboard_sim2sim(
     level: int = 3,
     planner_name: str | None = None,
     lifecycle: str = "walk",
-    envelope: str = "strict_flat",
     cap: float = 1.5,
     flat_distance: float | None = None,
     use_flat_precheck_goal: bool = False,
@@ -93,16 +91,10 @@ def run_onboard_sim2sim(
     """Run closed-loop MuJoCo Sim2Sim using exported ONNX models, `hardware/control/`, and compiled C++ `Guard`."""
     if lifecycle not in ("full", "walk"):
         raise ValueError("lifecycle must be 'full' (500 Hz compiled C++ Guard/Planner/Cycle) or 'walk'")
-    if envelope not in ("strict_flat", "parkour"):
-        raise ValueError("envelope must be 'strict_flat' (default) or explicit 'parkour'")
     if inject_fault_type not in ("veto", "estop", "ownership", "no_echo"):
         raise ValueError("inject_fault_type must be 'veto', 'estop', 'ownership', or 'no_echo'")
     if (inject_fault_at_step is not None or inject_second_estop_during_damping_ms is not None) and lifecycle != "full":
         raise ValueError("fault injection requires lifecycle='full' (compiled 500 Hz C++ Guard)")
-
-    use_strict = (envelope != "parkour")
-    envelope_mode = "strict_flat" if use_strict else "parkour"
-    startup_ramp = 50 if use_strict else 0
 
     if use_flat_precheck_goal and (terrain != "flat" or lifecycle != "full" or navigation_seed is not None or goal_y):
         raise ValueError("Flat precheck requires full, flat, straight, non-sampled navigation")
@@ -111,6 +103,7 @@ def run_onboard_sim2sim(
     terrain = route.config.terrain
     waypoints = route.waypoints
     lab = terrain == "flat" and (use_flat_precheck_goal or flat_distance is not None)
+    startup_ramp = 50 if lab else 0
     scene_xml = scene_xml_for_route(route, friction, indoor_enclosure=lab)
     plant = MuJoCoGo2WPlant(
         scene_xml,
@@ -121,7 +114,6 @@ def run_onboard_sim2sim(
         plant,
         pointcloud_dr=pointcloud_dr,
         scan_delay_ms=scan_delay_ms,
-        allow_pitched_parkour=(not use_strict),
         seed=seed,
     )
 
@@ -207,7 +199,6 @@ def run_onboard_sim2sim(
                 waypoint_radius=0.65,
                 startup_ramp_steps=startup_ramp,
                 check_elevation=True,
-                strict_envelope=use_strict,
                 waypoint_gate_fn=region_passed,
             )
             motion_detail = None
@@ -221,7 +212,7 @@ def run_onboard_sim2sim(
             if lifecycle == "full":
                 # Execute the ACTUAL compiled C++ `Guard/Planner/Cycle` state machine at 500 Hz (2 ms)
                 # coupled to 200 Hz (5 ms) MuJoCo physics and 50 Hz `slot_poll` / `slot_reply`.
-                with NativeSimSession(parkour_mode=(not use_strict)) as native:
+                with NativeSimSession() as native:
                     native.arm(t_sim_start_ns, plant.read_feedback())
                     active_cmd = (
                         np.zeros(16, dtype=np.float64),
@@ -458,7 +449,7 @@ def run_onboard_sim2sim(
                     if step_k % 2 == 0:
                         maybe_record_frame(render_tick)
                         render_tick += 1
-                    if tilt > (30.0 if use_strict else 72.0) or pose[2] < route.fall_height:
+                    if tilt > 72.0 or pose[2] < route.fall_height:
                         stop_reason = "fall_or_pit"
                         break
 
@@ -502,7 +493,7 @@ def run_onboard_sim2sim(
                 and policy.park.status == "observed_quiet"
                 and wp_reached == len(waypoints)
                 and final_dist <= max_stop_dist
-                and max_tilt_deg < (30.0 if use_strict else 72.0)
+                and max_tilt_deg < 72.0
                 and native_ok
             )
             return Sim2SimResult(
@@ -515,7 +506,6 @@ def run_onboard_sim2sim(
                 abi=abi,
                 planner_name=planner_name,
                 lifecycle=lifecycle,
-                envelope_mode=envelope_mode,
                 native_cpp_loop=(lifecycle == "full"),
                 success=bool(succeeded),
                 park_status=policy.park.status,

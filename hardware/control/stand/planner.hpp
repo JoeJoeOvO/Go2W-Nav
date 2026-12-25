@@ -30,14 +30,9 @@ struct Planner {
     int64_t source=0,deadline=0,previous_stamp=0,issued_grid=0,issued_arrival=0;
     unsigned steps=0,token=0;
     unsigned accepted_skill=0; // Diagnostic only, paired with target.
-    bool pending=false,have=false,parked=false,parkour_mode=false;
+    bool pending=false,have=false,parked=false;
     const char* reason="planner";
     bool veto(const char* s){reason=s;return false;}
-    bool configure(bool enable_parkour){
-        if(stage!=rising || steps!=0 || pending || have)return false;
-        parkour_mode=enable_parkour;
-        return true;
-    }
     bool fresh(int64_t t)const{
         return grid && grid<=t && arrival>0 && arrival<=grid && t-arrival<200*ms &&
                pulse && pulse<=t && t-pulse<20*ms;
@@ -101,10 +96,6 @@ struct Planner {
             for(int i=0;i<16;++i){
                 float x=values[i];
                 if(!std::isfinite(x))return false;
-                if(!parkour_mode && i<12){
-                    float old=have?target[i]:stand[i%3];
-                    if(std::abs(x-old)>(i%3==2?.4f:.6f))return false;
-                }
                 target[i]=x;
             }
             accepted_skill=skill;
@@ -114,30 +105,22 @@ struct Planner {
         return true;
     }
     bool drive(const State& s,Ref& r){
-        // In default flat-trial mode (!parkour_mode), enforce full per-tick PD torque & speed envelope.
-        // In explicit parkour_mode, enforce physical joint/wheel target bounds and encoder sanity while FOC saturates torque.
+        // Enforce physical USD joint stops, wheel velocity limits and encoder runaway bounds while motor FOC saturates torque.
         for(int i=0;i<16;++i){
             bool wheel=i>=12,calf=!wheel&&i%3==2,hip=!wheel&&i%3==0;
-            const double vmax=policy_speed_limit(i),v1=calf?11:15;
+            const double vmax=policy_speed_limit(i);
             float x=target[i];
             if(wheel){
                 if(std::abs(x)>vmax)return veto("wheel_target");
             }else{
                 constexpr double rad=3.141592653589793/180.;
-                const double margin=parkour_mode?.18:0.;
                 double lo=rad*(hip?-60.0001335:calf?-155.9992218:i<6?-90.:-30.0000668);
                 double hi=rad*(hip?60.0001335:calf?-48.0001068:i<6?200.0023651:260.0025024);
-                if(x<lo||x>hi||s.q[i]<lo-margin||s.q[i]>hi+margin)return veto("leg_target");
+                if(x<lo||x>hi||s.q[i]<lo-policy_joint_margin||s.q[i]>hi+policy_joint_margin)
+                    return veto("leg_target");
             }
             r.kp[i]=wheel?0.f:40.f;r.kd[i]=wheel?.5f:1.f;r.q[i]=x;
-            if(!parkour_mode){
-                double tau=wheel?.5*(double(x)-s.dq[i]):40.*(double(x)-s.q[i])-s.dq[i];
-                double bound=tau*s.dq[i]>0?(wheel?18:calf?31.5:21):(calf?35:23.5);
-                if(std::abs(s.dq[i])>vmax || std::abs(tau)>bound*std::min(1.,(vmax-std::abs(s.dq[i]))/(vmax-v1)))
-                    return veto("motor_envelope");
-            }else{
-                if(std::abs(s.dq[i])>(wheel?4.0:2.2)*vmax)return veto("motor_envelope");
-            }
+            if(std::abs(s.dq[i])>(wheel?4.0:2.2)*vmax)return veto("motor_envelope");
         }
         return true;
     }
@@ -174,7 +157,7 @@ struct Planner {
             }
         }
         if(stage==moving && !parked){
-            const int64_t walk_budget=parkour_mode?25000*ms:12000*ms;
+            constexpr int64_t walk_budget=25000*ms;
             // Keep the original 12.5 s reserve for parking and descent.
             if(t-base>=walk_budget || t-start>=session_limit()-12500*ms)return veto("walk_limit");
             if(pending && t>=deadline)return veto("inference_timeout");

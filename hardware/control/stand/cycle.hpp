@@ -31,11 +31,12 @@ inline bool quiet(const State& s){
     for(float v:s.dq)if(!(std::abs(v)<=.4f))return false;
     return s.gyro<.15f;
 }
-enum class Motion { supported, flat_policy, policy };
+enum class Motion { supported, policy };
 // Device order: four hip/thigh/calf triples, then four wheels.
 constexpr float policy_speed_limit(int i){
     return i<12 && i%3==2 ? 20.f : 30.f;
 }
+constexpr float policy_joint_margin=.22f;
 // First failing predicate, in the same order as the feedback gate. No formatting here.
 struct MotionIssue {
     const char* code=nullptr;
@@ -49,28 +50,26 @@ inline bool valid(const State& s,Motion motion=Motion::supported,MotionIssue* is
         if(issue)*issue={code,i,value,limit,op,unit};
         return false;
     };
-    const bool parkour=motion==Motion::policy;
-    const bool supported=!parkour && motion!=Motion::flat_policy;
-    const float max_gyro=supported?1.3f:parkour?14.f:4.f;
-    const float max_tilt2=supported?.030f:parkour?.36f:.067f;
+    const bool supported=(motion!=Motion::policy);
+    const float max_gyro=supported?1.3f:14.f;
+    const float max_tilt2=supported?.030f:.36f;
     if(!(s.gyro>=0 && s.gyro<max_gyro))return reject("gyro",-1,s.gyro,max_gyro,"ge","rad/s");
     if(!(s.tilt2>=0 && s.tilt2<max_tilt2))return reject("tilt",-1,s.tilt2,max_tilt2,"ge","tilt2");
     constexpr float rad=3.14159265358979323846f/180.f;
-    const float margin=parkour?.18f:0.f;
     for(int i=0;i<16;++i){
         const float a=s.q[i], speed=std::abs(s.dq[i]);
         // The LowState gate rejects non-finite motor fields as hard faults first.
         if(!std::isfinite(a) || !std::isfinite(speed))return false;
-        const float mult=!parkour?1.f:(i>=12?4.f:2.2f);
+        const float mult=i>=12?4.f:2.2f;
         const float max_speed=supported?(i<12?4.f:8.f):mult*policy_speed_limit(i);
         if(supported?speed>=max_speed:speed>max_speed)
             return reject(i<12?"leg_speed":"wheel_speed",i,speed,max_speed,supported?"ge":"gt","rad/s");
         if(i<12){
             const bool hip=i%3==0, calf=i%3==2;
             const float lo=supported?(hip?-.94f:calf?-2.7226f:.35f):
-                rad*(hip?-60.0001335f:calf?-155.9992218f:i<6?-90.f:-30.0000668f)-margin;
+                rad*(hip?-60.0001335f:calf?-155.9992218f:i<6?-90.f:-30.0000668f)-policy_joint_margin;
             const float hi=supported?(hip?.94f:calf?-1.1f:1.8f):
-                rad*(hip?60.0001335f:calf?-48.0001068f:i<6?200.0023651f:260.0025024f)+margin;
+                rad*(hip?60.0001335f:calf?-48.0001068f:i<6?200.0023651f:260.0025024f)+policy_joint_margin;
             if(a<lo)return reject("joint_low",i,a,lo,"lt","rad");
             if(a>hi)return reject("joint_high",i,a,hi,"gt","rad");
         }

@@ -379,20 +379,24 @@ int main(int argc, char** argv) {
         assert(g2.settle_writes == 0);
     }
 
-    // 2. Dual envelope in C++ Planner: default (!parkour_mode) rejects 2.0 rad jump, explicit parkour_mode allows full USD range
+    // 2. Unified C++ Planner envelope: admits full USD joint range while rejecting out-of-USD targets
     {
         Guard g; Low a = fixture(); int64_t t = 1000 * ms;
         rise_to_ready(g, a, t);
         auto& p = g.planner;
-        assert(!p.parkour_mode);
-        p.stage = Planner::moving; p.base = t + 2 * ms;
+        p.stage = Planner::moving; p.base = t + 2 * ms; p.issued_arrival = t;
         t += 2 * ms; ++a.tick(); p.pulse = p.grid = p.arrival = t;
         assert(g.sample(a, t) && g.next(t, true) && p.pending);
         g.echo(g.packet.value, t);
         std::array<float, 16> jump{};
         for (int i = 0; i < 12; ++i) jump[i] = stand[i % 3];
-        jump[1] = 2.8f; // 2.0 rad delta from 0.8 rad stand!
-        assert(!p.accept(t + ms, p.token, jump.data(), false)); // Rejected in default conservative flat mode!
+        jump[1] = 2.8f; // 2.0 rad delta from 0.8 rad stand, valid within FR_thigh USD upper stop (~3.49 rad)!
+        assert(p.accept(t + ms, p.token, jump.data(), false));
+        Ref r_ok;
+        assert(p.drive(g.measured, r_ok));
+        jump[1] = 4.0f; // Outside USD upper stop -> rejected by drive()!
+        p.target = jump;
+        assert(!p.drive(g.measured, r_ok) && std::string(p.reason) == "leg_target");
     }
 
     // 3. Token freezes issued_sample & scan timestamps
@@ -639,7 +643,7 @@ def test_trt_verified_models_logger_and_orin_path_guard(exported_packages, monke
 
 
 def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(monkeypatch, tmp_path):
-    """Verify R2-B5 (Python 3.8 compatibility without cancel_futures), R2-M10 (components & slot_configure), and R2-M4 (token snapshot)."""
+    """Verify R2-B5 (Python 3.8 compatibility without cancel_futures), R2-M10 (components & slot_reply_tagged), and R2-M4 (token snapshot)."""
     # 1. Parse every onboard Python file under hardware/{control,inference,perception,safety} with Python 3.8 grammar!
     onboard_dirs = [HARDWARE / d for d in ("control", "inference", "perception", "safety")]
     py_files = [p for d in onboard_dirs for p in d.rglob("*.py")]
@@ -698,13 +702,8 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
 
     class FakeLibSuccess:
         def __init__(self):
-            self.configured = None
             self.polls = 0
             self.vetoed = False
-
-        def slot_configure(self, mode):
-            self.configured = int(mode)
-            return 0
 
         def slot_run(self):
             return 0
@@ -728,8 +727,8 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
 
     fp = FakePolicy()
     flib = FakeLibSuccess()
-    out = service(flib, fp, FakeSnapshotStream(), parkour_mode=False)
-    assert out["decisions"] == 1 and flib.configured == 0 and not flib.vetoed
+    out = service(flib, fp, FakeSnapshotStream())
+    assert out["decisions"] == 1 and not flib.vetoed
     assert fp.seen_done == [old_done]  # Delivered the frozen token scan pair, NOT the newly arrived scan!
     assert shutdown_calls[-1] is True
 
@@ -746,13 +745,6 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
             return 0
 
     assert service(MovingLib(), MovingPolicy(), FakeSnapshotStream())["decisions"] == 1
-
-    class FakeLibMissingConfigure:
-        def slot_veto(self):
-            pass
-
-    with pytest.raises(Inhibit, match="slot configuration rejected"):
-        service(FakeLibMissingConfigure(), FakePolicy(), FakeSnapshotStream(), parkour_mode=False)
 
     # Default builds select V3. Explicit V4 deployments remain pinned to V4.
     assert DEFAULT_ORIN_PACKAGE == DEFAULT_ORIN_PACKAGE_V3
@@ -776,7 +768,7 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
     with pytest.raises(Inhibit, match="component version mismatch"):
         checked_components(tmp_path / "insert-ffffffffffffffff", adapter_file=fake_flat)
 
-    # checked_slot MUST reject a compiled slot.so that lacks `slot_configure`!
+    # checked_slot MUST reject a compiled slot.so that lacks `slot_reply_tagged`!
     gxx = shutil.which("g++")
     assert gxx is not None
     hw_parent_slot = None
@@ -795,7 +787,7 @@ def test_python38_ast_and_flat_service_executor_components_and_token_snapshot(mo
             so_f = cand / "slot.so"
             subprocess.run([gxx, "-shared", "-fPIC", str(cand / "no_cfg.cpp"), "-o", str(so_f)], check=True)
             (cand / "slot.sha256").write_text(hashlib.sha256(so_f.read_bytes()).hexdigest() + "  slot.so\n")
-            with pytest.raises(Inhibit, match="missing slot_configure ABI"):
+            with pytest.raises(Inhibit, match="missing slot_reply_tagged ABI"):
                 checked_slot(cand)
     finally:
         if hw_parent_slot is not None and hw_parent_slot.exists():
@@ -1087,7 +1079,6 @@ def test_policy_3d_waypoints_no_multiskip_and_supervision_previous_action(export
             cap=1.5,
             waypoint_radius=0.55,
             startup_ramp_steps=10,
-            strict_envelope=False,
             check_elevation=True,
         )
         t = 1000 * MS
@@ -1124,7 +1115,7 @@ def test_policy_3d_waypoints_no_multiskip_and_supervision_previous_action(export
 
         # R2-M6: Reusing the SAME scan stamp across two consecutive 10 Hz decisions MUST NOT advance two waypoints!
         wp_same = np.array([[0.60, 0.0, 0.0], [0.62, 0.0, 0.0], [2.0, 0.0, 0.0]], dtype=np.float32)
-        p_same = Policy(nets, wp_same, planner_name="mixed", cap=1.5, waypoint_radius=0.55, startup_ramp_steps=0, strict_envelope=False)
+        p_same = Policy(nets, wp_same, planner_name="mixed", cap=1.5, waypoint_radius=0.55, startup_ramp_steps=0)
         ts = 2000 * MS
         rows_s = _make_rows(ts, 0.50, 0.58, z=0.34)
         p_same.predict(_make_stand_feedback(ts, 1), ts, rows_s)
@@ -1160,52 +1151,54 @@ def test_policy_3d_waypoints_no_multiskip_and_supervision_previous_action(export
             "mixed": ConstNet("plan"),
             **{k: ConstNet("skill") for k in ("rolling", "trot", "bound", "climb")},
         }
-        p_exact = Policy(fake_nets, np.array([0.20, 0.0, 0.0], dtype=np.float32), startup_ramp_steps=0, strict_envelope=True)
+        p_exact = Policy(fake_nets, np.array([0.20, 0.0, 0.0], dtype=np.float32), startup_ramp_steps=0)
         tp = 3000 * MS
         p_exact.predict(_make_stand_feedback(tp, 1), tp, _make_rows(tp, 0.0, 0.05, z=0.34))
         assert p_exact.park.start == 0
         assert np.array_equal(p_exact.h.previous, np.full(16, sentinel_val, dtype=np.float32))
 
 
-def test_condition_parkour_vs_strict_envelope_and_compliance():
-    """Verify Blocking 2 & R2-M2: default strict_envelope=True caps PD torque at 23.5 Nm while explicit parkour projects to USD stops."""
+def test_condition_unified_policy_envelope_and_compliance():
+    """Verify unified policy envelope projects targets to physical USD stops & wheel speed limits while enforcing 72 deg tilt guard."""
     now = 1000 * MS
     fb0 = _make_stand_feedback(now, 1)
-    # Requesting thigh 0.8 -> 2.8 rad (raw=+8.0 -> 80 Nm software PD request):
     jump_raw = np.zeros(16, dtype=np.float32)
-    jump_raw[5] = 8.0  # FR_thigh in policy order -> SDK slot 1
-    # R2-M2: Calling `condition()` and `intervals()` WITHOUT `strict_envelope=` MUST default to strict 23.5 Nm mode!
+    jump_raw[5] = 8.0  # FR_thigh in policy order -> SDK slot 1 (0.8 + 2.0 = 2.8 rad, inside 3.49 rad USD stop)
     default_checked = condition(jump_raw, fb0, now)
-    assert abs(default_checked.pd_nm[1]) <= 23.5 + 1e-3
+    np.testing.assert_allclose(physical(default_checked)[1], 2.8, atol=1e-5)
     lo_def, hi_def, _, _ = intervals(fb0, None)
-    assert hi_def[1] < 0.8 + 0.61  # strict single-tick slew + torque cap, NOT full 3.49 rad USD stop!
+    np.testing.assert_allclose(hi_def[1], HIGH[1], atol=1e-6)
 
-    prev = condition(np.zeros(16, dtype=np.float32), fb0, now, strict_envelope=False)
+    prev = condition(np.zeros(16, dtype=np.float32), fb0, now)
     now2 = now + 20 * MS
     fb1 = _make_stand_feedback(now2, 2)
     half = np.radians(62.0) * 0.5
     fb1["quat"][:] = [np.cos(half), 0.0, np.sin(half), 0.0]
     fb1["gyro"][:] = [0.0, 6.2, 0.0]
-    fb1["q"][2] = float(LOW[2] - 0.04)
+    fb1["q"][2] = float(LOW[2] - 0.19)  # within 0.22 rad soft compliance margin
     fb1["dq"][12] = 75.0
 
-    checked = condition(np.full(16, 15.0, dtype=np.float32), fb1, now2, previous=prev, strict_envelope=False)
+    checked = condition(np.full(16, 15.0, dtype=np.float32), fb1, now2, previous=prev)
     phys = physical(checked)
     assert np.all(phys[:12] >= LOW - 1e-6) and np.all(phys[:12] <= HIGH + 1e-6)
     assert np.all(np.abs(phys[12:]) <= X2[12:] + 1e-5)
 
+    fb_flipped = fb1.copy()
+    half_flip = np.radians(75.0) * 0.5
+    fb_flipped["quat"][:] = [np.cos(half_flip), 0.0, np.sin(half_flip), 0.0]
     with pytest.raises(ValueError, match="attitude"):
-        condition(np.zeros(16, dtype=np.float32), fb1, now2, previous=prev, strict_envelope=True)
+        condition(np.zeros(16, dtype=np.float32), fb_flipped, now2, previous=prev)
 
 
 def _find_mujoco_python() -> str | None:
     try:
         import mujoco  # noqa: F401
+        import trimesh  # noqa: F401
         return sys.executable
     except ImportError:
         candidate = Path("/home/sshang/anaconda3/bin/python")
         if candidate.is_file():
-            chk = subprocess.run([str(candidate), "-c", "import mujoco"], capture_output=True)
+            chk = subprocess.run([str(candidate), "-c", "import mujoco, trimesh"], capture_output=True)
             if chk.returncode == 0:
                 return str(candidate)
     return None
@@ -1310,7 +1303,6 @@ def test_closed_loop_mujoco_sim2sim_native_cpp_lifecycle_faults_and_geometry(exp
         assert neg_proc.returncode != 0
         neg_res = json.loads(timeout_json.read_text())
         assert neg_res["success"] is False and neg_res["stop_reason"] == "walk_limit"
-        assert neg_res["envelope_mode"] == "strict_flat"
         assert neg_res["policy_steps_50hz"] <= 2
 
     # R2-B2 end-to-end outer-loop check: veto at step 25 + L2+B at 300 ms into damping MUST abort once and NEVER re-enter!
@@ -1323,7 +1315,7 @@ def test_closed_loop_mujoco_sim2sim_native_cpp_lifecycle_faults_and_geometry(exp
                 f"sys.path[:0]=['{HARDWARE}', '{HARDWARE / 'inference'}']; "
                 "from sim2sim.supervisor import run_onboard_sim2sim; "
                 f"r = run_onboard_sim2sim('{pkg}', terrain='flat', flat_distance=2.5, cap=1.5, "
-                "lifecycle='full', envelope='strict_flat', inject_fault_at_step=25, "
+                "lifecycle='full', inject_fault_at_step=25, "
                 "inject_fault_type='veto', inject_second_estop_during_damping_ms=300); "
                 "assert r.stop_reason == 'input_veto' and r.native_settle_reason == 'L2+B', r; "
                 "assert 145 <= r.damping_writes <= 160 and r.sim_duration_s < 12.0, r; "
@@ -1369,14 +1361,14 @@ def test_closed_loop_mujoco_sim2sim_native_cpp_lifecycle_faults_and_geometry(exp
             [
                 "--terrain", "gap", "--level", "5", "--planner", "pcdr_mixed",
                 "--pointcloud-dr", "--scan-delay-ms", "15", "65",
-                "--cap", "2.4", "--lifecycle", "walk", "--envelope", "parkour",
+                "--cap", "2.4", "--lifecycle", "walk",
             ],
         ),
         (
             "stepping_stones_L3_contact",
             [
                 "--terrain", "stepping_stones", "--level", "3", "--planner", "pcdr_mixed",
-                "--cap", "2.4", "--lifecycle", "walk", "--envelope", "parkour",
+                "--cap", "2.4", "--lifecycle", "walk",
             ],
         ),
     ]
@@ -1392,7 +1384,6 @@ def test_closed_loop_mujoco_sim2sim_native_cpp_lifecycle_faults_and_geometry(exp
         if name == "flat_native_full":
             assert res["success"] is True
             assert res["native_cpp_loop"] is True
-            assert res["envelope_mode"] == "strict_flat"
             assert res["stop_reason"] == "cycle_complete"
             assert res["native_writes"] > 9000 and res["native_matched_echoes"] == res["native_writes"]
             assert res["floor_offset_m"] is not None and -0.25 <= res["floor_offset_m"] <= -0.04
@@ -1447,7 +1438,7 @@ def test_v4_training_platform_outcome(exported_packages, tmp_path, level):
             mj_py, str(ROOT / "scripts/hardware/run_sim2sim.py"),
             "--package", str(exported_packages["v4"]), "--planner", "mixed",
             "--terrain", cfg.terrain, "--level", str(level), "--split", "train", "--variant", "0",
-            "--cap", "2.4", "--lifecycle", "walk", "--envelope", "parkour",
+            "--cap", "2.4", "--lifecycle", "walk",
             "--output-json", str(output),
         ],
         env={**os.environ, "CUDA_VISIBLE_DEVICES": ""},

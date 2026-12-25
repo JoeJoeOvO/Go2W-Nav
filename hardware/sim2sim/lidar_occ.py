@@ -47,13 +47,11 @@ class OnboardMid360Emulator:
         *,
         pointcloud_dr: bool = False,
         scan_delay_ms: tuple[int, int] = (0, 0),
-        allow_pitched_parkour: bool = False,
         seed: int = 42,
     ):
         self.plant = plant
         self.pointcloud_dr = bool(pointcloud_dr)
         self.scan_delay_ms = (int(scan_delay_ms[0]), int(scan_delay_ms[1]))
-        self.allow_pitched_parkour = bool(allow_pitched_parkour)
         self.rng = np.random.default_rng(seed)
 
         self.mount = _rot_y(math.pi / 4.0)
@@ -178,19 +176,36 @@ class OnboardMid360Emulator:
 
         self._geomid_buf.fill(-1)
         self._dist_buf.fill(-1.0)
-        self.plant._mj.mj_multiRay(
-            self.plant.model,
-            self.plant.data,
-            origin_w_true,
-            dirs_w_true.reshape(-1),
-            self._geomgroup,
-            1,
-            -1,
-            self._geomid_buf,
-            self._dist_buf,
-            self.BINS,
-            30.0,
-        )
+        try:
+            self.plant._mj.mj_multiRay(
+                self.plant.model,
+                self.plant.data,
+                origin_w_true,
+                dirs_w_true.reshape(-1),
+                self._geomgroup,
+                1,
+                -1,
+                self._geomid_buf,
+                self._dist_buf,
+                self.BINS,
+                30.0,
+            )
+        except TypeError:
+            # MuJoCo >= 3.5 added an optional `normal` output buffer before `nray`.
+            self.plant._mj.mj_multiRay(
+                self.plant.model,
+                self.plant.data,
+                origin_w_true,
+                dirs_w_true.reshape(-1),
+                self._geomgroup,
+                True,
+                -1,
+                self._geomid_buf,
+                self._dist_buf,
+                None,
+                self.BINS,
+                30.0,
+            )
         # Strict Mid-360 + Recorder semantics (NOTE: MuJoCo 3.4 `mj_multiRay` cutoff is broadphase-only
         # and can return intersections > 30.0 m on large slabs, so explicitly reject `>= 30.0` as out-of-range):
         # - dist < 0 or dist >= 30.0 produces NO lidar point -> +inf -> unknown (00), zero carving!
@@ -323,7 +338,7 @@ class OnboardMid360Emulator:
         published = False
         while self._pending and now_ns >= self._pending[0][0]:
             _, row = self._pending.popleft()
-            if not has_current_returns(row, allow_pitched_parkour=self.allow_pitched_parkour):
+            if not has_current_returns(row):
                 raise ValueError("missing current returns")
             self.rows[0] = self.rows[1]
             self.rows[1] = row

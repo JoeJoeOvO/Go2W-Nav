@@ -208,7 +208,7 @@ torchrun --standalone --nproc-per-node=4 scripts/planner/train_planner.py \
 python -B -m pytest -q tests/hardware
 python scripts/hardware/run_sim2sim.py \
   --package outputs/orin-export-v3 --abi v3 --terrain flat --flat-distance 3.0 \
-  --use-flat-precheck-goal --lifecycle full --envelope strict_flat --cap 1.5
+  --use-flat-precheck-goal --lifecycle full --cap 1.5
 ```
 
 ### 3.2 机载构建与控制权交接

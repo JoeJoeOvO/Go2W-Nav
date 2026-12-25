@@ -21,12 +21,6 @@ struct SignalRestore {
     }
 };
 
-extern "C" int slot_configure(int parkour_mode){
-    std::lock_guard<std::recursive_mutex> lock(mon.mutex);
-    if(mon.g.phase!=Gate::prior || mon.g.writes!=0 || (parkour_mode!=0 && parkour_mode!=1))return -1;
-    return mon.g.planner.configure(parkour_mode==1)?0:-1;
-}
-
 extern "C" int slot_poll(int64_t arrival,int64_t grid,Feedback* out,int64_t* meta){
     std::lock_guard<std::recursive_mutex> lock(mon.mutex);
     auto& g=mon.g;auto& p=g.planner;

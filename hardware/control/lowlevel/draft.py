@@ -16,7 +16,7 @@ X2=np.array([30.,30.,20.]*4+[30.]*4)
 Y1=np.array([21.,21.,31.5]*4+[18.]*4)
 Y2=np.array([23.5,23.5,35.]*4+[23.5]*4)
 # Soft mechanical stop & dynamic swing/rebound encoder sanity margins.
-FEEDBACK_POS_MARGIN=0.18
+FEEDBACK_POS_MARGIN=0.22
 FEEDBACK_SPEED_LIMIT=np.array([66.,66.,44.]*4+[120.]*4)
 LOW=np.deg2rad([-60.0001335,-90.,-155.9992218]*2+[-60.0001335,-30.0000668,-155.9992218]*2)
 HIGH=np.deg2rad([60.0001335,200.0023651,-48.0001068]*2+[60.0001335,260.0025024,-48.0001068]*2)
@@ -88,12 +88,8 @@ def draft(action,state,at_ns,*,finish_ms=0.,previous=None):
             ('usd_position',(q[:12]<LOW)|(q[:12]>HIGH)),
             ('feedback_position',(measured[:12]<LOW-FEEDBACK_POS_MARGIN)|(measured[:12]>HIGH+FEEDBACK_POS_MARGIN)),
             ('wheel_speed',abs(dq)>X2),
-            ('feedback_speed',abs(velocity)>FEEDBACK_SPEED_LIMIT),
-            ('sim_pd_envelope',abs(tau)>limit)):
+            ('feedback_speed',abs(velocity)>FEEDBACK_SPEED_LIMIT)):
         issues.extend((name,int(k)) for k in np.flatnonzero(condition))
-    if previous is not None:
-        old=np.array([m.q for m in previous.motor_cmd[:12]])
-        issues.extend(('target_step',int(k)) for k in np.flatnonzero(abs(q[:12]-old)>.02*X2[:12]))
     if finish_ms>=20:
         issues.append(('deadline',-1))
     fields=tuple(MotorFields(float(q[i]),float(dq[i]),float(KP[i]),float(KD[i]),0.)

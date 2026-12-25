@@ -53,10 +53,8 @@ static rig::Low build_low(
 
 extern "C" {
 
-void* sim_create(int parkour_mode) {
-    auto* s = new SimSession();
-    s->g.planner.configure(parkour_mode != 0);
-    return s;
+void* sim_create() {
+    return new SimSession();
 }
 
 void sim_destroy(void* handle) {

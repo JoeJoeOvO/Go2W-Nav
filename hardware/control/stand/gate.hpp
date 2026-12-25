@@ -35,7 +35,7 @@ struct MotionRecord {
            <<" motor="<<(issue.motor<0?"IMU":motors[issue.motor])<<" sdk="<<issue.motor
            <<" actual="<<issue.value<<" op="<<issue.op<<" limit="<<issue.limit<<" unit="<<issue.unit
            <<" skill="<<(skill<6?skills[skill]:"unknown")<<" step="<<step
-           <<" mode="<<(mode==Motion::supported?"supported":mode==Motion::flat_policy?"flat_policy":"policy")
+           <<" mode="<<(mode==Motion::supported?"supported":"policy")
            <<" stage="<<stage<<" cycle_phase="<<phases[phase]<<" tick="<<tick<<" mono_ns="<<mono_ns;
         out<<" previous_feedback_age_ms="<<(previous_feedback_ns?(mono_ns-previous_feedback_ns)/1e6:-1)
            <<" latest_grid_age_ms="<<(grid_ns?(mono_ns-grid_ns)/1e6:-1)
@@ -170,7 +170,7 @@ struct Guard : passive::Gate {
         v.gyro=std::sqrt(v.gyro);
 #ifdef GO2W_INSERT
         const bool driving=planner.stage==Planner::moving && planner.have && !planner.parked;
-        const Motion m_mode=!driving?Motion::supported:(planner.parkour_mode?Motion::policy:Motion::flat_policy);
+        const Motion m_mode=driving?Motion::policy:Motion::supported;
 #else
         const Motion m_mode=Motion::supported;
 #endif

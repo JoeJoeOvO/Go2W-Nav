@@ -44,7 +44,7 @@ def plan(args):
         for level, variant, nav in product(args.levels, variants, args.navigation_seeds):
             jobs.append(dict(terrain=terrain, level=level, variant=variant, split=args.split,
                              map_seed=seed, navigation_seed=nav, lifecycle=args.lifecycle,
-                             envelope="parkour", cap=1.5, max_walk_seconds=cfg["timeout"]))
+                             cap=1.5, max_walk_seconds=cfg["timeout"]))
     layouts = sorted({j["variant"] for j in jobs})
     maps = sorted({j["map_seed"] for j in jobs})
     print(f"{args.split} / {args.lifecycle}  {len(terrains)} 类  {len(jobs)} 场  "
@@ -77,7 +77,7 @@ def _validate(job, result, abi):
     route = result["route"]
     if (any(result[k] != job[k] for k in ("terrain", "level", "lifecycle"))
             or any(route[k] != job[k] for k in ("split", "variant", "map_seed", "navigation_seed"))
-            or route["indoor_enclosure"] or result["envelope_mode"] != job["envelope"]
+            or route["indoor_enclosure"]
             or result["planner_name"] != "planner" or result["abi"] != abi
             or result["native_cpp_loop"] != (job["lifecycle"] == "full")
             or type(result["success"]) is not bool or not result["training_outcome"]):

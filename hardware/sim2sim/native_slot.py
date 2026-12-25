@@ -193,7 +193,7 @@ def load_native_sim_lib() -> ct.CDLL:
             os.close(lock_fd)
 
     lib = ct.CDLL(str(so_path))
-    lib.sim_create.argtypes = [ct.c_int]
+    lib.sim_create.argtypes = []
     lib.sim_create.restype = ct.c_void_p
     lib.sim_destroy.argtypes = [ct.c_void_p]
     lib.sim_destroy.restype = None
@@ -241,9 +241,9 @@ class NativeSimSession:
     F1_KEY = 64
     STOP_KEY = 0x220
 
-    def __init__(self, *, parkour_mode: bool = False):
+    def __init__(self):
         self.lib = load_native_sim_lib()
-        self.handle = self.lib.sim_create(1 if parkour_mode else 0)
+        self.handle = self.lib.sim_create()
         if not self.handle:
             raise RuntimeError("sim_create failed")
         self._fb_buf = np.zeros(1, dtype=DTYPE)

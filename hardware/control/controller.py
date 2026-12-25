@@ -75,7 +75,6 @@ class Policy:
         waypoint_radius=0.55,
         startup_ramp_steps=50,
         check_elevation=True,
-        strict_envelope=True,
         waypoint_gate_fn=None,
     ):
         self.nets = nets
@@ -97,7 +96,6 @@ class Policy:
         self.cap = float(cap)
         self.startup_ramp_steps = int(startup_ramp_steps)
         self.check_elevation = bool(check_elevation)
-        self.strict_envelope = bool(strict_envelope)
         if self.abi == ABI_V4:
             self.h = CappedHistoryV4(cap=self.cap, climb_vx_max=min(1.5, self.cap))
         else:
@@ -173,7 +171,6 @@ class Policy:
             s,
             now,
             previous=self.previous,
-            strict_envelope=self.strict_envelope,
         )
         self.previous = checked_draft
         phys = physical(checked_draft)

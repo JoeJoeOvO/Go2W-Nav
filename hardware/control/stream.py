@@ -19,16 +19,14 @@ MAGIC=0x314b4e494c574732
 HERE=Path(__file__).resolve().parents[1]
 
 
-def has_current_returns(row,*,allow_pitched_parkour=False):
+def has_current_returns(row):
     if int(row['rays'])<1:
         return False
     if bool(np.any(row['data']==3)):
         return True
-    if not allow_pitched_parkour:
-        return False
-    # In explicit parkour mode, steep climbing pitch (>42 deg) or standing at the drop-off edge of an
-    # elevated summit (root_z >= 0.75 m, placing ground z=0 below the -0.8 m OCC crop floor) can put
-    # live ray endpoints outside the local crop while live rays still carve free space (1) alongside
+    # Steep climbing pitch (>42 deg) or standing at the drop-off edge of an elevated summit
+    # (root_z >= 0.75 m, placing ground z=0 below the -0.8 m OCC crop floor) can put live ray
+    # endpoints outside the local crop while live rays still carve free space (1) alongside
     # <8 m keyframe obstacle occupancy (2). Far-only/empty scans (no 2 or 3) are always rejected.
     w,x,y,z=[float(v) for v in row['pose'][3:]]
     cos_tilt=w*w-x*x-y*y+z*z

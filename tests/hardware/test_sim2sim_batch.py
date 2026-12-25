@@ -29,7 +29,7 @@ def read_csv(path):
 
 def result(settings, training="success", flow=True, park="observed_quiet"):
     fields = dict(terrain=settings["terrain"], level=settings["level"], lifecycle=settings["lifecycle"],
-                  route=dict(settings, indoor_enclosure=False), envelope_mode="parkour", abi=runtime.ABI,
+                  route=dict(settings, indoor_enclosure=False), abi=runtime.ABI,
                   planner_name="planner", native_cpp_loop=settings["lifecycle"] == "full",
                   training_outcome=training, success=flow, park_status=park,
                   stop_reason="parked_quiet" if flow else "motion")

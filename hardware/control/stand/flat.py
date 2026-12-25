@@ -57,9 +57,6 @@ def checked_slot(folder):
             hashlib.sha256(so.read_bytes()).hexdigest()+'  slot.so\n'==
             (folder/'slot.sha256').read_text(),'slot digest')
     lib=ct.CDLL(str(so))
-    require(hasattr(lib,'slot_configure'),'missing slot_configure ABI')
-    lib.slot_configure.argtypes=[ct.c_int]
-    lib.slot_configure.restype=ct.c_int
     lib.slot_poll.argtypes=[ct.c_int64,ct.c_int64,ct.c_void_p,ct.POINTER(ct.c_int64)]
     require(hasattr(lib,'slot_reply_tagged'),'missing slot_reply_tagged ABI, rebuild slot.so')
     lib.slot_reply_tagged.argtypes=[ct.c_uint,ct.c_void_p,ct.c_int,ct.c_uint]
@@ -89,13 +86,10 @@ def checked_components(slot_folder,trt_package=None,*,adapter_file=None):
     return expected_trt
 
 
-def service(lib,policy,stream,*,parkour_mode=False):
+def service(lib,policy,stream):
     # Never hold the servo mutex during inference. Hardware deadlines are
     # checked again in the C++ process, independent of this loop's scheduling.
     require(DTYPE.itemsize==200,'feedback ABI')
-    require(hasattr(lib,'slot_configure') and
-            lib.slot_configure(1 if parkour_mode else 0)==0,
-            'slot configuration rejected')
     state=np.zeros(1,dtype=DTYPE)
     info=(ct.c_int64*5)()
     last=0
@@ -208,13 +202,12 @@ def run_round(folder,host,lidar,*,trt_package,site_confirmed=False,allow_zero_on
                         target,
                         cap=1.5,
                         startup_ramp_steps=50,
-                        strict_envelope=True,
                         check_elevation=True,
                     )
                     enabled=gc.isenabled()
                     gc.disable()
                     try:
-                        result=service(lib,policy,stream,parkour_mode=False)
+                        result=service(lib,policy,stream)
                     finally:
                         if enabled:gc.enable()
                 print('PARK_RESULT',result,flush=True)

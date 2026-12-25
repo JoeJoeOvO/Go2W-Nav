@@ -75,8 +75,7 @@ def main() -> int:
     p.add_argument("--planner", help="Planner engine (default: selected checkpoint or published mixed)")
     add_terrain_args(p)
     p.add_argument("--lifecycle", choices=("walk", "full"), default=None)
-    p.add_argument("--envelope", choices=("strict_flat", "parkour"), default="strict_flat")
-    p.add_argument("--cap", type=float, default=1.5, help="Forward command cap m/s (1.5 default strict trial, 2.4 parkour)")
+    p.add_argument("--cap", type=float, default=1.5, help="Forward command cap m/s (1.5 default, up to 2.4)")
     p.add_argument("--flat-distance", type=float, default=None)
     p.add_argument("--use-flat-precheck-goal", action="store_true")
     p.add_argument("--goal-y", type=float, default=0.0)
@@ -123,7 +122,6 @@ def main() -> int:
         level=args.level,
         planner_name=args.planner,
         lifecycle=resolved_lifecycle,
-        envelope=args.envelope,
         cap=args.cap,
         flat_distance=args.flat_distance,
         use_flat_precheck_goal=args.use_flat_precheck_goal,

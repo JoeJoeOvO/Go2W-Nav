@@ -286,21 +286,21 @@ static void motion_checks(){
     for(int i=0;i<12;++i)target[i]=stand[i%3];
     assert(p.accept(r.t,p.token,target.data(),false,1));
     assert(r.send(r.t+2*ms));
-    r.a.motor_state()[12].dq()=-30.f;
-    assert(r.sample(r.t+4*ms)); // flat walking admits equality
+    r.a.motor_state()[12].dq()=-120.f;
+    assert(r.sample(r.t+4*ms)); // policy envelope admits equality at wheel ceiling
     p.pending=true;p.token=2;
     assert(p.accept(r.t+5*ms,p.token,target.data(),false,2)); // not written yet
-    r.a.motor_state()[12].dq()=-30.12f;
-    r.a.motor_state()[14].dq()=35.f;
+    r.a.motor_state()[12].dq()=-120.12f;
+    r.a.motor_state()[14].dq()=125.f;
     assert(!r.sample(r.t+6*ms));
     auto& detail=r.g.motion;
     assert(std::string(r.g.reason)=="motion" && !r.g.hard_fault);
     assert(detail.tick==r.a.tick() && detail.mono_ns==r.t+6*ms);
-    assert(detail.issue.motor==12 && detail.issue.value==30.12f && detail.issue.limit==30.f);
-    assert(detail.state.dq[12]==-30.12f && detail.state.dq[14]==35.f && r.g.measured.dq[12]==-30.f);
+    assert(detail.issue.motor==12 && detail.issue.value==120.12f && detail.issue.limit==120.f);
+    assert(detail.state.dq[12]==-120.12f && detail.state.dq[14]==125.f && r.g.measured.dq[12]==-120.f);
     auto line=detail.describe();
     assert(line.find("code=wheel_speed motor=FR_wheel sdk=12")!=std::string::npos);
-    assert(line.find("op=gt limit=30 unit=rad/s skill=Gait step=1 mode=flat_policy stage=moving")!=std::string::npos);
+    assert(line.find("op=gt limit=120 unit=rad/s skill=Gait step=1 mode=policy stage=moving")!=std::string::npos);
     assert(line.find("previous_feedback_age_ms=2 latest_grid_age_ms=4 unmatched_echoes=0")!=std::string::npos);
     assert(r.g.begin_settling(r.t+6*ms));
     ++r.a.tick();r.a.motor_state()[12].dq()=r.a.motor_state()[14].dq()=0;
@@ -334,19 +334,19 @@ static void motion_checks(){
     }
     State s{};
     for(int i=0;i<12;++i)s.q[i]=stand[i%3];
-    for(Motion m:{Motion::flat_policy,Motion::policy}){
+    {
         MotionIssue issue;
-        s.gyro=m==Motion::policy?14.f:4.f;
-        assert(!valid(s,m,&issue) && issue.limit==s.gyro);
-        s.gyro=0;s.tilt2=m==Motion::policy?.36f:.067f;
-        assert(!valid(s,m,&issue) && issue.limit==s.tilt2);
+        s.gyro=14.f;
+        assert(!valid(s,Motion::policy,&issue) && issue.limit==s.gyro);
+        s.gyro=0;s.tilt2=.36f;
+        assert(!valid(s,Motion::policy,&issue) && issue.limit==s.tilt2);
         s.tilt2=0;
         for(int j=0;j<16;++j){
-            const float limit=(j<12 && j%3==2?20.f:30.f)*(m==Motion::policy?(j<12?2.2f:4.f):1.f);
+            const float limit=(j<12 && j%3==2?20.f:30.f)*(j<12?2.2f:4.f);
             s.dq[j]=-limit;
-            assert(valid(s,m));
+            assert(valid(s,Motion::policy));
             s.dq[j]-=.01f;
-            assert(!valid(s,m,&issue) && issue.motor==j && issue.limit==limit);
+            assert(!valid(s,Motion::policy,&issue) && issue.motor==j && issue.limit==limit);
             s.dq[j]=0;
         }
     }
@@ -440,7 +440,7 @@ static void ready_window_checks(){
         const auto budget=g.max_session_ns();
         Vec target{};
         for(int i=0;i<12;++i)target[i]=stand[i%3];
-        while(r.t<p.base+11998*ms){
+        while(r.t<p.base+24998*ms){
             const unsigned buttons[]={1,f1,0,f1|1,l2,0,0x8000};
             assert(tick(buttons[g.writes%7]) && g.max_session_ns()==budget);
             if(p.pending)assert(p.accept(r.t+ms,p.token,target.data(),false));
@@ -462,10 +462,10 @@ static void ready_window_checks(){
             assert(normal_remote_finish(g,0) && !p.edge);
             continue;
         }
-        assert(!tick(0) && r.t-p.base==12000*ms);
+        assert(!tick(0) && r.t-p.base==25000*ms);
         r.stopped("walk_limit");
     }
-    std::cout<<"remote ready >600s, invalid presses, 12s walk limit, stop, timeout OK\n";
+    std::cout<<"remote ready >600s, invalid presses, 25s walk limit, stop, timeout OK\n";
 }
 
 int main(){

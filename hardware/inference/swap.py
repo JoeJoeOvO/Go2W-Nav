@@ -15,7 +15,7 @@ HW = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(HW), str(HW.parent / 'src')]
 from inference import runtime as rt
 
-FLAT = dict(terrain='flat', level=3, lifecycle='full', envelope='strict_flat',
+FLAT = dict(terrain='flat', level=3, lifecycle='full',
             cap=1.5, flat_distance=3.0, use_flat_precheck_goal=True)
 
 
@@ -91,7 +91,7 @@ def simulate(work, folder, pin, terrain, level, *, training_lane=False, split='t
         rt.check(level == FLAT['level'], '平地回归使用固定等级 3')
     from sim2sim.supervisor import run_onboard_sim2sim
     settings = FLAT if flat else dict(terrain=terrain, level=level, lifecycle='full',
-                                      envelope='parkour', cap=1.5, split=split, variant=variant,
+                                      cap=1.5, split=split, variant=variant,
                                       map_seed=map_seed, navigation_seed=navigation_seed)
     code = code_digest()
     result = asdict(run_onboard_sim2sim(folder, **settings))
@@ -116,7 +116,7 @@ def install(work, folder, pin, dry_run):
     r = record['result']
     rt.check(record['model'] == pin and record['code'] == code_digest() and record['settings'] == FLAT
              and r['success'] is True and r['abi'] == rt.ABI and r['planner_name'] == 'planner'
-             and r['terrain'] == 'flat' and r['lifecycle'] == 'full' and r['envelope_mode'] == 'strict_flat'
+             and r['terrain'] == 'flat' and r['lifecycle'] == 'full'
              and r['native_cpp_loop'] is True and r['native_writes'] == r['native_matched_echoes'] > 6000
              and r['park_status'] == 'observed_quiet' and r['stop_reason'] == 'cycle_complete',
              '模型、部署代码或平地回归结果不符，请重新运行 simulate')

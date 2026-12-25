@@ -121,7 +121,7 @@ def test_supervisor_routes_without_weights(monkeypatch):
                         lambda *a, **k: nullcontext({"__abi__": "dummy", "__planner__": "dummy"}))
     for family in TERRAINS:
         result = supervisor.run_onboard_sim2sim(
-            "", terrain=family, level=5, envelope="parkour", max_walk_seconds=.04,
+            "", terrain=family, level=5, max_walk_seconds=.04,
             variant=2, split="validation", navigation_seed=42,
         )
         assert result.training_outcome == "incomplete" and not result.success
